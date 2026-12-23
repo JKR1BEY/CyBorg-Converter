@@ -19,6 +19,7 @@ const shortcutDownloadBtn = document.getElementById('shortcutDownload');
 const convertChangeBtn = document.getElementById('convertChange');
 const downloadChangeBtn = document.getElementById('downloadChange');
 const shortcutTipEl = document.getElementById('shortcutTip');
+const resetShortcutsBtn = document.getElementById('resetShortcuts');
 const titlebarEl = document.getElementById('titlebar');
 const winMinBtn = document.getElementById('winMin');
 const winMaxBtn = document.getElementById('winMax');
@@ -28,7 +29,7 @@ const CAT_LABEL = { docs: 'مستند', images: 'صورة', archive: 'ضغط', a
 
 const FALLBACK_SHORTCUTS = { convert: 'LeftClick+Shift', download: 'Ctrl+Shift+V' };
 const MOD_ORDER = ['Ctrl', 'Alt', 'Shift', 'Win'];
-const MOUSE_TOKENS = { 0: 'LeftClick', 1: 'MiddleClick', 2: 'RightClick' };
+const MOUSE_TOKENS = { 0: 'LeftClick', 1: 'MiddleClick', 2: 'RightClick', 3: 'X1Click', 4: 'X2Click' };
 const KEY_TOKENS = {
   Space: 'Space',
   Enter: 'Enter',
@@ -259,7 +260,13 @@ function fallbackLabel(value) {
   if (!parts.length) return '—';
   const mods = parts.filter((p) => MOD_ORDER.indexOf(p) >= 0);
   const core = parts.find((p) => MOD_ORDER.indexOf(p) < 0) || '';
-  const mouse = { LeftClick: 'Left Click', MiddleClick: 'Middle Click', RightClick: 'Right Click' };
+  const mouse = {
+    LeftClick: 'Left Click',
+    MiddleClick: 'Middle Click',
+    RightClick: 'Right Click',
+    X1Click: 'X1 (رجوع)',
+    X2Click: 'X2 (تقدّم)',
+  };
   if (mouse[core]) {
     return mods.length ? `${mouse[core]} + ${mods.join(' + ')}` : mouse[core];
   }
@@ -325,11 +332,11 @@ function refreshShortcutsUI() {
   downloadChangeBtn.classList.toggle('is-recording', recDownload);
 
   if (recConvert) {
-    shortcutTipEl.textContent = 'سجّل الاختصار: اضغط المفاتيح ثم زر الماوس — Esc للإلغاء';
+    shortcutTipEl.textContent = 'سجّل الاختصار: أي مفتاح أو زر ماوس (وممكن بدون مفتاح تعديل) — Esc للإلغاء';
   } else if (recDownload) {
-    shortcutTipEl.textContent = 'سجّل الاختصار من الكيبورد الآن — Esc للإلغاء';
+    shortcutTipEl.textContent = 'سجّل الاختصار: أي مفتاح أو زر ماوس (وممكن بدون مفتاح تعديل) — Esc للإلغاء';
   } else {
-    shortcutTipEl.textContent = 'اضغط «تغيير» ثم سجّل الاختصار';
+    shortcutTipEl.textContent = 'اضغط «تغيير» وسجّل أي مفتاح أو زر ماوس';
   }
 }
 
@@ -436,42 +443,36 @@ function onRecordKeyDown(e) {
   const key = keyTokenFromEvent(e);
   if (!key) return;
   const mods = modifiersFromEvent(e);
-  if (!mods.length) {
-    e.preventDefault();
-    e.stopPropagation();
-    showError(
-      action === 'download'
-        ? 'اختصار تحميل الفيديوهات لازم يكون معه مفتاح تعديل (Ctrl أو Alt أو Shift).'
-        : 'اختصار تحويل الملفات لازم يكون معه مفتاح تعديل (Shift أو Ctrl أو Alt).'
-    );
-    return;
-  }
   e.preventDefault();
   e.stopPropagation();
   finishRecording(action, buildShortcut(mods, key));
 }
 
 function onRecordMouseDown(e) {
-  if (recordingAction !== 'convert') return;
+  if (!recordingAction) return;
+  const action = recordingAction;
   // أزرار «تغيير/إلغاء» تبقى قابلة للضغط (بس زر التسجيل نفسه يستقبل الاختصار)
   if (e.target && e.target.closest && e.target.closest('.shortcut-change')) return;
   // أزرار شريط العنوان ما تتحسب اختصار
   if (e.target && e.target.closest && e.target.closest('.titlebar')) return;
-  if (e.button > 2) return;
+  // حماية: أي عنصر تفاعلي تاني (أزرار/مدخلات/بطاقات الصيغ) ما بينحسب اختصار
+  // وما بينضغط أثناء التسجيل، عشان نقرة وحدة ما تقفل الإعدادات على المستخدم.
+  if (e.target && e.target.closest && e.target.closest('button, input, label, a, select, textarea')) {
+    e.preventDefault();
+    e.stopPropagation();
+    return;
+  }
+  if (e.button > 4) return;
 
   e.preventDefault();
   e.stopPropagation();
   suppressClick = true;
   setTimeout(() => { suppressClick = false; }, 1000);
 
-  const mods = modifiersFromEvent(e);
-  if (!mods.length) {
-    showError('اختصار تحويل الملفات لازم يكون زر ماوس معه مفتاح تعديل (Shift أو Ctrl أو Alt).');
-    return;
-  }
   const core = MOUSE_TOKENS[e.button];
   if (!core) return;
-  finishRecording('convert', buildShortcut(mods, core));
+  const mods = modifiersFromEvent(e);
+  finishRecording(action, buildShortcut(mods, core));
 }
 
 window.addEventListener('keydown', onRecordKeyDown, true);
@@ -511,6 +512,15 @@ shortcutConvertBtn.addEventListener('click', () => {
 shortcutDownloadBtn.addEventListener('click', () => {
   if (!recordingAction) startRecording('download');
 });
+if (resetShortcutsBtn) {
+  resetShortcutsBtn.addEventListener('click', () => {
+    if (saving || refreshing) return;
+    stopRecording();
+    shortcuts = { ...defaults() };
+    showError('');
+    refreshShortcutsUI();
+  });
+}
 
 /* --------------------------------- الصيغ --------------------------------- */
 

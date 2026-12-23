@@ -39,20 +39,43 @@ check('تحليل اختصار كيبورد', () => {
   assert.strictEqual(s.toElectronAccelerator(sc.canonical), 'Control+Shift+V');
 });
 
-check('رفض الاختصارات الناقصة أو غير المدعومة', () => {
-  assert.ok(s.validateShortcut('convert', 'LeftClick'));
-  assert.ok(s.validateShortcut('convert', 'Shift'));
-  assert.ok(s.validateShortcut('download', 'LeftClick+Shift'));
-  assert.ok(s.validateShortcut('download', 'V'));
+check('بدون أي قيد على مفتاح التعديل (نقرة وحدة/مفتاح وحيد مسموحين)', () => {
+  assert.strictEqual(s.validateShortcut('convert', 'LeftClick'), '');
+  assert.strictEqual(s.validateShortcut('convert', 'MiddleClick'), '');
+  assert.strictEqual(s.validateShortcut('download', 'LeftClick+Shift'), '');
+  assert.strictEqual(s.validateShortcut('download', 'V'), '');
+  assert.ok(s.validateShortcut('convert', 'Shift'), 'مفتاح تعديل لحاله مش اختصار');
+  assert.ok(s.validateShortcut('convert', 'bad'), 'اختصار غير معروف مرفوض');
   assert.strictEqual(s.validateShortcut('convert', 'LeftClick+Shift'), '');
   assert.strictEqual(s.validateShortcut('convert', 'Ctrl+Shift+K'), '');
   assert.strictEqual(s.validateShortcut('download', 'Ctrl+Shift+V'), '');
 });
 
+check('أزرار ماوس إضافية X1/X2', () => {
+  const x1 = s.parseShortcut('x1');
+  assert.strictEqual(x1.type, 'mouse');
+  assert.strictEqual(x1.button, 'x1');
+  assert.strictEqual(x1.canonical, 'X1Click');
+  assert.strictEqual(s.mouseButtonForHook(x1), 4);
+  assert.strictEqual(s.formatShortcut('X1Click'), 'X1 (رجوع)');
+  const x2 = s.parseShortcut('Shift+mouse5');
+  assert.strictEqual(x2.button, 'x2');
+  assert.strictEqual(x2.canonical, 'X2Click+Shift');
+  assert.strictEqual(s.mouseButtonForHook(x2), 5);
+});
+
+check('مفتاح وحيد بدون تعديل = اختصار صالح', () => {
+  const sc = s.parseShortcut('k');
+  assert.strictEqual(sc.canonical, 'K');
+  assert.strictEqual(s.toElectronAccelerator('K'), 'K');
+  assert.strictEqual(s.formatShortcut('K'), 'K');
+});
+
 check('تطبيع الإعدادات القديمة/التالفة', () => {
   assert.deepStrictEqual(s.normalizeShortcuts(null), { ...s.DEFAULT_SHORTCUTS });
   assert.deepStrictEqual(s.normalizeShortcuts({ convert: 'bad', download: 'V' }), {
-    ...s.DEFAULT_SHORTCUTS,
+    convert: s.DEFAULT_SHORTCUTS.convert,
+    download: 'V',
   });
   assert.deepStrictEqual(
     s.normalizeShortcuts({ convert: 'Shift+RightClick', download: 'alt+v' }),

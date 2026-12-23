@@ -141,6 +141,20 @@ async function waitFor(fn, timeout = 8000, step = 200) {
   return null;
 }
 
+/** يرسل الاختصار وينتظر الدولاب؛ لو انسكّر فوراً (سباق نادر) بيجرّب مرة تانية */
+async function openViaChord(chord) {
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    const shows = events('show').length;
+    const hides = events('hide').length;
+    injectChord(chord);
+    const show = await waitFor(() => events('show')[shows] || null, 8000);
+    if (!show) continue;
+    await sleep(600);
+    if (events('hide').length <= hides) return show;
+  }
+  return null;
+}
+
 (async () => {
   fs.mkdirSync(OUT, { recursive: true });
   const driveRoot = pickDrive();
@@ -192,10 +206,9 @@ async function waitFor(fn, timeout = 8000, step = 200) {
     await sleep(800);
 
     /* ---------- 1) اختصار تحديد المستكشف Ctrl+Alt+C ---------- */
-    const showsBefore = events('show').length;
-    const chord1 = injectChord('ctrl+alt+c');
+    const chord1 = 'ctrl+alt+c';
+    const show1 = await openViaChord(chord1);
     if (VERBOSE) console.log('   [chord1]', chord1);
-    const show1 = await waitFor(() => events('show')[showsBefore] || null, 10000);
     assert(!!show1 && show1.mode === 'menu', `Ctrl+Alt+C فتح الدولاب (${show1 && show1.mode})`);
     const sel1 = events('selection').slice(-1)[0];
     assert(
@@ -228,10 +241,7 @@ async function waitFor(fn, timeout = 8000, step = 200) {
     }, 5000);
     await sleep(500);
 
-    const showsBefore2 = events('show').length;
-    const chord2 = injectChord('ctrl+shift+k');
-    if (VERBOSE) console.log('   [chord2]', chord2);
-    const show2 = await waitFor(() => events('show')[showsBefore2] || null, 10000);
+    const show2 = await openViaChord('ctrl+shift+k');
     assert(!!show2 && show2.mode === 'menu', `الاختصار المخصّص Ctrl+Shift+K فتح الدولاب (${show2 && show2.mode})`);
     const sel2 = events('selection').slice(-1)[0];
     assert(

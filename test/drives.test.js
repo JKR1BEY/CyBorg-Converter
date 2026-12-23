@@ -46,9 +46,38 @@ async function check(label, fn) {
   }
 }
 
+/** مجلد سطح المكتب الحقيقي — من النظام (بيغطي إعادة التوجيه لـ OneDrive) أو USERPROFILE */
+function desktopDir() {
+  const candidates = [];
+  try {
+    const out = execFileSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        '[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; [Environment]::GetFolderPath("Desktop")',
+      ],
+      { encoding: 'utf8' }
+    );
+    candidates.push(out.trim());
+  } catch (_) {
+    /* PowerShell مش متاح */
+  }
+  if (process.env.OneDrive) candidates.push(path.join(process.env.OneDrive, 'Desktop'));
+  if (process.env.USERPROFILE) candidates.push(path.join(process.env.USERPROFILE, 'Desktop'));
+  for (const c of candidates) {
+    try {
+      if (c && fs.statSync(c).isDirectory()) return c;
+    } catch (_) {
+      /* جرّب التالي */
+    }
+  }
+  return null;
+}
+
 /** أول قرص غير C: قابل للكتابة */
-function pickDrive() {
-  const forced = process.env.FC_TEST_DRIVE;
+function pickDrive() {  const forced = process.env.FC_TEST_DRIVE;
   const letters = forced ? [forced.replace(/:.*$/, '').toUpperCase()] : ['D', 'E', 'F', 'G'];
   for (const letter of letters) {
     if (letter === 'C') continue;
@@ -292,6 +321,37 @@ function pickDrive() {
       if (!res.errors.length) throw new Error('المفروض يرجع خطأ');
       if (!/غير موجود/.test(res.errors[0].message)) throw new Error(res.errors[0].message);
     });
+
+    console.log('\n— سطح المكتب (Desktop، مع OneDrive إن كان معاد توجيهه) —');
+    const desk = desktopDir();
+    if (!desk) {
+      console.log('  (ما لقينا مجلد سطح المكتب — تخطّي)');
+    } else {
+      console.log(`  المجلد: ${desk}`);
+      const deskWork = path.join(desk, `fc-desktop-${stamp}`);
+      try {
+        fs.mkdirSync(deskWork, { recursive: true });
+        const deskImg = path.join(deskWork, 'صورة على سطح المكتب مع مسافات.png');
+        fs.copyFileSync(imgSrc, deskImg);
+        await check('تحويل ملف من سطح المكتب', async () => {
+          const res = await convert([deskImg], 'jpg');
+          if (res.errors.length) throw new Error(res.errors[0].message);
+          const out = res.outputs[0];
+          if (!fs.existsSync(out)) throw new Error('الناتج مش موجود');
+          if (!out.toLowerCase().startsWith(deskWork.toLowerCase())) {
+            throw new Error(`الناتج راح لمكان غلط: ${out}`);
+          }
+          noTemps(deskWork);
+        });
+        await check('مسار سطح المكتب بيتطبّع (اقتباس/مسافات/Arabic)', async () => {
+          const quoted = `"${deskImg}"`;
+          if (normalizePath(quoted) !== deskImg) throw new Error(normalizePath(quoted));
+          if (!driveLabel(deskImg)) throw new Error('ما عرفنا قرص سطح المكتب');
+        });
+      } finally {
+        fs.rmSync(deskWork, { recursive: true, force: true });
+      }
+    }
 
     console.log('\n— معلومات الخطأ المنظّمة —');
     await check('errorInfo فيه المسار والقرص ورمز الخروج', async () => {

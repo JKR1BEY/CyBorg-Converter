@@ -2,12 +2,14 @@
 
 /**
  * الاختصارات المخصّصة:
- * - تحويل الملفات: زر ماوس (+ مفتاح تعديل) لفتح الدولاب أثناء السحب، أو اختصار كيبورد.
- * - تحميل الفيديوهات: اختصار كيبورد عالمي (Electron accelerator).
+ * - تحويل الملفات: أي زر ماوس (مع أو بدون مفاتيح تعديل) لفتح الدولاب أثناء السحب، أو اختصار كيبورد.
+ * - تحميل الفيديوهات: أي زر ماوس أو اختصار كيبورد عالمي.
  *
  * الصيغة المخزّنة بسيطة وقابلة للقراءة، مثل:
  *   LeftClick+Shift
  *   Ctrl+Shift+V
+ *   X1Click            (زر ماوس إضافي — بدون مفاتيح تعديل)
+ *   K                  (مفتاح وحيد)
  */
 
 const DEFAULT_SHORTCUTS = Object.freeze({
@@ -21,6 +23,8 @@ const MOUSE_BUTTONS = {
   left: { token: 'LeftClick', label: 'Left Click', hook: 1 },
   right: { token: 'RightClick', label: 'Right Click', hook: 2 },
   middle: { token: 'MiddleClick', label: 'Middle Click', hook: 3 },
+  x1: { token: 'X1Click', label: 'X1 (رجوع)', hook: 4 },
+  x2: { token: 'X2Click', label: 'X2 (تقدّم)', hook: 5 },
 };
 
 const KEY_ALIASES = {
@@ -138,6 +142,8 @@ function normMouse(token) {
   if (compact === 'left' || compact === 'leftclick' || compact === 'mouseleft' || compact === 'leftbutton') return 'left';
   if (compact === 'right' || compact === 'rightclick' || compact === 'mouseright' || compact === 'rightbutton') return 'right';
   if (compact === 'middle' || compact === 'middleclick' || compact === 'mousemiddle' || compact === 'middlebutton') return 'middle';
+  if (compact === 'x1' || compact === 'x1click' || compact === 'mousex1' || compact === 'x1button' || compact === 'mouse4') return 'x1';
+  if (compact === 'x2' || compact === 'x2click' || compact === 'mousex2' || compact === 'x2button' || compact === 'mouse5') return 'x2';
   return '';
 }
 
@@ -226,18 +232,14 @@ function formatShortcut(value) {
   return sc.modifiers.length ? `${sc.modifiers.join('+')}+${key}` : key;
 }
 
+/**
+ * ما في أي قيد على مفتاح التعديل: أي زر ماوس أو مفتاح أو تركيبة مسموحة
+ * (الحماية من قفل الإعدادات نفسها موجودة بالنافذة وبالمُلتقط العام).
+ */
 function validateShortcut(action, value) {
   const sc = parseShortcut(value);
   if (!sc) return 'الاختصار غير صالح.';
-  if (!sc.modifiers.length) {
-    return action === 'convert'
-      ? 'اختصار تحويل الملفات لازم يكون معه مفتاح تعديل (Shift أو Ctrl أو Alt) عشان ما يفتح الدولاب بالغلط.'
-      : 'اختصار تحميل الفيديوهات لازم يكون معه مفتاح تعديل (Ctrl أو Alt أو Shift).';
-  }
-  if (action === 'download' && sc.type !== 'key') {
-    return 'اختصار تحميل الفيديوهات لازم يكون من الكيبورد (مثل Ctrl+Shift+V).';
-  }
-  if (action === 'download' && !toElectronAccelerator(sc.canonical)) {
+  if (action === 'download' && sc.type === 'key' && !toElectronAccelerator(sc.canonical)) {
     return 'اختصار تحميل الفيديوهات غير مدعوم كنظامي — جرّب تركيبة تانية.';
   }
   return '';
@@ -256,7 +258,7 @@ function normalizeShortcuts(value) {
 
 function toElectronAccelerator(value) {
   const sc = parseShortcut(value);
-  if (!sc || sc.type !== 'key' || !sc.modifiers.length) return '';
+  if (!sc || sc.type !== 'key') return '';
   const mods = sc.modifiers.map((m) => (m === 'Ctrl' ? 'Control' : m === 'Win' ? 'Super' : m));
   const key = KEY_TO_ELECTRON[sc.key] || sc.key;
   if (!key) return '';

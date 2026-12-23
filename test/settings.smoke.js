@@ -221,13 +221,35 @@ function assert(cond, label) {
   assert(updateUi.button === 'فحص التحديثات', `زر التحديث بعد الفحص: ${updateUi.button}`);
 
   /* --------------------------- تسجيل الاختصارات --------------------------- */
-  const shortcutUi = await win.webContents.executeJavaScript(`(() => {
+  const shortcutUi = await win.webContents.executeJavaScript(`(async () => {
     const kd = (key, code, mods = {}) => window.dispatchEvent(new KeyboardEvent('keydown', {
       key, code, bubbles: true, cancelable: true, ...mods,
     }));
     const ku = (key, code, mods = {}) => window.dispatchEvent(new KeyboardEvent('keyup', {
       key, code, bubbles: true, cancelable: true, ...mods,
     }));
+
+    // 0) زر «الافتراضي» بيرجّع الاختصارات الأصلية
+    document.getElementById('resetShortcuts').click();
+    const afterReset = {
+      convert: document.getElementById('shortcutConvert').textContent,
+      download: document.getElementById('shortcutDownload').textContent,
+    };
+
+    // 0ب) اختصار بدون مفتاح تعديل: مفتاح وحيد
+    document.getElementById('downloadChange').click();
+    kd('P', 'KeyP');
+    ku('P', 'KeyP');
+    const afterBareKey = document.getElementById('shortcutDownload').textContent;
+
+    // 0ج) زر ماوس إضافي X1 بدون تعديل
+    document.getElementById('downloadChange').click();
+    window.dispatchEvent(new MouseEvent('mousedown', { button: 3, bubbles: true, cancelable: true }));
+    window.dispatchEvent(new MouseEvent('mouseup', { button: 3, bubbles: true, cancelable: true }));
+    const afterX1 = document.getElementById('shortcutDownload').textContent;
+
+    // ننتظر انتهاء كتم النقرة (ثانية) قبل أي ضغط زر تاني
+    await new Promise((r) => setTimeout(r, 1100));
 
     // 1) اختصار تحويل من الكيبورد
     document.getElementById('convertChange').click();
@@ -261,13 +283,20 @@ function assert(cond, label) {
     ku('Shift', 'ShiftLeft');
     const afterMouse = document.getElementById('shortcutConvert').textContent;
 
-    return { recording1, recording2, afterKey, afterDownload, afterMouse };
+    return { recording1, recording2, afterKey, afterDownload, afterMouse, afterBareKey, afterX1, afterReset };
   })()`);
   assert(shortcutUi.recording1, 'زر تغيير اختصار التحويل دخل وضع التسجيل');
   assert(shortcutUi.afterKey === 'Ctrl+Shift+K', `تسجيل اختصار كيبورد للتحويل: ${shortcutUi.afterKey}`);
   assert(shortcutUi.recording2, 'زر تغيير اختصار التنزيل دخل وضع التسجيل');
   assert(shortcutUi.afterDownload === 'Alt+V', `تسجيل اختصار التنزيل: ${shortcutUi.afterDownload}`);
   assert(shortcutUi.afterMouse === 'Right Click + Shift', `تسجيل زر ماوس + Shift: ${shortcutUi.afterMouse}`);
+  assert(shortcutUi.afterBareKey === 'P', `تسجيل مفتاح وحيد بدون تعديل: ${shortcutUi.afterBareKey}`);
+  assert(shortcutUi.afterX1 === 'X1 (رجوع)', `تسجيل زر X1 بدون تعديل: ${shortcutUi.afterX1}`);
+  assert(
+    /Left Click \+ Shift/.test(shortcutUi.afterReset.convert) &&
+      shortcutUi.afterReset.download === 'Ctrl+Shift+V',
+    `زر الافتراضي رجّع الاختصارات (${JSON.stringify(shortcutUi.afterReset)})`
+  );
 
   // ننتظر انتهاء كتم نقرة التسجيل قبل التفاعل مع الواجهة من جديد
   await sleep(60);

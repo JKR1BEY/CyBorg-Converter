@@ -242,8 +242,8 @@ function decodeSupportError(ext) {
     );
   }
   return new Error(
-    'قراءة صور HEIC/HEIF تحتاج مكتبة HEIF مدعومة مثل heif-convert أو ImageMagick — ' +
-      'ثبّتها ثم أعد المحاولة (أو تأكد أن الملف غير تالف).'
+    'ما قدرنا نقرأ صورة HEIC/HEIF — الملف ممكن يكون تالف أو مشفّر. ' +
+      'لو الملف سليم جرّب ثبّت heif-convert أو ImageMagick.'
   );
 }
 
@@ -258,6 +258,21 @@ async function decodeWithExternalTool(inputBuffer, inputPath, originalErr, opts 
     const meta = { cwd: tmp, path: inputPath, drive: driveLabel(inputPath || tmp) };
 
     await fs.writeFile(inFile, inputBuffer);
+
+    // 0) فك HEIC المدمج (libheif عبر WebAssembly) — بيشتغل بدون أي أداة خارجية
+    if (isHeic) {
+      try {
+        const heicConvert = require('heic-convert');
+        const png = await heicConvert({ buffer: inputBuffer, format: 'PNG' });
+        if (png && png.length) return Buffer.from(png);
+      } catch (err) {
+        logError('heic-wasm-decode', err, {
+          path: inputPath || '',
+          drive: driveLabel(inputPath || tmp),
+          tool: 'heic-convert',
+        });
+      }
+    }
 
     // 1) ffmpeg المرفق مع البرنامج (يدعم بعض صيغ HEIF/DNG حسب البناء)
     const ffmpeg = getBundledFfmpeg();

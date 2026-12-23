@@ -203,6 +203,16 @@ function menuTargets(files) {
 
 let settingsWin = null;
 
+/** هل نافذة الإعدادات مفتوحة وظاهرة؟ (بنوقف الالتقاط العام وقتها) */
+function capturePaused() {
+  if (!settingsWin || settingsWin.isDestroyed()) return false;
+  try {
+    return settingsWin.isVisible() && !settingsWin.isMinimized();
+  } catch (_) {
+    return true;
+  }
+}
+
 /** نبعت حالة التحديث لنافذة الإعدادات إذا كانت مفتوحة */
 function sendToSettings(channel, data) {
   if (settingsWin && !settingsWin.isDestroyed()) {
@@ -284,6 +294,10 @@ function openSettings() {
   settingsWin.setMenu(null);
   settingsWin.loadFile(path.join(__dirname, 'ui', 'settings', 'index.html'));
 
+  // حماية: ونافذة الإعدادات مفتوحة منوقف الالتقاط العام (اختصارات/خطاف الماوس)
+  // عشان لو المستخدم ربط نقرة وحدة ما يقفل على نفسه أزرار الإعدادات.
+  unregisterHotkeys();
+
   const sendWindowState = () => {
     if (!settingsWin || settingsWin.isDestroyed()) return;
     try {
@@ -314,6 +328,8 @@ function openSettings() {
 
   settingsWin.on('closed', () => {
     settingsWin = null;
+    // رجّع الاختصارات العالمية بعد ما تسكّر الإعدادات
+    registerHotkey();
   });
 
   diag('settings-open', { x: posX, y: posY, width, height: settingsHeight, workArea });
@@ -935,18 +951,61 @@ function refreshApp() {
 /* --------------------------- اختيار من المستكشف -------------------------- */
 
 /* PowerShell يطبع كل مسار محدَّد بصيغة FC_PATH:<base64 UTF-8> عشان المسافات
-   والحروف العربية ومسارات UNC/الطويلة توصل من غير أي تشويه بالترميز. */
+   والحروف العربية ومسارات UNC/الطويلة توصل من غير أي تشويه بالترميز.
+   بيدعم نوافذ المستكشف وأيقونات سطح المكتب (بما فيه Desktop المُعاد توجيهه لـ OneDrive). */
 const EXPLORER_SELECTION_SCRIPT = `
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 $ErrorActionPreference = 'Stop'
 Add-Type @"
 using System;
 using System.Runtime.InteropServices;
+using System.Text;
 public class FcWin {
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
+  [DllImport("user32.dll")] public static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
 }
 "@
+function Emit-FcPath([string]$p) {
+  if (-not $p) { return }
+  $b = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($p))
+  Write-Output "FC_PATH:$b"
+}
+function Emit-FcErr([string]$prefix, [string]$m) {
+  $b = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$m))
+  Write-Output ($prefix + ':' + $b)
+}
+function Read-DesktopSelection($Shell) {
+  try {
+    Add-Type -AssemblyName UIAutomationClient
+    Add-Type -AssemblyName UIAutomationTypes
+    $rootEl = [System.Windows.Automation.AutomationElement]::RootElement
+    $deskWin = $rootEl.FindFirst([System.Windows.Automation.TreeScope]::Children,
+      (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ClassNameProperty, 'Progman')))
+    if (-not $deskWin) {
+      $deskWin = $rootEl.FindFirst([System.Windows.Automation.TreeScope]::Children,
+        (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ClassNameProperty, 'WorkerW')))
+    }
+    if (-not $deskWin) { return }
+    $deskPath = ''
+    try { $deskPath = [string]$Shell.Namespace(0).Self.Path } catch { }
+    $listCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::List)
+    $lists = $deskWin.FindAll([System.Windows.Automation.TreeScope]::Descendants, $listCond)
+    foreach ($l in $lists) {
+      try {
+        $sel = $l.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern)
+        foreach ($it in $sel.GetSelection()) {
+          $name = [string]$it.Current.Name
+          if (-not $name) { continue }
+          $full = if ($deskPath) { Join-Path $deskPath $name } else { $name }
+          if (Test-Path -LiteralPath $full) { Emit-FcPath $full }
+        }
+      } catch { }
+    }
+  } catch {
+    Emit-FcErr 'FC_WERR' $_.Exception.Message
+  }
+}
 try {
   $fg = [FcWin]::GetForegroundWindow()
   $root = [FcWin]::GetAncestor($fg, 2)
@@ -959,23 +1018,24 @@ try {
       if ($targets.Contains([int64]$w.HWND)) {
         $doc = $w.Document
         if ($null -eq $doc) { continue }
-        foreach ($i in $doc.SelectedItems()) {
-          $p = $i.Path
-          if ($p) {
-            $b = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$p))
-            Write-Output "FC_PATH:$b"
-          }
-        }
+        foreach ($i in $doc.SelectedItems()) { Emit-FcPath ([string]$i.Path) }
       }
     } catch {
-      $b = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$_.Exception.Message))
-      Write-Output "FC_WERR:$b"
+      Emit-FcErr 'FC_WERR' $_.Exception.Message
     }
   }
-  Write-Output "FC_OK"
+  $rootCls = ''
+  if ($root -ne [IntPtr]::Zero) {
+    $sb = New-Object System.Text.StringBuilder 256
+    [void][FcWin]::GetClassName($root, $sb, 256)
+    $rootCls = $sb.ToString()
+  }
+  if ($rootCls -eq 'Progman' -or $rootCls -eq 'WorkerW') {
+    Read-DesktopSelection $sh
+  }
+  Write-Output 'FC_OK'
 } catch {
-  $b = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$_.Exception.Message))
-  Write-Output "FC_ERR:$b"
+  Emit-FcErr 'FC_ERR' $_.Exception.Message
 }
 `;
 
@@ -1195,6 +1255,23 @@ function startGestureWatcher() {
     }
 
     hook.on('mousedown', (e) => {
+      if (capturePaused()) return;
+      // نقرات جوّا الدولاب (اختيار صيغة/أزرار) ما تتحسب اختصار
+      if (cursorOverOverlay()) return;
+
+      // اختصار تنزيل الفيديو ممكن يكون بزر ماوس كمان
+      const dl = parseShortcut(prefs.shortcuts && prefs.shortcuts.download);
+      if (
+        dl &&
+        dl.type === 'mouse' &&
+        e.button === mouseButtonForHook(dl) &&
+        matchesModifiers(dl, modifierState(e))
+      ) {
+        testLog('hook-download', { button: e.button });
+        diag('hook-download', { button: e.button });
+        downloadFromClipboard();
+      }
+
       const sc = activeMouseShortcut();
       if (!sc) return;
       const wantButton = mouseButtonForHook(sc);
@@ -1229,6 +1306,7 @@ function startGestureWatcher() {
     });
 
     hook.on('mousemove', (e) => {
+      if (capturePaused()) return;
       if (!st.down) return;
       const sc = activeMouseShortcut();
       if (!sc) return;
@@ -1270,6 +1348,7 @@ function startGestureWatcher() {
     });
 
     hook.on('keydown', (e) => {
+      if (capturePaused()) return;
       const mod = modifierFromKeycode(e.keycode);
       if (!mod) return;
       st.held[mod] = true;
@@ -1291,6 +1370,7 @@ function startGestureWatcher() {
     });
 
     hook.on('keyup', (e) => {
+      if (capturePaused()) return;
       const mod = modifierFromKeycode(e.keycode);
       if (!mod) return;
       st.held[mod] = false;
@@ -1366,6 +1446,18 @@ function dipPoint(phys) {
     return screen.getCursorScreenPoint();
   }
   return p;
+}
+
+/** هل المؤشر فوق نافذة الدولاب المفتوحة؟ (نقراتها ما تتحسب اختصار) */
+function cursorOverOverlay() {
+  if (!overlayWin || overlayWin.isDestroyed() || !overlayWin.isVisible()) return false;
+  try {
+    const p = screen.getCursorScreenPoint();
+    const b = overlayWin.getBounds();
+    return p.x >= b.x && p.x <= b.x + b.width && p.y >= b.y && p.y <= b.y + b.height;
+  } catch (_) {
+    return false;
+  }
 }
 
 function armWheel(phys) {
@@ -1618,10 +1710,10 @@ function registerIpc() {
         }
       }
       nextShortcuts = normalizeShortcuts(raw);
-      // منع اختصارين كيبورد متطابقين
+      // منع اختصارين متطابقين (كيبورد أو ماوس)
       const c = parseShortcut(nextShortcuts.convert);
       const d = parseShortcut(nextShortcuts.download);
-      if (c && d && c.type === 'key' && d.type === 'key' && c.canonical === d.canonical) {
+      if (c && d && c.canonical === d.canonical) {
         return { ok: false, error: 'اختصار التحويل واختصار التنزيل ما بيقدروا يكونوا نفس الشي.' };
       }
       if (
@@ -1802,6 +1894,9 @@ function registerGlobalShortcut(accel, fn, type) {
 
 function registerHotkey() {
   unregisterHotkeys();
+
+  // نافذة الإعدادات مفتوحة = ما نسجّل اختصارات عالمية (عشان ما نمنع الكتابة/الضغط جوّاها)
+  if (capturePaused() || (settingsWin && !settingsWin.isDestroyed())) return;
 
   const convertSc =
     parseShortcut(prefs.shortcuts.convert) || parseShortcut(DEFAULT_SHORTCUTS.convert);
