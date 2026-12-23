@@ -1,8 +1,9 @@
 ﻿param(
-  [string]$Action = 'drag',   # drag | release | press | shiftdown | shiftup | moveto | mouseup | cursor
+  [string]$Action = 'drag',   # drag | release | press | shiftdown | shiftup | moveto | mouseup | cursor | chord
   [int]$X = 700,
   [int]$Y = 500,
-  [switch]$NoShift
+  [switch]$NoShift,
+  [string]$Chord = 'ctrl+alt+c'
 )
 
 # كل الأحداث بتنبعت بـ SendInput عشان توصل للـ low-level hook وبتكون بإحداثيات فيزيائية دقيقة.
@@ -190,4 +191,25 @@ elseif ($Action -eq 'cursor') {
   $p = New-Object Inj+POINT
   [Inj]::GetCursorPos([ref]$p) | Out-Null
   Write-Output "$($p.X),$($p.Y)"
+}
+elseif ($Action -eq 'chord') {
+  # تركيبة مفاتيح حقيقية (SendInput) عشان اختصارات الكيبورد العالمية
+  $map = @{ ctrl = 0x11; control = 0x11; alt = 0x12; shift = 0x10; win = 0x5B }
+  $parts = @($Chord.ToLower().Split('+') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+  $vks = @()
+  foreach ($p in $parts) {
+    if ($map.ContainsKey($p)) { $vks += [int]$map[$p] }
+    elseif ($p.Length -eq 1) { $vks += [int][char]::ToUpper($p[0]) }
+    elseif ($p -match '^f(\d+)$') { $vks += (0x70 + [int]$Matches[1] - 1) }
+  }
+  foreach ($vk in $vks) {
+    [Inj]::Key([uint16]$vk, $false) | Out-Null
+    Start-Sleep -Milliseconds 60
+  }
+  Start-Sleep -Milliseconds 90
+  for ($i = $vks.Count - 1; $i -ge 0; $i--) {
+    [Inj]::Key([uint16]$vks[$i], $true) | Out-Null
+    Start-Sleep -Milliseconds 40
+  }
+  Write-Output 'CHORD_SENT'
 }

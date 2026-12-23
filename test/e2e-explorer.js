@@ -17,11 +17,14 @@ const fs = require('fs');
 
 const ROOT = path.join(__dirname, '..');
 const OUT = path.join(__dirname, 'out');
-const DIR = path.join(__dirname, 'explorer');
+// FC_TEST_DRIVE=D يخلّي مجلد الاختبار والنتيجة على قرص غير C: (مثلاً D:)
+const FC_DRIVE = process.env.FC_TEST_DRIVE ? process.env.FC_TEST_DRIVE.replace(/:.*$/, '').toUpperCase() : '';
+const DIR = FC_DRIVE ? path.join(`${FC_DRIVE}:\\`, `fc-e2e-explorer-${process.pid}`) : path.join(__dirname, 'explorer');
 const PORT = Number(process.env.PORT || 9240);
 const APP_EXE = process.env.APP_EXE ? path.resolve(ROOT, process.env.APP_EXE) : null;
 const ELECTRON = path.join(ROOT, 'node_modules', 'electron', 'dist', 'electron.exe');
 const LOG = path.join(OUT, 'explorer-events.log');
+const USER_DATA = path.join(OUT, 'userdata-explorer');
 const SRC = path.join(DIR, 'explorer-drag.png');
 const RESULT = path.join(DIR, 'explorer-drag.pdf');
 const VERBOSE = !!process.env.VERBOSE;
@@ -174,6 +177,7 @@ foreach ($w in $root.FindAll([System.Windows.Automation.TreeScope]::Children, $c
 (async () => {
   fs.mkdirSync(OUT, { recursive: true });
   fs.mkdirSync(DIR, { recursive: true });
+  if (FC_DRIVE) console.log(`— السحب من المستكشف على قرص غير C: (${DIR}) —`);
   const sharp = require('sharp');
   await sharp({
     create: { width: 320, height: 200, channels: 4, background: { r: 90, g: 190, b: 120, alpha: 1 } },
@@ -184,8 +188,11 @@ foreach ($w in $root.FindAll([System.Windows.Automation.TreeScope]::Children, $c
   await sleep(1200);
   try { inject('mouseup'); } catch (_) {}
   fs.rmSync(LOG, { force: true });
+  // بيانات مستخدم معزولة عشان الاختبار ما يتأثر باختصارات المستخدم الحقيقية
+  fs.rmSync(USER_DATA, { recursive: true, force: true });
+  fs.mkdirSync(USER_DATA, { recursive: true });
 
-  const env = { ...process.env, CONVERTER_TEST_LOG: LOG, CONVERTER_SKIP_SAVE_DIALOG: '1' };
+  const env = { ...process.env, CONVERTER_USER_DATA: USER_DATA, CONVERTER_TEST_LOG: LOG, CONVERTER_SKIP_SAVE_DIALOG: '1' };
   const app = APP_EXE
     ? spawn(APP_EXE, [`--remote-debugging-port=${PORT}`], { cwd: ROOT, stdio: 'ignore', env })
     : spawn(ELECTRON, ['.', `--remote-debugging-port=${PORT}`], { cwd: ROOT, stdio: 'ignore', env });
@@ -271,7 +278,7 @@ foreach ($w in $root.FindAll([System.Windows.Automation.TreeScope]::Children, $c
     // نستعمل مكان القرص الحقيقي من الـ DOM (بعد ما الدولاب بيتزحزح جوّا الشاشة)
     const tx = Math.round(((show && show.bx) || 0) * scale + menu.x * scale);
     const ty = Math.round(((show && show.by) || 0) * scale + menu.y * scale);
-    assert(menu.chips.length === 8, `8 صيغ بالدولاب (${menu.chips.join(',')})`);
+    assert(menu.chips.length === 10, `10 صيغ بالدولاب (${menu.chips.join(',')})`);
     if (VERBOSE) console.log('   [win]', JSON.stringify({ arm: [arm.x, arm.y], chip: [Math.round(menu.x), Math.round(menu.y)], scale }));
 
     // نوقف فوق قرص PDF
@@ -308,6 +315,9 @@ foreach ($w in $root.FindAll([System.Windows.Automation.TreeScope]::Children, $c
     try { app.kill(); } catch (_) {}
     await sleep(800);
     killApp();
+    if (FC_DRIVE) {
+      try { fs.rmSync(DIR, { recursive: true, force: true }); } catch (_) {}
+    }
   }
 
   console.log(failures === 0 ? '\nالسحب من المستكشف شغّال' : `\n${failures} مشكلة`);

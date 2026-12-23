@@ -10,6 +10,7 @@
 const path = require('path');
 const fs = require('fs');
 const { spawn } = require('child_process');
+const { normalizePath, driveLabel, logError } = require('./paths');
 
 /** خيارات التنزيل اللي بتطلع بالدولاب — من الأعلى دقة للأقل */
 const DOWNLOAD_TARGETS = [
@@ -105,7 +106,7 @@ function safeFileBase(name, fallback = 'فيديو') {
 
 /** مسار yt-dlp: جنب ملفات البرنامج، أو من متغيّر بيئة للاختبار */
 function ytdlpPath() {
-  if (process.env.CONVERTER_YTDLP) return path.resolve(process.env.CONVERTER_YTDLP);
+  if (process.env.CONVERTER_YTDLP) return normalizePath(process.env.CONVERTER_YTDLP);
   return path.join(__dirname, '..', 'assets', 'bin', 'yt-dlp.exe');
 }
 
@@ -244,7 +245,7 @@ function fetchTitle(url, { timeout = 45000 } = {}) {
       child = spawn(
         bin,
         ['--no-playlist', '--no-warnings', '--skip-download', '--print', '%(title)s', '--', url],
-        { windowsHide: true, env: { ...process.env, PYTHONIOENCODING: 'utf-8' } }
+        { windowsHide: true, cwd: path.dirname(bin), env: { ...process.env, PYTHONIOENCODING: 'utf-8' } }
       );
     } catch (_) {
       resolve('');
@@ -287,13 +288,16 @@ function fetchTitle(url, { timeout = 45000 } = {}) {
  * onProgress({ percent, title, file }) بينبعت أثناء التنزيل.
  * يرجع { outputs: [filePath], title }.
  */
-function downloadVideo({ url, outFile, outDir, targetId, onProgress, signal }) {
+function downloadVideo({ url, outFile: outFileInput, outDir: outDirInput, targetId, onProgress, signal }) {
   return new Promise((resolve, reject) => {
     const bin = ytdlpPath();
     if (!fs.existsSync(bin)) {
       reject(new Error('أداة التنزيل (yt-dlp) مش موجودة — أعد تثبيت البرنامج.'));
       return;
     }
+
+    const outFile = outFileInput ? normalizePath(outFileInput) : '';
+    const outDir = outDirInput ? normalizePath(outDirInput) : '';
 
     // توافق مع النداء القديم (مجلد بس)
     const destDir = outFile ? path.dirname(outFile) : outDir;
@@ -306,13 +310,36 @@ function downloadVideo({ url, outFile, outDir, targetId, onProgress, signal }) {
       reject(new Error('ما اخترت وين ينحفظ الفيديو.'));
       return;
     }
-    fs.mkdirSync(destDir, { recursive: true });
+    try {
+      fs.mkdirSync(destDir, { recursive: true });
+    } catch (err) {
+      logError('yt-dlp-mkdir', err, {
+        tool: bin,
+        path: destDir,
+        drive: driveLabel(destDir),
+      });
+      reject(err);
+      return;
+    }
 
-    const args = buildArgs(targetId, outFile || '', { pattern }).concat(['--', url]);
-    const child = spawn(bin, args, {
-      windowsHide: true,
-      env: { ...process.env, PYTHONIOENCODING: 'utf-8' },
-    });
+    const args = buildArgs(targetId, outFile, { pattern }).concat(['--', url]);
+    let child;
+    try {
+      child = spawn(bin, args, {
+        windowsHide: true,
+        cwd: destDir,
+        env: { ...process.env, PYTHONIOENCODING: 'utf-8' },
+      });
+    } catch (err) {
+      logError('yt-dlp-spawn', err, {
+        tool: bin,
+        path: outFile || destDir,
+        drive: driveLabel(outFile || destDir),
+        cwd: destDir,
+      });
+      reject(err);
+      return;
+    }
 
     let stdout = '';
     let stderr = '';
@@ -341,7 +368,7 @@ function downloadVideo({ url, outFile, outDir, targetId, onProgress, signal }) {
       }
       const fcOut = /^FC_OUT:(.*)$/.exec(line);
       if (fcOut) {
-        outFileDone = fcOut[1].trim();
+        outFileDone = normalizePath(fcOut[1].trim());
         percent = 100;
         note = '';
         speed = '';
@@ -361,7 +388,7 @@ function downloadVideo({ url, outFile, outDir, targetId, onProgress, signal }) {
       }
       const merge = /^\[Merger\]\s+Merging formats into\s+"?([^"]+)"?/.exec(line);
       if (merge) {
-        outFileDone = merge[1].trim();
+        outFileDone = normalizePath(merge[1].trim());
         percent = 100;
         speed = '';
         eta = '';
@@ -371,7 +398,7 @@ function downloadVideo({ url, outFile, outDir, targetId, onProgress, signal }) {
       }
       const destLine = /^\[(?:download|ExtractAudio)\]\s+Destination:\s+"?([^"]+)"?/.exec(line);
       if (destLine) {
-        outFileDone = destLine[1].trim();
+        outFileDone = normalizePath(destLine[1].trim());
         if (/^\[ExtractAudio\]/.test(line)) {
           note = 'جارٍ تحويل الصوت إلى MP3…';
         } else {
@@ -406,7 +433,14 @@ function downloadVideo({ url, outFile, outDir, targetId, onProgress, signal }) {
     }
 
     child.on('error', (err) => {
-      reject(new Error(`ما قدرنا نشغّل أداة التنزيل: ${(err && err.message) || err}`));
+      const outErr = new Error(`ما قدرنا نشغّل أداة التنزيل: ${(err && err.message) || err}`);
+      logError('yt-dlp-error', err, {
+        tool: bin,
+        path: outFile || destDir,
+        drive: driveLabel(outFile || destDir),
+        cwd: destDir,
+      });
+      reject(outErr);
     });
 
     child.on('close', (code) => {
@@ -415,7 +449,18 @@ function downloadVideo({ url, outFile, outDir, targetId, onProgress, signal }) {
           reject(new Error('تم إلغاء التنزيل.'));
           return;
         }
-        reject(new Error(friendlyError(stderr || stdout)));
+        const message = friendlyError(stderr || stdout);
+        const outErr = new Error(message);
+        outErr.exitCode = typeof code === 'number' ? code : -1;
+        logError('yt-dlp-failed', outErr, {
+          tool: bin,
+          path: outFile || destDir,
+          drive: driveLabel(outFile || destDir),
+          cwd: destDir,
+          exitCode: typeof code === 'number' ? code : -1,
+          stderr: (stderr || stdout || '').slice(-1200),
+        });
+        reject(outErr);
         return;
       }
 
@@ -434,7 +479,16 @@ function downloadVideo({ url, outFile, outDir, targetId, onProgress, signal }) {
       }
 
       if (!outFileDone) {
-        reject(new Error('التنزيل خلص بس ما لقينا الملف — جرّب مجلد ثاني.'));
+        const outErr = new Error('التنزيل خلص بس ما لقينا الملف — جرّب مجلد ثاني.');
+        logError('yt-dlp-no-output', outErr, {
+          tool: bin,
+          path: outFile || destDir,
+          drive: driveLabel(outFile || destDir),
+          cwd: destDir,
+          exitCode: code,
+          stderr: (stderr || stdout || '').slice(-800),
+        });
+        reject(outErr);
         return;
       }
       resolve({ outputs: [outFileDone], title: title || path.basename(outFileDone) });

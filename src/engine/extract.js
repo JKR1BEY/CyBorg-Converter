@@ -9,6 +9,7 @@ const fs = require('fs/promises');
 const path = require('path');
 const JSZip = require('jszip');
 const { RAR_BAD_MESSAGE, RAR_PASSWORD_MESSAGE, RAR_BIG_MESSAGE } = require('./zip');
+const { writeFileAtomic } = require('../paths');
 
 const ZIP_BAD_MESSAGE = 'ملف ZIP تالف أو غير مدعوم — جرّب فكّه ببرنامج WinRAR أو 7-Zip.';
 const ZIP_PASSWORD_MESSAGE = 'ملف ZIP محمي بكلمة سر — البرنامج ما بيفتح الأرشيفات المحمية.';
@@ -77,7 +78,8 @@ function diskPath(root, rel) {
 async function writeFileSafe(root, rel, data) {
   const out = diskPath(root, rel);
   await fs.mkdir(path.dirname(out), { recursive: true });
-  await fs.writeFile(out, data);
+  // كتابة ذرّية على قرص الوجهة (ملف مؤقت بنفس المجلد ثم استبدال بعد التحقق)
+  await writeFileAtomic(out, data);
   return out;
 }
 

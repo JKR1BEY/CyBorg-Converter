@@ -2,9 +2,15 @@
 
 const sharp = require('sharp');
 const fs = require('fs/promises');
-const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
+const {
+  createJobTemp,
+  removeJobTemp,
+  logError,
+  driveLabel,
+  normalizePath,
+} = require('../paths');
 
 /* ------------------------------- ترميز الصور ------------------------------- */
 
@@ -19,7 +25,7 @@ async function encodeImage(inputBuffer, target, opts = {}) {
       let source = inputBuffer;
       if (isSpecialImage(opts.inputPath, inputBuffer)) {
         try {
-          source = await decodeWithExternalTool(inputBuffer, opts.inputPath, sharpErr);
+          source = await decodeWithExternalTool(inputBuffer, opts.inputPath, sharpErr, opts);
         } catch (_) {
           /* نكمّل ونحاول الترميز بالأداة الخارجية */
         }
@@ -31,7 +37,7 @@ async function encodeImage(inputBuffer, target, opts = {}) {
         }
       }
       try {
-        return await encodeWithExternalTool(source, 'heic');
+        return await encodeWithExternalTool(source, 'heic', opts);
       } catch (_) {
         throw new Error(
           'تحويل الصور إلى HEIC يحتاج مكتبة HEIF/HEVC غير متوفرة على هذا الجهاز. ' +
@@ -44,7 +50,7 @@ async function encodeImage(inputBuffer, target, opts = {}) {
   if (target === 'dng') {
     let source = inputBuffer;
     if (isSpecialImage(opts.inputPath, inputBuffer)) {
-      source = await decodeWithExternalTool(inputBuffer, opts.inputPath);
+      source = await decodeWithExternalTool(inputBuffer, opts.inputPath, null, opts);
     }
     try {
       source = await sharp(source, { failOn: 'none' }).rotate().png().toBuffer();
@@ -52,7 +58,7 @@ async function encodeImage(inputBuffer, target, opts = {}) {
       /* نجرّب الأداة الخارجية على البافر الأصلي */
     }
     try {
-      return await encodeWithExternalTool(source, 'dng');
+      return await encodeWithExternalTool(source, 'dng', opts);
     } catch (_) {
       throw new Error(
         'تحويل الصور إلى DNG (RAW) يحتاج أداة خارجية تدعم LibRaw/Adobe DNG مثل ImageMagick مع LibRaw. ' +
@@ -67,7 +73,7 @@ async function encodeImage(inputBuffer, target, opts = {}) {
     const ext = specialExtOf(opts.inputPath, inputBuffer);
     if (!ext) throw err;
     // يمكن أن يكون sharp قرأ الترويسة بس فشل بفك الترميز (HEIC/HEVC أو DNG خام)
-    const decoded = await decodeWithExternalTool(inputBuffer, opts.inputPath, err);
+    const decoded = await decodeWithExternalTool(inputBuffer, opts.inputPath, err, opts);
     return encodeDirect(decoded, target, { quality });
   }
 }
@@ -156,22 +162,58 @@ function isSpecialImage(filePath, buffer) {
   return !!specialExtOf(filePath, buffer);
 }
 
-function runTool(command, args, timeout = 60000) {
+function runTool(command, args, timeout = 60000, meta = {}) {
   return new Promise((resolve, reject) => {
-    execFile(
-      command,
-      args,
-      { windowsHide: true, timeout, maxBuffer: 64 * 1024 * 1024, encoding: 'buffer' },
-      (err, stdout, stderr) => {
-        if (err) {
-          err.stderr = stderr ? stderr.toString() : '';
-          reject(err);
-          return;
-        }
-        resolve({ stdout, stderr });
+    const options = {
+      windowsHide: true,
+      timeout,
+      maxBuffer: 64 * 1024 * 1024,
+      encoding: 'buffer',
+    };
+    if (meta.cwd) options.cwd = meta.cwd;
+    execFile(command, args, options, (err, stdout, stderr) => {
+      if (err) {
+        const errText = stderr ? stderr.toString() : '';
+        err.stderr = errText;
+        err.tool = command;
+        err.exitCode = typeof err.code === 'number' ? err.code : null;
+        const info = logError('image-tool', err, {
+          tool: command,
+          path: meta.path || '',
+          drive: meta.path ? driveLabel(meta.path) : meta.drive || '',
+          exitCode: err.exitCode,
+          stderr: errText,
+          cwd: meta.cwd || '',
+        });
+        err.logged = info;
+        reject(err);
+        return;
       }
-    );
+      resolve({ stdout, stderr });
+    });
   });
+}
+
+/** يجهّز مجلد عمل صغير تحت مجلد المهمة المؤقت (أو ينشئ مهمة مؤقتة لحاله) */
+async function withImageTemp(opts, fn) {
+  let base = null;
+  let ownsBase = false;
+  if (opts && typeof opts.getTempDir === 'function') {
+    base = normalizePath(await opts.getTempDir());
+  } else if (opts && opts.tempDir) {
+    base = normalizePath(opts.tempDir);
+  } else {
+    base = await createJobTemp('img');
+    ownsBase = true;
+  }
+  await fs.mkdir(base, { recursive: true });
+  const tmp = await fs.mkdtemp(path.join(base, 'img-'));
+  try {
+    return await fn(tmp);
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true }).catch(() => {});
+    if (ownsBase) await removeJobTemp(base);
+  }
 }
 
 async function readIfFile(filePath) {
@@ -206,15 +248,15 @@ function decodeSupportError(ext) {
 }
 
 /** يفك ترميز HEIC/DNG إلى PNG (أو PPM) باستعمال أدوات متاحة على الجهاز */
-async function decodeWithExternalTool(inputBuffer, inputPath, originalErr) {
+async function decodeWithExternalTool(inputBuffer, inputPath, originalErr, opts = {}) {
   const ext = specialExtOf(inputPath, inputBuffer) || path.extname(inputPath || '').slice(1).toLowerCase() || 'img';
   const isHeic = isHeicExt(ext);
   const isDng = ext === 'dng';
-  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'cyborg-img-'));
-  const inFile = path.join(tmp, `input.${ext}`);
-  const outFile = path.join(tmp, 'output.png');
+  return withImageTemp(opts, async (tmp) => {
+    const inFile = path.join(tmp, `input.${ext}`);
+    const outFile = path.join(tmp, 'output.png');
+    const meta = { cwd: tmp, path: inputPath, drive: driveLabel(inputPath || tmp) };
 
-  try {
     await fs.writeFile(inFile, inputBuffer);
 
     // 1) ffmpeg المرفق مع البرنامج (يدعم بعض صيغ HEIF/DNG حسب البناء)
@@ -224,19 +266,17 @@ async function decodeWithExternalTool(inputBuffer, inputPath, originalErr) {
         await runTool(ffmpeg, [
           '-hide_banner', '-loglevel', 'error', '-y',
           '-i', inFile, '-frames:v', '1', outFile,
-        ]);
+        ], 60000, { ...meta, tool: 'ffmpeg' });
         const png = await readIfFile(outFile);
         if (png) return png;
-      } catch (err) {
-        if (err && err.code === 'ENOENT' && !originalErr) {
-          /* ffmpeg غير متاح — نكمّل */
-        }
+      } catch (_) {
+        /* غير متاح أو فشل — نكمّل */
       }
     }
 
     // 2) ImageMagick (مع LibRaw/DNG و HEIC إن كانت مدعومة بالبناء)
     try {
-      await runTool('magick', ['-quiet', `${inFile}[0]`, outFile]);
+      await runTool('magick', ['-quiet', `${inFile}[0]`, outFile], 60000, { ...meta, tool: 'magick' });
       const png = await readIfFile(outFile);
       if (png) return png;
     } catch (_) {
@@ -246,7 +286,7 @@ async function decodeWithExternalTool(inputBuffer, inputPath, originalErr) {
     // 3) heif-convert لصور HEIC/HEIF
     if (isHeic) {
       try {
-        await runTool('heif-convert', [inFile, outFile]);
+        await runTool('heif-convert', [inFile, outFile], 60000, { ...meta, tool: 'heif-convert' });
         const png = await readIfFile(outFile);
         if (png) return png;
       } catch (_) {
@@ -257,13 +297,13 @@ async function decodeWithExternalTool(inputBuffer, inputPath, originalErr) {
     // 4) dcraw لملفات RAW/DNG (يكتب PPM على stdout)
     if (isDng) {
       try {
-        const res = await runTool('dcraw', ['-c', '-w', inFile]);
+        const res = await runTool('dcraw', ['-c', '-w', inFile], 60000, { ...meta, tool: 'dcraw' });
         if (res && res.stdout && res.stdout.length) return res.stdout;
       } catch (_) {
         /* غير مثبّت أو فشل */
       }
       try {
-        await runTool('dcraw_emu', ['-T', '-w', '-O', outFile, inFile]);
+        await runTool('dcraw_emu', ['-T', '-w', '-O', outFile, inFile], 60000, { ...meta, tool: 'dcraw_emu' });
         const tif = await readIfFile(outFile);
         if (tif) return tif;
       } catch (_) {
@@ -271,14 +311,19 @@ async function decodeWithExternalTool(inputBuffer, inputPath, originalErr) {
       }
     }
 
-    throw decodeSupportError(isDng ? 'dng' : isHeic ? 'heic' : ext);
-  } finally {
-    await fs.rm(tmp, { recursive: true, force: true }).catch(() => {});
-  }
+    const finalErr = decodeSupportError(isDng ? 'dng' : isHeic ? 'heic' : ext);
+    logError('image-decode-failed', originalErr || finalErr, {
+      path: inputPath || '',
+      drive: driveLabel(inputPath || tmp),
+      tool: 'heif/dng-decoder',
+      stderr: finalErr.message,
+    });
+    throw finalErr;
+  });
 }
 
 /** يتأكد إن الصورة قابلة للقراءة، ويفك HEIC/DNG عبر أداة خارجية إذا لزم */
-async function ensureDecodable(inputBuffer, inputPath) {
+async function ensureDecodable(inputBuffer, inputPath, opts = {}) {
   const special = isSpecialImage(inputPath, inputBuffer);
   try {
     if (special) {
@@ -295,27 +340,27 @@ async function ensureDecodable(inputBuffer, inputPath) {
     return inputBuffer;
   } catch (err) {
     if (!special) return inputBuffer;
-    return decodeWithExternalTool(inputBuffer, inputPath, err);
+    return decodeWithExternalTool(inputBuffer, inputPath, err, opts);
   }
 }
 
-async function encodeWithExternalTool(inputBuffer, target) {
-  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'cyborg-img-'));
-  const inFile = path.join(tmp, 'input.png');
-  const outFile = path.join(tmp, `output.${target}`);
-  try {
+async function encodeWithExternalTool(inputBuffer, target, opts = {}) {
+  return withImageTemp(opts, async (tmp) => {
+    const inFile = path.join(tmp, 'input.png');
+    const outFile = path.join(tmp, `output.${target}`);
+    const meta = { cwd: tmp, path: tmp, drive: driveLabel(tmp) };
     await fs.writeFile(inFile, inputBuffer);
 
     if (target === 'heic') {
       try {
-        await runTool('magick', ['-quiet', inFile, outFile]);
+        await runTool('magick', ['-quiet', inFile, outFile], 60000, { ...meta, tool: 'magick' });
         const out = await readIfFile(outFile);
         if (out) return out;
       } catch (_) {
         /* جرّب heif-enc */
       }
       try {
-        await runTool('heif-enc', [inFile, '-o', outFile, '-q', '85']);
+        await runTool('heif-enc', [inFile, '-o', outFile, '-q', '85'], 60000, { ...meta, tool: 'heif-enc' });
         const out = await readIfFile(outFile);
         if (out) return out;
       } catch (_) {
@@ -326,7 +371,7 @@ async function encodeWithExternalTool(inputBuffer, target) {
 
     if (target === 'dng') {
       try {
-        await runTool('magick', ['-quiet', inFile, outFile]);
+        await runTool('magick', ['-quiet', inFile, outFile], 60000, { ...meta, tool: 'magick' });
         const out = await readIfFile(outFile);
         if (out) return out;
       } catch (_) {
@@ -336,9 +381,7 @@ async function encodeWithExternalTool(inputBuffer, target) {
     }
 
     throw new Error(`صيغة غير مدعومة: ${target}`);
-  } finally {
-    await fs.rm(tmp, { recursive: true, force: true }).catch(() => {});
-  }
+  });
 }
 
 /** كاتب BMP بسيط (24-bit, غير مضغوط) لأن sharp ما بيدعم الإخراج لـ BMP */

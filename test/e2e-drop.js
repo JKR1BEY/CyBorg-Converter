@@ -17,7 +17,12 @@ const PORT = Number(process.env.PORT || 9230);
 const APP_EXE = process.env.APP_EXE ? path.resolve(ROOT, process.env.APP_EXE) : null;
 const ELECTRON = path.join(ROOT, 'node_modules', 'electron', 'dist', 'electron.exe');
 const LOG = path.join(OUT, 'drop-events.log');
-const SRC = path.join(OUT, 'real-drag.png');
+const USER_DATA = path.join(OUT, 'userdata-drop');
+// FC_TEST_DRIVE=D يخلّي ملف الاختبار والناتج على قرص غير C: (مثلاً D:)
+const FC_DRIVE = process.env.FC_TEST_DRIVE ? process.env.FC_TEST_DRIVE.replace(/:.*$/, '').toUpperCase() : '';
+const DRIVE_WORK = FC_DRIVE ? path.join(`${FC_DRIVE}:\\`, `fc-e2e-drop-${process.pid}`) : OUT;
+const SRC = path.join(DRIVE_WORK, 'real-drag.png');
+const OUT_PDF = path.join(DRIVE_WORK, 'real-drag.pdf');
 const VERBOSE = !!process.env.VERBOSE;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -122,20 +127,28 @@ async function waitFor(fn, timeout = 8000, step = 200) {
 
 (async () => {
   fs.mkdirSync(OUT, { recursive: true });
+  fs.mkdirSync(DRIVE_WORK, { recursive: true });
+  if (FC_DRIVE) fs.rmSync(SRC, { force: true });
+  fs.rmSync(OUT_PDF, { force: true });
   if (!fs.existsSync(SRC)) {
     const sharp = require('sharp');
     await sharp({
       create: { width: 320, height: 200, channels: 4, background: { r: 240, g: 160, b: 40, alpha: 1 } },
     }).png().toFile(SRC);
   }
+  if (FC_DRIVE) console.log(`— الإفلات على قرص غير C: (${DRIVE_WORK}) —`);
 
   killApp();
   await sleep(1200);
   try { inject('mouseup'); } catch (_) { /* تنظيف حالة الماوس */ }
   fs.rmSync(LOG, { force: true });
+  // بيانات مستخدم معزولة عشان الاختبار ما يتأثر باختصارات المستخدم الحقيقية
+  fs.rmSync(USER_DATA, { recursive: true, force: true });
+  fs.mkdirSync(USER_DATA, { recursive: true });
 
   const env = {
     ...process.env,
+    CONVERTER_USER_DATA: USER_DATA,
     CONVERTER_TEST_LOG: LOG,
     CONVERTER_ALLOW_ANY_DRAG: '1',
     CONVERTER_SKIP_SAVE_DIALOG: '1',
@@ -221,7 +234,7 @@ async function waitFor(fn, timeout = 8000, step = 200) {
         el: menu.el,
       }));
     }
-    assert(menu.chips.length === 8, `8 صيغ بالدولاب (${menu.chips.join(',')})`);
+    assert(menu.chips.length === 10, `10 صيغ بالدولاب (${menu.chips.join(',')})`);
 
     // نراقب الإفلات نفسه (بدون ما نغيّر السلوك) للتشخيص
     await cdp.eval(`(() => {
@@ -270,10 +283,10 @@ async function waitFor(fn, timeout = 8000, step = 200) {
     const done = job ? await waitFor(async () => events('done')[0], 30000) : null;
     if (job) assert(!!done && done.outputs >= 1, `التحويل خلص (${done && done.outputs} ملف)`);
 
-    const outPdf = path.join(OUT, 'real-drag.pdf');
+    const outPdf = OUT_PDF;
     await sleep(500);
     if (job) {
-      assert(fs.existsSync(outPdf), 'ملف PDF انكتب جنب الأصل');
+      assert(fs.existsSync(outPdf), `ملف PDF انكتب جنب الأصل${FC_DRIVE ? ` على ${FC_DRIVE}:` : ''}`);
       if (fs.existsSync(outPdf)) {
         const st = fs.statSync(outPdf);
         assert(st.size > 800, `حجمه ${(st.size / 1024).toFixed(0)}KB`);
@@ -295,6 +308,9 @@ async function waitFor(fn, timeout = 8000, step = 200) {
     try { app.kill(); } catch (_) {}
     await sleep(800);
     killApp();
+    if (FC_DRIVE) {
+      try { fs.rmSync(DRIVE_WORK, { recursive: true, force: true }); } catch (_) {}
+    }
   }
 
   console.log(failures === 0 ? '\nالإفلات الحقيقي شغّال' : `\n${failures} مشكلة`);

@@ -19,6 +19,10 @@ const shortcutDownloadBtn = document.getElementById('shortcutDownload');
 const convertChangeBtn = document.getElementById('convertChange');
 const downloadChangeBtn = document.getElementById('downloadChange');
 const shortcutTipEl = document.getElementById('shortcutTip');
+const titlebarEl = document.getElementById('titlebar');
+const winMinBtn = document.getElementById('winMin');
+const winMaxBtn = document.getElementById('winMax');
+const winCloseBtn = document.getElementById('winClose');
 
 const CAT_LABEL = { docs: 'مستند', images: 'صورة', archive: 'ضغط', audio: 'صوت' };
 
@@ -99,6 +103,46 @@ function showError(message) {
   }
   errorBox.textContent = message;
   errorBox.hidden = false;
+}
+
+/* ---------------------------- شريط العنوان ---------------------------- */
+
+function windowAction(action) {
+  try {
+    if (window.api && typeof window.api.windowControl === 'function') {
+      window.api.windowControl(action);
+    }
+  } catch (_) {
+    /* تجاهل */
+  }
+}
+
+function applyWindowState(state) {
+  const maximized = !!(state && state.maximized);
+  document.body.classList.toggle('is-maximized', maximized);
+  if (winMaxBtn) {
+    const label = maximized ? 'استعادة' : 'تكبير';
+    winMaxBtn.title = label;
+    winMaxBtn.setAttribute('aria-label', label);
+  }
+}
+
+if (winMinBtn) winMinBtn.addEventListener('click', () => windowAction('minimize'));
+if (winMaxBtn) winMaxBtn.addEventListener('click', () => windowAction('toggle-maximize'));
+if (winCloseBtn) {
+  winCloseBtn.addEventListener('click', () => {
+    if (saving) return;
+    windowAction('close');
+  });
+}
+if (titlebarEl) {
+  titlebarEl.addEventListener('dblclick', (e) => {
+    if (e.target && e.target.closest && e.target.closest('.titlebar-controls')) return;
+    windowAction('toggle-maximize');
+  });
+}
+if (window.api && typeof window.api.onWindowState === 'function') {
+  window.api.onWindowState((state) => applyWindowState(state));
 }
 
 /* ------------------------------- التحديثات ------------------------------- */
@@ -411,6 +455,8 @@ function onRecordMouseDown(e) {
   if (recordingAction !== 'convert') return;
   // أزرار «تغيير/إلغاء» تبقى قابلة للضغط (بس زر التسجيل نفسه يستقبل الاختصار)
   if (e.target && e.target.closest && e.target.closest('.shortcut-change')) return;
+  // أزرار شريط العنوان ما تتحسب اختصار
+  if (e.target && e.target.closest && e.target.closest('.titlebar')) return;
   if (e.button > 2) return;
 
   e.preventDefault();

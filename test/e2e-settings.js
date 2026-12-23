@@ -157,6 +157,14 @@ function readPrefs() {
 }
 
 (async () => {
+  // حارس وقت: لو علق أي انتظار، منفشل الاختبار بدل ما يضل مفتوح للأبد
+  const watchdog = setTimeout(() => {
+    console.error('E2E SETTINGS TIMEOUT');
+    killApp();
+    process.exit(1);
+  }, 300000);
+  watchdog.unref();
+
   fs.mkdirSync(USER_DATA, { recursive: true });
 
   killApp();
@@ -195,14 +203,40 @@ function readPrefs() {
     const scdp = connect(st.webSocketDebuggerUrl);
     await scdp.ready;
     await sleep(400);
-    const settingsUi = await scdp.eval(`(() => ({
-      cards: document.querySelectorAll('.fmt').length,
-      checked: [...document.querySelectorAll('input[data-id]:checked')].map((i) => i.dataset.id),
-      counter: document.getElementById('counter').textContent,
-      innerHeight,
-      scrollHeight: document.documentElement.scrollHeight,
-      footerBottom: Math.round(document.querySelector('.foot').getBoundingClientRect().bottom),
-    }))()`);
+    const settingsUi = await scdp.eval(`(() => {
+      const tb = document.getElementById('titlebar');
+      const tr = tb ? tb.getBoundingClientRect() : null;
+      const closeBtn = document.getElementById('winClose');
+      const cr = closeBtn ? closeBtn.getBoundingClientRect() : null;
+      const style = tb ? getComputedStyle(tb) : null;
+      const btnStyle = closeBtn ? getComputedStyle(closeBtn) : null;
+      const brand = tb ? tb.querySelector('.titlebar-brand') : null;
+      const win = { iw: innerWidth, ih: innerHeight, ow: outerWidth, oh: outerHeight, sx: screenX, sy: screenY };
+      return {
+        cards: document.querySelectorAll('.fmt').length,
+        checked: [...document.querySelectorAll('input[data-id]:checked')].map((i) => i.dataset.id),
+        counter: document.getElementById('counter').textContent,
+        innerHeight,
+        innerWidth,
+        scrollHeight: document.documentElement.scrollHeight,
+        scrollWidth: document.documentElement.scrollWidth,
+        footerBottom: Math.round(document.querySelector('.foot').getBoundingClientRect().bottom),
+        win,
+        titlebar: tb && tr ? {
+          top: Math.round(tr.top), left: Math.round(tr.left), width: Math.round(tr.width), height: Math.round(tr.height),
+          title: brand ? brand.textContent.replace(/\\s+/g, ' ').trim() : '',
+          c2: tb.querySelector('.titlebar-c2') ? tb.querySelector('.titlebar-c2').textContent : '',
+          logo: !!tb.querySelector('.titlebar-logo') && getComputedStyle(tb.querySelector('.titlebar-logo')).backgroundImage.indexOf('logo.png') >= 0,
+          drag: style.webkitAppRegion || style.getPropertyValue('-webkit-app-region'),
+          direction: style.direction,
+          bg: style.backgroundImage,
+          buttons: ['winMin', 'winMax', 'winClose'].filter((id) => !!document.getElementById(id)).length,
+          btnNoDrag: btnStyle ? (btnStyle.webkitAppRegion || btnStyle.getPropertyValue('-webkit-app-region')) : '',
+          closeInside: !!cr && cr.left >= tr.left && cr.right <= tr.right && cr.top >= tr.top && cr.bottom <= tr.bottom,
+          closeRight: cr ? Math.round(innerWidth - cr.right) : -1,
+        } : null,
+      };
+    })()`);
     assert(settingsUi.cards === 10, `نافذة الخيارات فيها 10 صيغ (${settingsUi.cards})`);
     assert(settingsUi.checked.join(',') === 'pdf,zip', `النافذة بتعرض المختار (${settingsUi.checked.join(',')})`);
     assert(
@@ -210,6 +244,64 @@ function readPrefs() {
       `كل المحتوى ظاهر بدون تمرير (${settingsUi.scrollHeight} ≤ ${settingsUi.innerHeight})`
     );
     assert(settingsUi.footerBottom <= settingsUi.innerHeight, 'أزرار الحفظ ظاهرة داخل النافذة');
+
+    /* ------------------------- شريط العنوان المخصّص ------------------------- */
+    const tb = settingsUi.titlebar;
+    assert(!!tb, 'شريط العنوان المخصّص موجود');
+    if (tb) {
+      assert(
+        tb.top === 0 && tb.left === 0 && Math.abs(tb.width - settingsUi.innerWidth) <= 1 && tb.height >= 36 && tb.height <= 52,
+        `الشريط ممتد أعلى النافذة (${tb.width}×${tb.height})`
+      );
+      assert(/الإعدادات — محوّل الملفات/.test(tb.title) && tb.c2 === 'c²', `عنوان RTL وشارة c²: ${tb.title}`);
+      assert(tb.logo, 'شعار c² بشريط العنوان');
+      assert(tb.drag === 'drag' && tb.btnNoDrag === 'no-drag', `السحب ${tb.drag} / الأزرار ${tb.btnNoDrag}`);
+      assert(tb.buttons === 3 && tb.closeInside && tb.direction === 'rtl', `3 أزرار داخل الشريط (${tb.buttons})`);
+      assert(/gradient/.test(tb.bg), 'الشريط بخلفية داكنة/بنفسجية متدرّجة');
+      assert(
+        settingsUi.win.oh - settingsUi.win.ih < 24 && settingsUi.win.ow - settingsUi.win.iw < 24,
+        `نافذة بلا إطار نظام (${settingsUi.win.ow}×${settingsUi.win.oh} / ${settingsUi.win.iw}×${settingsUi.win.ih})`
+      );
+    }
+    assert(settingsUi.scrollWidth <= settingsUi.innerWidth + 1, `بدون تمرير أفقي (${settingsUi.scrollWidth} ≤ ${settingsUi.innerWidth})`);
+
+    // تكبير/استعادة حقيقيين من زر العنوان
+    const beforeMax = await scdp.eval(`({ w: outerWidth, h: outerHeight, max: document.body.classList.contains('is-maximized') })`);
+    await scdp.eval(`document.getElementById('winMax').click(); true`);
+    const maxed = await scdp.eval(`new Promise((resolve) => {
+      const t0 = Date.now();
+      const tick = () => {
+        if (document.body.classList.contains('is-maximized')) {
+          resolve({ ok: true, w: outerWidth, h: outerHeight, title: document.getElementById('winMax').title, scroll: document.documentElement.scrollHeight <= innerHeight + 1, foot: Math.round(document.querySelector('.foot').getBoundingClientRect().bottom) <= innerHeight });
+        } else if (Date.now() - t0 > 4000) resolve({ ok: false, w: outerWidth, h: outerHeight });
+        else setTimeout(tick, 100);
+      };
+      tick();
+    })`);
+    assert(maxed.ok, `زر التكبير كبّر النافذة (${maxed.w}×${maxed.h} من ${beforeMax.w}×${beforeMax.h})`);
+    assert(maxed.ok && maxed.w > beforeMax.w && maxed.title === 'استعادة', `النافذة اتكبّرت والزر صار استعادة (${maxed.title})`);
+    assert(maxed.ok && maxed.scroll && maxed.foot, 'وضع التكبير بدون تمرير والأزرار ظاهرة');
+
+    await scdp.eval(`document.getElementById('winMax').click(); true`);
+    const restored = await scdp.eval(`new Promise((resolve) => {
+      const t0 = Date.now();
+      const tick = () => {
+        if (!document.body.classList.contains('is-maximized')) {
+          resolve({ ok: true, w: outerWidth, h: outerHeight, title: document.getElementById('winMax').title });
+        } else if (Date.now() - t0 > 4000) resolve({ ok: false, w: outerWidth, h: outerHeight });
+        else setTimeout(tick, 100);
+      };
+      tick();
+    })`);
+    assert(restored.ok && Math.abs(restored.w - beforeMax.w) <= 2, `زر الاستعادة رجّع النافذة (${restored.w}×${restored.h})`);
+    assert(restored.ok && restored.title === 'تكبير', `عنوان الزر رجع تكبير (${restored.title})`);
+
+    // النقر المزدوج على الشريط يكبّر كذلك
+    await scdp.eval(`document.getElementById('titlebar').dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true })); true`);
+    const dblMax = await waitFor(async () => (await scdp.eval(`document.body.classList.contains('is-maximized')`)) === true, 4000, 100);
+    assert(!!dblMax, 'النقر المزدوج على شريط العنوان كبّر النافذة');
+    await scdp.eval(`document.getElementById('winMax').click(); true`);
+    await waitFor(async () => (await scdp.eval(`document.body.classList.contains('is-maximized')`)) === false, 4000, 100);
 
     const picked = await scdp.eval(`(() => {
       const set = (id, on) => {
@@ -251,6 +343,38 @@ function readPrefs() {
     app2 = await openApp();
     const chips2 = await waitChips(app2.cdp);
     assert(chips2.join(',') === 'png', `الدولاب احترم الاختيار الجديد (${chips2.join(',')})`);
+
+    const st2 = await findTarget('/ui/settings/index.html', 20000);
+    assert(!!st2, 'نافذة الإعدادات فتحت (٢)');
+    if (st2) {
+      const s2 = connect(st2.webSocketDebuggerUrl);
+      await s2.ready;
+      await sleep(400);
+      const tb2 = await s2.eval(`(() => {
+        const tb = document.getElementById('titlebar');
+        const btn = document.getElementById('winClose');
+        const r = btn ? btn.getBoundingClientRect() : null;
+        return { ok: !!tb, close: r ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null, iw: innerWidth, ih: innerHeight, sh: document.documentElement.scrollHeight };
+      })()`);
+      assert(tb2.ok && tb2.sh <= tb2.ih + 1, `شريط العنوان بدون تمرير (${tb2.sh} ≤ ${tb2.ih})`);
+      // ضغطة ماوس حقيقية على زر الإغلاق المخصّص
+      // (ما مننتظر رد mouseReleased — النافذة بتنسكّر وبتقطع الاتصال قبل ما يوصل الرد)
+      const sendNoWait = (method, params) => Promise.race([s2.send(method, params), sleep(1500)]);
+      if (tb2.close) {
+        const press = { x: Math.round(tb2.close.x), y: Math.round(tb2.close.y), button: 'left', clickCount: 1 };
+        await sendNoWait('Input.dispatchMouseEvent', { type: 'mousePressed', ...press });
+        await sendNoWait('Input.dispatchMouseEvent', { type: 'mouseReleased', ...press });
+      }
+      const closed2 = await waitFor(async () => {
+        const list = await targets().catch(() => []);
+        return list.some((t) => t.url && t.url.endsWith('/ui/settings/index.html')) ? null : true;
+      }, 5000);
+      assert(!!closed2, 'زر الإغلاق المخصّص سكّر نافذة الإعدادات');
+      s2.close();
+    }
+    // النافذة الأم (الدولاب) لازم تضل فاتحة بعد إغلاق الإعدادات
+    const stillThere = await app2.cdp.eval(`document.visibilityState !== null`);
+    assert(stillThere !== false, 'التطبيق ضل شغّال بعد إغلاق الإعدادات');
 
     app2.cdp.close();
     try { app2.child.kill(); } catch (_) {}

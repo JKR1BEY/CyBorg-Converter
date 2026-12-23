@@ -33,6 +33,14 @@ const {
   matchesModifiers,
   mouseButtonForHook,
 } = require('./shortcuts');
+const {
+  normalizePath,
+  normalizePaths,
+  driveLabel,
+  createJobTemp,
+  removeJobTemp,
+  logError,
+} = require('./paths');
 const { autoUpdater } = require('electron-updater');
 
 autoUpdater.autoDownload = false;
@@ -50,7 +58,7 @@ autoUpdater.logger = {
 app.setPath(
   'userData',
   process.env.CONVERTER_USER_DATA
-    ? path.resolve(process.env.CONVERTER_USER_DATA)
+    ? normalizePath(process.env.CONVERTER_USER_DATA)
     : path.join(app.getPath('appData'), 'FileConverter')
 );
 
@@ -101,6 +109,13 @@ function diag(event, data = {}) {
   } catch (_) {
     /* تجاهل */
   }
+}
+
+/** يسجّل الخطأ بشكل منظّم (المسار/القرص/الاستثناء/رمز الخروج) بالكونسول وسجل التشخيص */
+function reportError(context, err, extra = {}) {
+  const info = logError(context, err, extra);
+  diag('error-info', { context, ...info });
+  return info;
 }
 
 /* فحص "هل المسكة كانت على ملف؟" — للاختبارات فقط نقدر نلغي الفحص */
@@ -214,7 +229,7 @@ function updateErrorMessage(err) {
   return msg;
 }
 
-/* نافذة الإعدادات */
+/* نافذة الإعدادات — بلا إطار نظام، وعنوان مخصّص منسجم مع الثيم الداكن/البنفسجي */
 function openSettings() {
   if (settingsWin && !settingsWin.isDestroyed()) {
     if (settingsWin.isMinimized()) settingsWin.restore();
@@ -224,21 +239,37 @@ function openSettings() {
   }
 
   // النافذة بتكبر حسب عدد الصيغ — بس ما تتجاوز مساحة الشاشة المتاحة
-  const workArea = screen.getPrimaryDisplay().workAreaSize;
+  // (نختار شاشة المؤشر عشان الشاشات المتعددة)
+  let display;
+  try {
+    display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+  } catch (_) {
+    display = screen.getPrimaryDisplay();
+  }
+  const workArea = display.workArea || display.bounds;
+  const width = Math.min(640, Math.max(560, workArea.width - 40));
   const settingsHeight = Math.min(840, Math.max(560, workArea.height - 60));
+  const posX = Math.round(workArea.x + Math.max(0, (workArea.width - width) / 2));
+  const posY = Math.round(workArea.y + Math.max(0, (workArea.height - settingsHeight) / 2));
 
   settingsWin = new BrowserWindow({
-    width: 640,
+    width,
     height: settingsHeight,
+    x: posX,
+    y: posY,
     minWidth: 560,
     minHeight: 560,
     show: false,
-    center: true,
+    frame: false,
+    roundedCorners: true,
+    thickFrame: true,
     resizable: true,
     minimizable: true,
-    maximizable: false,
+    maximizable: true,
     fullscreenable: false,
     autoHideMenuBar: true,
+    skipTaskbar: false,
+    hasShadow: true,
     title: 'الإعدادات — محوّل الملفات',
     backgroundColor: '#0b0d14',
     icon: path.join(__dirname, '..', 'assets', 'icon.png'),
@@ -252,6 +283,20 @@ function openSettings() {
 
   settingsWin.setMenu(null);
   settingsWin.loadFile(path.join(__dirname, 'ui', 'settings', 'index.html'));
+
+  const sendWindowState = () => {
+    if (!settingsWin || settingsWin.isDestroyed()) return;
+    try {
+      const maximized = settingsWin.isMaximized();
+      settingsWin.webContents.send('settings:window-state', { maximized });
+      testLog('settings-window-state', { maximized });
+    } catch (_) {
+      /* تجاهل */
+    }
+  };
+  settingsWin.on('maximize', sendWindowState);
+  settingsWin.on('unmaximize', sendWindowState);
+  settingsWin.webContents.on('did-finish-load', sendWindowState);
 
   settingsWin.once('ready-to-show', () => {
     if (!settingsWin || settingsWin.isDestroyed()) return;
@@ -271,7 +316,7 @@ function openSettings() {
     settingsWin = null;
   });
 
-  diag('settings-open', {});
+  diag('settings-open', { x: posX, y: posY, width, height: settingsHeight, workArea });
   testLog('settings-open', {});
 }
 
@@ -337,7 +382,11 @@ function hideOverlay() {
 function showOverlay(mode, files, point, extra = {}) {
   if (currentJob) return;
   const win = ensureOverlay();
-  const display = screen.getDisplayNearestPoint(point);
+  const cleanFiles = normalizePaths(Array.isArray(files) ? files : []);
+  // نقطة الماوس لازم تكون DIP صالحة؛ لو مش متاحة نستعمل مكان المؤشر
+  let pt = point;
+  if (!pt || !isFinite(pt.x) || !isFinite(pt.y)) pt = screen.getCursorScreenPoint();
+  const display = screen.getDisplayNearestPoint({ x: Math.round(pt.x), y: Math.round(pt.y) });
   const b = display.bounds;
 
   const key = `${b.x},${b.y},${b.width},${b.height}`;
@@ -350,19 +399,19 @@ function showOverlay(mode, files, point, extra = {}) {
     mode === 'download'
       ? DOWNLOAD_TARGETS
       : mode === 'menu'
-        ? menuTargets(files || [])
+        ? menuTargets(cleanFiles)
         : wheelTargets();
 
   pending = {
     mode,
-    cx: Math.round(point.x - b.x),
-    cy: Math.round(point.y - b.y),
+    cx: Math.round(pt.x - b.x),
+    cy: Math.round(pt.y - b.y),
     width: b.width,
     height: b.height,
     scale: display.scaleFactor || 1,
-    files: files || [],
+    files: cleanFiles,
     items,
-    kinds: [...new Set((files || []).map(kindOf))],
+    kinds: [...new Set(cleanFiles.map(kindOf))],
     url: extra.url || '',
     host: extra.url ? hostOf(extra.url) : '',
     shortcutLabel: formatShortcut(prefs.shortcuts.convert),
@@ -389,7 +438,7 @@ function showOverlay(mode, files, point, extra = {}) {
     }
     testLog('show', {
       mode,
-      files: (files || []).length,
+      files: cleanFiles.length,
       items: items.length,
       cx: pending.cx,
       cy: pending.cy,
@@ -399,7 +448,8 @@ function showOverlay(mode, files, point, extra = {}) {
     });
     diag('show', {
       mode,
-      files: (files || []).length,
+      files: cleanFiles.length,
+      drives: [...new Set(cleanFiles.map(driveLabel))],
       items: items.length,
       cx: pending.cx,
       cy: pending.cy,
@@ -429,11 +479,12 @@ const SKIP_SAVE_DIALOG = process.env.CONVERTER_SKIP_SAVE_DIALOG === '1';
 
 /** نتأكد إنه اسم الملف بينتهي بامتداد الصيغة المطلوبة */
 function withTargetExt(filePath, ext) {
-  if (!ext) return filePath;
-  const current = path.extname(filePath);
-  if (current.toLowerCase() === ext.toLowerCase()) return filePath;
-  if (!current) return filePath + ext;
-  return filePath.slice(0, -current.length) + ext;
+  const clean = normalizePath(filePath);
+  if (!ext) return clean;
+  const current = path.extname(clean);
+  if (current.toLowerCase() === ext.toLowerCase()) return clean;
+  if (!current) return clean + ext;
+  return clean.slice(0, -current.length) + ext;
 }
 
 /** الاسم الافتراضي للناتج (نفس الاسم اللي كان المحرّك يستعمله قبل كذا) */
@@ -564,15 +615,23 @@ async function askDestination(files, targetId) {
     return null;
   }
 
-  const outDir = res.filePaths[0];
+  const outDir = normalizePath(res.filePaths[0]);
+  if (!outDir) return null;
   diag('save-target', { target: targetId, mode: 'folder', dir: outDir });
   testLog('save-target', { target: targetId, mode: 'folder', dir: outDir });
   return { outDir };
 }
 
-async function runJob(files, targetId) {
+async function runJob(filesInput, targetId) {
   if (currentJob) return;
   keepOpen = true;
+
+  const files = normalizePaths(Array.isArray(filesInput) ? filesInput : []);
+  if (!files.length) {
+    keepOpen = false;
+    hideOverlay();
+    return;
+  }
 
   const allowed = optionsFor(files).map((o) => o.id);
   if (allowed.indexOf(targetId) < 0) {
@@ -582,6 +641,7 @@ async function runJob(files, targetId) {
       allowed,
       kinds: files.map(kindOf).join(','),
       files: files.length,
+      drives: [...new Set(files.map(driveLabel))],
     });
     sendToOverlay('job:error', {
       message: `صيغة ${label} ما بتنفع لهذا النوع من الملفات.`,
@@ -592,13 +652,26 @@ async function runJob(files, targetId) {
   currentJob = targetId;
   keepOpen = true;
   testLog('job', { target: targetId, files: files.length });
-  diag('job', { target: targetId, files: files.length });
+  diag('job', {
+    target: targetId,
+    files: files.length,
+    drives: [...new Set(files.map(driveLabel))],
+    first: files[0],
+  });
   clearTimeout(hideTimer);
 
+  let jobTemp = null;
   try {
     if (overlayWin && !overlayWin.isDestroyed()) {
       overlayWin.focus();
       overlayWin.setAlwaysOnTop(true, 'screen-saver');
+    }
+
+    // مجلد مؤقت خاص بهذه المهمة تحت LocalAppData (مع بدائل آمنة لو مش متاح)
+    try {
+      jobTemp = await createJobTemp('job');
+    } catch (err) {
+      reportError('job-temp', err, { path: app.getPath('userData') });
     }
 
     // أول شي: نسأل عن اسم الملف ومكان الحفظ
@@ -614,6 +687,7 @@ async function runJob(files, targetId) {
       quality: prefs.quality,
       pageSize: prefs.pageSize,
       pdfScale: prefs.pdfScale,
+      ...(jobTemp ? { tempDir: jobTemp } : {}),
       ...dest,
       htmlToPdf: renderHtmlToPdf,
       onProgress: (p) => sendToOverlay('job:progress', { ...p, target: targetId }),
@@ -628,13 +702,26 @@ async function runJob(files, targetId) {
       title: extracting ? 'تم فك الضغط' : null,
     });
     testLog('done', { target: targetId, outputs: result.outputs.length, errors: result.errors.length });
-    diag('done', { target: targetId, outputs: result.outputs.length, errors: result.errors.length });
+    diag('done', {
+      target: targetId,
+      outputs: result.outputs.length,
+      errors: result.errors.length,
+      outDrives: [...new Set(result.outputs.map(driveLabel))],
+      errorMessages: result.errors.slice(0, 3).map((e) => e.message),
+    });
   } catch (err) {
+    const info = reportError('run-job', err, {
+      path: files[0],
+      drive: driveLabel(files[0]),
+      targetId,
+      exitCode: err && err.exitCode,
+    });
     sendToOverlay('job:error', { message: String((err && err.message) || err) });
-    testLog('error', { target: targetId, message: String((err && err.message) || err) });
-    diag('error', { target: targetId, message: String((err && err.message) || err) });
+    testLog('error', { target: targetId, message: info.message, path: files[0], exitCode: info.exitCode });
+    diag('error', { target: targetId, message: info.message, path: files[0], exitCode: info.exitCode });
   } finally {
     currentJob = null;
+    if (jobTemp) await removeJobTemp(jobTemp);
   }
 }
 
@@ -686,7 +773,7 @@ async function clipboardVideoUrl() {
 async function askVideoDestination(url, targetId) {
   const target = downloadTarget(targetId);
   const ext = target.ext || 'mp4';
-  const dir = prefs.downloadDir || app.getPath('videos');
+  const dir = normalizePath(prefs.downloadDir || app.getPath('videos'));
 
   sendToOverlay('job:progress', {
     percent: 0,
@@ -731,8 +818,9 @@ async function runDownloadJob(url, targetId) {
   testLog('download', { target: targetId, host: hostOf(url) });
   diag('download', { target: targetId, host: hostOf(url) });
 
+  let dest = null;
   try {
-    const dest = await askVideoDestination(url, targetId);
+    dest = await askVideoDestination(url, targetId);
     if (!dest) {
       currentJob = null;
       keepOpen = false;
@@ -762,6 +850,12 @@ async function runDownloadJob(url, targetId) {
     diag('download-done', { target: targetId, outputs: result.outputs.length });
   } catch (err) {
     const message = String((err && err.message) || err);
+    reportError('run-download', err, {
+      path: dest ? dest.outFile || dest.dir : '',
+      drive: dest ? driveLabel(dest.outFile || dest.dir) : '',
+      exitCode: err && err.exitCode,
+      tool: 'yt-dlp',
+    });
     sendToOverlay('job:error', { message });
     testLog('download-error', { target: targetId, message });
     diag('download-error', { target: targetId, message });
@@ -829,7 +923,7 @@ function refreshApp() {
   }
   diag('refresh', {});
   // النسخة المحمولة لازم تعيد تشغيل ملف الـ exe الأصلي، مش نسخة الـ temp
-  const portableExe = process.env.PORTABLE_EXECUTABLE_FILE;
+  const portableExe = normalizePath(process.env.PORTABLE_EXECUTABLE_FILE);
   if (portableExe && fs.existsSync(portableExe)) {
     app.relaunch({ execPath: portableExe, args: [] });
   } else {
@@ -840,39 +934,125 @@ function refreshApp() {
 
 /* --------------------------- اختيار من المستكشف -------------------------- */
 
-function explorerSelection() {
-  const script = `
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$ErrorActionPreference = 'SilentlyContinue'
-Add-Type -Namespace W -Name U -MemberDefinition '[DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();'
-$h = [W.U]::GetForegroundWindow().ToInt64()
-$sh = New-Object -ComObject Shell.Application
-foreach ($w in $sh.Windows()) {
-  if ($w.HWND -eq $h) {
-    foreach ($i in $w.Document.SelectedItems()) { $i.Path }
+/* PowerShell يطبع كل مسار محدَّد بصيغة FC_PATH:<base64 UTF-8> عشان المسافات
+   والحروف العربية ومسارات UNC/الطويلة توصل من غير أي تشويه بالترميز. */
+const EXPLORER_SELECTION_SCRIPT = `
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+$ErrorActionPreference = 'Stop'
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class FcWin {
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
+}
+"@
+try {
+  $fg = [FcWin]::GetForegroundWindow()
+  $root = [FcWin]::GetAncestor($fg, 2)
+  $targets = New-Object System.Collections.Generic.List[Int64]
+  if ($fg -ne [IntPtr]::Zero) { $targets.Add($fg.ToInt64()) }
+  if ($root -ne [IntPtr]::Zero -and $root -ne $fg) { $targets.Add($root.ToInt64()) }
+  $sh = New-Object -ComObject Shell.Application
+  foreach ($w in $sh.Windows()) {
+    try {
+      if ($targets.Contains([int64]$w.HWND)) {
+        $doc = $w.Document
+        if ($null -eq $doc) { continue }
+        foreach ($i in $doc.SelectedItems()) {
+          $p = $i.Path
+          if ($p) {
+            $b = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$p))
+            Write-Output "FC_PATH:$b"
+          }
+        }
+      }
+    } catch {
+      $b = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$_.Exception.Message))
+      Write-Output "FC_WERR:$b"
+    }
   }
-}`;
+  Write-Output "FC_OK"
+} catch {
+  $b = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$_.Exception.Message))
+  Write-Output "FC_ERR:$b"
+}
+`;
+
+function decodeBase64Utf8(value) {
+  try {
+    return Buffer.from(String(value || '').trim(), 'base64').toString('utf8');
+  } catch (_) {
+    return '';
+  }
+}
+
+function parseSelectionOutput(stdout) {
+  const paths = [];
+  const errors = [];
+  for (const raw of String(stdout || '').split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (line.startsWith('FC_PATH:')) {
+      const p = normalizePath(decodeBase64Utf8(line.slice(8)));
+      if (p) paths.push(p);
+    } else if (line.startsWith('FC_ERR:')) {
+      errors.push(decodeBase64Utf8(line.slice(7)));
+    } else if (line.startsWith('FC_WERR:')) {
+      errors.push(decodeBase64Utf8(line.slice(8)));
+    }
+  }
+  return { paths: normalizePaths(paths), errors: errors.filter(Boolean) };
+}
+
+function explorerSelection() {
+  // خطاف اختبار فقط: محاكاة تحديد ملفات من المستكشف (يفيد اختبار محرّكات الأقراص غير C:)
+  if (process.env.CONVERTER_TEST_SELECTION) {
+    const files = normalizePaths(process.env.CONVERTER_TEST_SELECTION.split('|'));
+    diag('explorer-selection', { source: 'test', files: files.length, drives: [...new Set(files.map(driveLabel))] });
+    return Promise.resolve(files);
+  }
 
   return new Promise((resolve) => {
     execFile(
       'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', script],
-      { timeout: 10000, windowsHide: true },
-      (err, stdout) => {
-        if (err) return resolve([]);
-        resolve(
-          String(stdout)
-            .split(/\r?\n/)
-            .map((s) => s.trim())
-            .filter(Boolean)
-        );
+      ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', EXPLORER_SELECTION_SCRIPT],
+      { timeout: 10000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 },
+      (err, stdout, stderr) => {
+        const parsed = parseSelectionOutput(stdout);
+        if (err) {
+          reportError('explorer-selection', err, {
+            tool: 'powershell.exe',
+            path: '',
+            exitCode: typeof err.code === 'number' ? err.code : '',
+            stderr: String(stderr || '').slice(-600),
+          });
+          if (parsed.paths.length) resolve(parsed.paths);
+          else resolve([]);
+          return;
+        }
+        if (parsed.errors.length) {
+          reportError('explorer-selection-inner', new Error(parsed.errors.join(' | ')), {
+            tool: 'Shell.Application',
+            path: parsed.paths[0] || '',
+            drive: parsed.paths[0] ? driveLabel(parsed.paths[0]) : '',
+          });
+        }
+        if (parsed.paths.length) {
+          diag('explorer-selection', {
+            files: parsed.paths.length,
+            drives: [...new Set(parsed.paths.map(driveLabel))],
+          });
+        }
+        resolve(parsed.paths);
       }
     );
   });
 }
 
 async function convertSelectionOrPick() {
-  const selected = await explorerSelection();
+  const selected = normalizePaths(await explorerSelection());
+  testLog('selection', { files: selected.length, drives: [...new Set(selected.map(driveLabel))] });
   if (selected.length) {
     showOverlay('menu', selected, screen.getCursorScreenPoint());
   } else {
@@ -896,8 +1076,10 @@ async function pickFiles() {
       { name: 'كل الملفات (للضغط ZIP/RAR)', extensions: ['*'] },
     ],
   });
-  if (res.canceled || !res.filePaths.length) return;
-  showOverlay('menu', res.filePaths, screen.getCursorScreenPoint());
+  if (res.canceled || !res.filePaths || !res.filePaths.length) return;
+  const picked = normalizePaths(res.filePaths);
+  if (!picked.length) return;
+  showOverlay('menu', picked, screen.getCursorScreenPoint());
 }
 
 /* --------------------- رصد السحب + اختصار التحويل عالمستوى ------------------ */
@@ -1129,7 +1311,7 @@ function startGestureWatcher() {
     hookInfo.startedAt = Date.now();
     diag('hook-start', { ok: true });
   } catch (err) {
-    console.error('ما قدرنا نشغّل رصد السحب:', err);
+    reportError('hook-start', err, { path: __dirname, drive: driveLabel(__dirname) });
     hookInfo.ready = false;
     hookInfo.error = String((err && err.message) || err);
     diag('hook-start', { ok: false, message: hookInfo.error });
@@ -1211,7 +1393,7 @@ function stopGestureWatcher() {
 
 function appExePath() {
   // بالنسخة المحمولة، مسار process.execPath مؤقت — لازم نستخدم ملف الـ exe الأصلي
-  return process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
+  return normalizePath(process.env.PORTABLE_EXECUTABLE_FILE || process.execPath);
 }
 
 function isAutoLaunch() {
@@ -1374,7 +1556,7 @@ function registerIpc() {
   });
 
   ipcMain.on('overlay:drop', (_e, data) => {
-    const files = (data && data.files) || [];
+    const files = normalizePaths((data && data.files) || []);
     const targetId = data && data.target;
     if (!files.length) {
       hideOverlay();
@@ -1384,7 +1566,12 @@ function registerIpc() {
       hideOverlay();
       return;
     }
-    diag('drop', { files: files.length, target: targetId, kinds: files.map(kindOf).join(',') });
+    diag('drop', {
+      files: files.length,
+      target: targetId,
+      kinds: files.map(kindOf).join(','),
+      drives: [...new Set(files.map(driveLabel))],
+    });
     pending = { ...(pending || {}), files };
     runJob(files, targetId);
   });
@@ -1459,6 +1646,25 @@ function registerIpc() {
     if (settingsWin && !settingsWin.isDestroyed()) settingsWin.close();
   });
 
+  ipcMain.on('settings:window', (_e, action) => {
+    if (!settingsWin || settingsWin.isDestroyed()) return;
+    try {
+      if (action === 'minimize') settingsWin.minimize();
+      else if (action === 'maximize') settingsWin.maximize();
+      else if (action === 'unmaximize') settingsWin.unmaximize();
+      else if (action === 'toggle-maximize') {
+        if (settingsWin.isMaximized()) settingsWin.unmaximize();
+        else settingsWin.maximize();
+      } else if (action === 'close') settingsWin.close();
+      if (action !== 'close' && action !== 'minimize') {
+        const maximized = settingsWin.isMaximized();
+        settingsWin.webContents.send('settings:window-state', { maximized });
+      }
+    } catch (err) {
+      reportError('settings-window', err, { path: __dirname, drive: driveLabel(__dirname), action });
+    }
+  });
+
   /* ------------------------------ التحديثات ------------------------------ */
 
   ipcMain.handle('update:current', () => app.getVersion());
@@ -1524,18 +1730,29 @@ function registerIpc() {
   });
 
   ipcMain.on('app:reveal', (_e, filePath) => {
-    if (!filePath) return;
+    const target = normalizePath(filePath);
+    if (!target) return;
     try {
       // إذا الناتج مجلد (فك أرشيف) منفتحه مباشرة، وإلا منبرز الملف
-      if (fs.statSync(filePath).isDirectory()) shell.openPath(filePath);
-      else shell.showItemInFolder(filePath);
-    } catch (_) {
-      shell.showItemInFolder(filePath);
+      if (fs.statSync(target).isDirectory()) {
+        Promise.resolve(shell.openPath(target)).catch((err) =>
+          reportError('app-reveal', err, { path: target, drive: driveLabel(target) })
+        );
+      } else {
+        shell.showItemInFolder(target);
+      }
+    } catch (err) {
+      diag('reveal-fallback', { path: target, drive: driveLabel(target), message: String(err && err.message) });
+      shell.showItemInFolder(target);
     }
   });
 
   ipcMain.on('app:open', (_e, filePath) => {
-    if (filePath) shell.openPath(filePath);
+    const target = normalizePath(filePath);
+    if (!target) return;
+    Promise.resolve(shell.openPath(target)).then((errText) => {
+      if (errText) reportError('app-open', new Error(String(errText)), { path: target, drive: driveLabel(target) });
+    }).catch((err) => reportError('app-open', err, { path: target, drive: driveLabel(target) }));
   });
 }
 
@@ -1636,11 +1853,18 @@ if (!app.requestSingleInstanceLock()) {
 
   app.whenReady().then(() => {
     app.setAppUserModelId('com.muaz.fileconverter');
+    // LocalAppData مش من أسماء app.getPath المعيارية — نقرأها من البيئة مع بديل آمن
+    const localAppData =
+      process.env.LOCALAPPDATA || path.join(app.getPath('home'), 'AppData', 'Local');
     diag('app-start', {
       version: app.getVersion(),
       electron: process.versions.electron,
       portable: !!process.env.PORTABLE_EXECUTABLE_FILE,
       exe: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath,
+      exeDrive: driveLabel(process.env.PORTABLE_EXECUTABLE_FILE || process.execPath),
+      userData: app.getPath('userData'),
+      localAppData,
+      localAppDataDrive: driveLabel(localAppData),
     });
     loadPrefs();
     registerIpc();
@@ -1663,8 +1887,9 @@ if (!app.requestSingleInstanceLock()) {
     });
 
     if (process.env.CONVERTER_TEST_FILES) {
+      const testFiles = normalizePaths(process.env.CONVERTER_TEST_FILES.split('|'));
       setTimeout(() => {
-        showOverlay('menu', process.env.CONVERTER_TEST_FILES.split('|'), screen.getCursorScreenPoint());
+        showOverlay('menu', testFiles, screen.getCursorScreenPoint());
       }, 1200);
     }
 
@@ -1693,6 +1918,5 @@ if (!app.requestSingleInstanceLock()) {
 }
 
 process.on('uncaughtException', (err) => {
-  console.error('خطأ غير متوقع:', err);
-  diag('uncaught', { message: String((err && err.message) || err) });
+  reportError('uncaught', err, { path: (err && err.path) || '', drive: err && err.path ? driveLabel(err.path) : '' });
 });

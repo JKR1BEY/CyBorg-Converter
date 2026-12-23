@@ -15,9 +15,9 @@
 
 | الملف | الاستعمال |
 |---|---|
-| `FileConverter-Setup-0.3.2.exe` | **موصى به** — بيثبّت البرنامج مرة وحدة على الجهاز، وبيفتح بسرعة لأن الملفات بتكون جاهزة على القرص. بيعمل اختصار على سطح المكتب وقائمة ابدأ. |
-| `FileConverter-Portable-0.3.2.exe` | للفلاشة/التنقل. بيفك نفسه بمجلد مؤقت **كل مرة** بتشغّله، فبدء التشغيل أبطأ. |
-| `FileConverter-NoInstall-0.3.2.zip` | **بدون تثبيت وبدون صلاحيات مسؤول** — فك الضغط مرة وحدة وشغّل `محوّل المفات.exe` من المجلد. |
+| `FileConverter-Setup-0.3.3.exe` | **موصى به** — بيثبّت البرنامج مرة وحدة على الجهاز، وبيفتح بسرعة لأن الملفات بتكون جاهزة على القرص. بيعمل اختصار على سطح المكتب وقائمة ابدأ. |
+| `FileConverter-Portable-0.3.3.exe` | للفلاشة/التنقل. بيفك نفسه بمجلد مؤقت **كل مرة** بتشغّله، فبدء التشغيل أبطأ. |
+| `FileConverter-NoInstall-0.3.3.zip` | **بدون تثبيت وبدون صلاحيات مسؤول** — فك الضغط مرة وحدة وشغّل `محوّل المفات.exe` من المجلد. |
 
 إذا ظهر خطأ NSIS أو طلب منك البرنامج صلاحيات مسؤول، استعمل نسخة **NoInstall** — هي ما بتفك ضغط ولا بتثبّت شي، فما بتحتاج مسؤول.
 
@@ -119,12 +119,12 @@
 
 ### نشر تحديث جديد
 
-1. غيّر `version` بملف `package.json` (مثلاً `0.3.2`).
+1. غيّر `version` بملف `package.json` (مثلاً `0.3.3`).
 2. شغّل `npm run dist`.
-3. اعمل **Release** جديد على GitHub بوسم `v0.3.2` ولازم يكون **Latest** (مش Draft ولا Pre-release).
+3. اعمل **Release** جديد على GitHub بوسم `v0.3.3` ولازم يكون **Latest** (مش Draft ولا Pre-release).
 4. ارفع من مجلد `dist` هالملفات:
-   - `FileConverter-Setup-0.3.2.exe`
-   - `FileConverter-Setup-0.3.2.exe.blockmap`
+   - `FileConverter-Setup-0.3.3.exe`
+   - `FileConverter-Setup-0.3.3.exe.blockmap`
    - `latest.yml`
 5. بعدها كل مستخدم مثبّت بيشوف التحديث ويضغط زر واحد.
 
@@ -177,6 +177,7 @@ npm run dist         # بناء Setup + Portable في مجلد dist
 
 ```powershell
 npm run test:engine            # محرّك التحويل (كل الصيغ + ضغط وفك ZIP/RAR + الصوت)
+npm run test:drives            # التحويل على قرص غير C: (D:/E:) + عمليات بين قرصين + مجلد مؤقت ديناميكي
 npm run test:ui                # واجهة الدولاب (منيو + وضع السحب)
 npm run test:settings          # نافذة الإعدادات (تحديد/حفظ الصيغ)
 npm run test:docx              # وورد ← PDF عبر Chromium (printToPDF حقيقي)
@@ -186,11 +187,13 @@ npm run test:clipboard:electron  # نفس الاختبار على حافظة Ele
 npm run test:filecheck         # فحص "فوق ملف" على مستكشف حقيقي
 node test/e2e.js               # التطبيق كامل: الإيماءة + تحويلات + وورد + فيديو
 node test/e2e-drop.js          # سحب نظامي حقيقي (OLE) وإفلات على قرص
+$env:FC_TEST_DRIVE='D'; node test/e2e-drop.js   # نفس الإفلات لكن الملف على قرص غير C:
+node test/e2e-drive.js         # اختصارات التحويل على ملفات من قرص غير C: (Ctrl+Alt+C واختصار مخصّص)
 node test/e2e-explorer.js      # سحب حقيقي من مستكشف الملفات + رفض الفراغ (لازم جهاز فاضي)
 node test/e2e-settings.js      # الإعدادات محفوظة وبتنطبق بعد إعادة التشغيل
 node test/download-e2e.js      # دولاب التنزيل → تنزيل فيديو فعلي على التطبيق
-$env:APP_EXE='dist\FileConverter-Portable-0.3.2.exe'; node test/download-e2e.js   # النسخة المغلّفة
-$env:APP_EXE='dist\FileConverter-Portable-0.3.2.exe'; node test/e2e-drop.js   # النسخة المغلّفة
+$env:APP_EXE='dist\FileConverter-Portable-0.3.3.exe'; node test/download-e2e.js   # النسخة المغلّفة
+$env:APP_EXE='dist\FileConverter-Portable-0.3.3.exe'; node test/e2e-drop.js   # النسخة المغلّفة
 ```
 
 > اختبارات `e2e` بتحرّك الماوس فعلياً على الشاشة، فسكّر أي شي مهم وما تلمس الماوس/الكيبورد قبل ما تشغّلها.

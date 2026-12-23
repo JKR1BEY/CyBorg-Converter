@@ -8,6 +8,29 @@
   <link rel="stylesheet" href="settings.css" />
 </head>
 <body>
+  <header class="titlebar" id="titlebar">
+    <div class="titlebar-brand">
+      <span class="titlebar-logo" aria-hidden="true"></span>
+      <span class="titlebar-name">الإعدادات — محوّل الملفات</span>
+      <span class="titlebar-c2" aria-hidden="true">c²</span>
+    </div>
+    <div class="titlebar-controls" id="titlebarControls">
+      <button type="button" class="win-btn" id="winMin" title="تصغير" aria-label="تصغير">
+        <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.2 6h7.6" /></svg>
+      </button>
+      <button type="button" class="win-btn" id="winMax" title="تكبير" aria-label="تكبير">
+        <svg class="ico-max" viewBox="0 0 12 12" aria-hidden="true"><rect x="2.3" y="2.3" width="7.4" height="7.4" rx="1.3" /></svg>
+        <svg class="ico-restore" viewBox="0 0 12 12" aria-hidden="true">
+          <rect x="1.9" y="3.7" width="6.2" height="6.2" rx="1.1" />
+          <path d="M4 2.1h4.7A1.2 1.2 0 0 1 9.9 3.3V8" />
+        </svg>
+      </button>
+      <button type="button" class="win-btn win-close" id="winClose" title="إغلاق" aria-label="إغلاق">
+        <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.6 2.6l6.8 6.8M9.4 2.6L2.6 9.4" /></svg>
+      </button>
+    </div>
+  </header>
+
   <div class="shell">
     <header class="head">
       <div class="badge" aria-hidden="true"></div>

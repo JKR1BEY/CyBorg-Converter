@@ -12,6 +12,13 @@ const fs = require('fs');
 const fsp = require('fs/promises');
 const path = require('path');
 const { execFile } = require('child_process');
+const {
+  normalizePath,
+  normalizePaths,
+  driveLabel,
+  logError,
+  formatCommand,
+} = require('../paths');
 
 const RAR_MISSING_MESSAGE =
   'ضغط RAR بيحتاج برنامج WinRAR منصّب على الجهاز. ' +
@@ -20,25 +27,34 @@ const RAR_MISSING_MESSAGE =
 /** آخر نتيجة بحث (ما نكرّر البحث كل مرة) */
 let cached = { at: 0, exe: null };
 
+function cleanEnvPath(value) {
+  return String(value || '').trim().replace(/^"+|"+$/g, '');
+}
+
 function candidatePaths() {
   const out = [];
-  if (process.env.WINRAR_EXE) out.push(process.env.WINRAR_EXE);
-  if (process.env.RAR_EXE) out.push(process.env.RAR_EXE);
+  if (process.env.WINRAR_EXE) out.push(normalizePath(process.env.WINRAR_EXE));
+  if (process.env.RAR_EXE) out.push(normalizePath(process.env.RAR_EXE));
 
-  const pf = process.env.ProgramFiles || 'C:\\Program Files';
-  const pf86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
-  out.push(path.join(pf, 'WinRAR', 'Rar.exe'));
-  out.push(path.join(pf86, 'WinRAR', 'Rar.exe'));
+  // مسارات البرامج من متغيّرات البيئة الفعلية (ما في مسار ثابت على C:)
+  const pf = cleanEnvPath(process.env.ProgramFiles || process.env.ProgramW6432);
+  const pf86 = cleanEnvPath(process.env['ProgramFiles(x86)']);
+  if (pf) out.push(path.join(pf, 'WinRAR', 'Rar.exe'));
+  if (pf86 && pf86.toLowerCase() !== pf.toLowerCase()) {
+    out.push(path.join(pf86, 'WinRAR', 'Rar.exe'));
+  }
   if (process.env.LOCALAPPDATA) {
-    out.push(path.join(process.env.LOCALAPPDATA, 'Programs', 'WinRAR', 'Rar.exe'));
+    out.push(path.join(cleanEnvPath(process.env.LOCALAPPDATA), 'Programs', 'WinRAR', 'Rar.exe'));
   }
 
   // مسار الـ PATH (لو حاطط WinRAR بالمسار)
-  for (const dir of String(process.env.PATH || '').split(';')) {
-    const d = dir.trim().replace(/^"+|"+$/g, '');
+  for (const dir of String(process.env.PATH || '').split(path.delimiter)) {
+    const d = cleanEnvPath(dir);
     if (d) out.push(path.join(d, 'Rar.exe'));
   }
-  return out;
+  return [...new Set(out.filter(Boolean).map((p) => p.toLowerCase()))].map((l) => {
+    return out.find((p) => p.toLowerCase() === l);
+  });
 }
 
 function regQuery(key, value) {
@@ -73,12 +89,12 @@ async function findRarExe(opts = {}) {
     }
   }
 
-  // الريجستري: HKLM\SOFTWARE\WinRAR → exe64 / exe32 = مسار WinRAR.exe
-  for (const key of ['HKLM\\SOFTWARE\\WinRAR', 'HKLM\\SOFTWARE\\WOW6432Node\\WinRAR']) {
+  // الريجستري: WinRAR → exe64 / exe32 = مسار WinRAR.exe
+  for (const key of ['HKLM\\SOFTWARE\\WinRAR', 'HKLM\\SOFTWARE\\WOW6432Node\\WinRAR', 'HKCU\\SOFTWARE\\WinRAR']) {
     for (const value of ['exe64', 'exe32']) {
       const exe = await regQuery(key, value);
       if (!exe) continue;
-      const rar = path.join(path.dirname(exe), 'Rar.exe');
+      const rar = path.join(path.dirname(normalizePath(exe)), 'Rar.exe');
       try {
         if (fs.existsSync(rar)) {
           cached = { at: now, exe: rar };
@@ -123,73 +139,104 @@ function commonDir(dirs) {
   return path.join(root, ...parts);
 }
 
-function runRar(exe, args, cwd) {
+function runRar(exe, args, cwd, meta = {}) {
   return new Promise((resolve, reject) => {
-    execFile(
-      exe,
-      args,
-      { cwd, windowsHide: true, maxBuffer: 4 * 1024 * 1024 },
-      (err, stdout, stderr) => {
-        if (!err) return resolve();
-        const code = typeof err.code === 'number' ? err.code : -1;
-        const detail = String(stderr || stdout || err.message || '').trim().slice(0, 400);
-        const out = new Error(
-          code === 1
-            ? 'WinRAR خلّص بس مع تحذير — يمكن في ملف ما انضاف للأرشيف.'
-            : `WinRAR ما قدر يضغط الملفات (رمز الخروج ${code}).`
-        );
-        out.code = code;
-        out.detail = detail;
-        reject(out);
+    const options = { windowsHide: true, maxBuffer: 4 * 1024 * 1024 };
+    if (cwd) options.cwd = cwd;
+    execFile(exe, args, options, (err, stdout, stderr) => {
+      if (!err) return resolve();
+      const code = typeof err.code === 'number' ? err.code : -1;
+      const detail = String(stderr || stdout || err.message || '').trim().slice(0, 600);
+      const message =
+        code === 1
+          ? 'WinRAR خلّص بس مع تحذير — يمكن في ملف ما انضاف للأرشيف.'
+          : `WinRAR ما قدر يضغط الملفات (رمز الخروج ${code}).`;
+      const out = new Error(message);
+      out.code = code;
+      out.exitCode = code;
+      out.detail = detail;
+      out.stderr = detail;
+      if (meta.outPath) {
+        out.path = meta.outPath;
+        out.drive = driveLabel(meta.outPath);
       }
-    );
+      logError('rar-process', out, {
+        tool: exe,
+        path: meta.outPath || '',
+        drive: meta.outPath ? driveLabel(meta.outPath) : '',
+        exitCode: code,
+        stderr: detail,
+        cwd: cwd || '',
+        command: formatCommand(exe, args).slice(0, 800),
+      });
+      reject(out);
+    });
   });
 }
 
 /**
  * ينشئ ملف RAR واحد من ملفات/مجلدات.
  *
- * @param {string[]} paths مسارات مطلقة
- * @param {string} outPath مسار ملف .rar
+ * @param {string[]} pathsInput مسارات مطلقة
+ * @param {string} outPathInput مسار ملف .rar
  * @param {{onNote?: (note: string) => void}} opts
  * @returns {Promise<{files: number, bytes: number}>}
  */
-async function createRar(paths, outPath, opts = {}) {
-  if (!Array.isArray(paths) || !paths.length) throw new Error('ما في ملفات للضغط');
+async function createRar(pathsInput, outPathInput, opts = {}) {
+  const paths = normalizePaths(Array.isArray(pathsInput) ? pathsInput : []);
+  if (!paths.length) throw new Error('ما في ملفات للضغط');
+  const outPath = normalizePath(outPathInput);
+  if (!outPath) throw new Error('مسار أرشيف RAR فاضي');
   const onNote = opts.onNote || (() => {});
 
   const exe = await findRarExe();
-  if (!exe) throw new Error(RAR_MISSING_MESSAGE);
+  if (!exe) {
+    const err = new Error(RAR_MISSING_MESSAGE);
+    err.code = 'ENOENT';
+    logError('rar-missing', err, {
+      tool: 'Rar.exe',
+      path: outPath,
+      drive: driveLabel(outPath),
+    });
+    throw err;
+  }
 
   const stats = [];
   for (const p of paths) {
     try {
       stats.push(await fsp.stat(p));
-    } catch (_) {
+    } catch (err) {
+      err.path = err.path || p;
+      err.drive = driveLabel(p);
+      logError('rar-input-missing', err, { path: p, drive: driveLabel(p), tool: exe });
       throw new Error(`الملف غير موجود: ${path.basename(p)}`);
     }
   }
 
   const abs = paths.map((p) => path.resolve(p));
   const dirs = abs.map((p) => path.dirname(p));
-  const cwd = commonDir(dirs);
+  const common = commonDir(dirs);
   const allFiles = stats.every((s) => s.isFile());
 
   // إذا كل المدخلات ملفات، منشيل اسم المجلد من داخل الأرشيف (زي ZIP: أسماء الملفات بس).
   // إذا في مجلدات، منحافظ على اسم المجلد ومساره النسبي (نفس سلوك ZIP).
   const flatten = allFiles ? ['-ep1'] : [];
   let args;
-  if (cwd) {
-    const rel = abs.map((p) => path.relative(cwd, p));
+  if (common) {
+    const rel = abs.map((p) => path.relative(common, p));
     args = ['a', '-idq', '-m3', '-r', '-y', ...flatten, outPath, ...rel];
   } else {
     // مدخلات على أقراص مختلفة — منخلي RAR يستعمل أسماء الملفات بس
     args = ['a', '-idq', '-m3', '-r', '-y', '-ep1', outPath, ...abs];
   }
 
+  // مجلد العمل دايماً موجود على قرص الوجهة (أو المصدر لو نفس القرص) — بدون الاعتماد على cwd التطبيق
+  await fsp.mkdir(path.dirname(outPath), { recursive: true });
+  const cwd = common || path.dirname(outPath);
+
   onNote('ضغط الملفات بملف RAR…');
   try {
-    await runRar(exe, args, cwd || undefined);
+    await runRar(exe, args, cwd, { outPath });
     const st = await fsp.stat(outPath);
     if (!st.size) throw new Error('ملف RAR طلع فاضي');
     return { files: paths.length, bytes: st.size };

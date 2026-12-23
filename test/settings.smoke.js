@@ -37,6 +37,7 @@ function assert(cond, label) {
   let saved = null;
   let closed = 0;
   let failNext = false;
+  const windowActions = [];
 
   ipcMain.handle('settings:get', () => ({
     formats,
@@ -50,6 +51,7 @@ function assert(cond, label) {
     return { ok: true, enabled: saved.formats, shortcuts: saved.shortcuts };
   });
   ipcMain.on('settings:close', () => { closed += 1; });
+  ipcMain.on('settings:window', (_e, action) => { windowActions.push(action); });
   ipcMain.handle('update:current', () => '0.3.0');
   ipcMain.handle('update:check', () => ({
     ok: true,
@@ -97,10 +99,52 @@ function assert(cond, label) {
       innerHeight,
       scrollHeight: document.documentElement.scrollHeight,
       footerBottom: Math.round(document.querySelector('.foot').getBoundingClientRect().bottom),
+      titlebar: (() => {
+        const tb = document.getElementById('titlebar');
+        if (!tb) return null;
+        const r = tb.getBoundingClientRect();
+        const btn = document.getElementById('winClose');
+        const br = btn ? btn.getBoundingClientRect() : null;
+        return {
+          top: Math.round(r.top),
+          height: Math.round(r.height),
+          width: Math.round(r.width),
+          title: tb.querySelector('.titlebar-name') ? tb.querySelector('.titlebar-name').textContent : '',
+          c2: tb.querySelector('.titlebar-c2') ? tb.querySelector('.titlebar-c2').textContent : '',
+          logo: tb.querySelector('.titlebar-logo') ? getComputedStyle(tb.querySelector('.titlebar-logo')).backgroundImage.indexOf('logo.png') >= 0 : false,
+          drag: getComputedStyle(tb).webkitAppRegion || getComputedStyle(tb).getPropertyValue('-webkit-app-region'),
+          buttons: ['winMin', 'winMax', 'winClose'].filter((id) => !!document.getElementById(id)).length,
+          btnNoDrag: btn ? (getComputedStyle(btn).webkitAppRegion || getComputedStyle(btn).getPropertyValue('-webkit-app-region')) : '',
+          btnInside: !!br && br.left >= r.left && br.right <= r.right && br.top >= r.top && br.bottom <= r.bottom,
+          rtl: getComputedStyle(tb).direction,
+        };
+      })(),
     };
   })()`);
 
   assert(initial.heading === 'الإعدادات', `عنوان النافذة: ${initial.heading}`);
+  assert(
+    !!initial.titlebar &&
+      initial.titlebar.top === 0 &&
+      Math.abs(initial.titlebar.width - 640) <= 1 &&
+      initial.titlebar.height >= 36 &&
+      initial.titlebar.height <= 52,
+    `شريط العنوان المخصّص بأعلى النافذة (${initial.titlebar && `${initial.titlebar.width}×${initial.titlebar.height}`})`
+  );
+  assert(
+    initial.titlebar && /الإعدادات — محوّل الملفات/.test(initial.titlebar.title),
+    `عنوان RTL داخل الشريط: ${initial.titlebar && initial.titlebar.title}`
+  );
+  assert(initial.titlebar && initial.titlebar.c2 === 'c²', `شارة c² بالشريط: ${initial.titlebar && initial.titlebar.c2}`);
+  assert(initial.titlebar && initial.titlebar.logo, 'شعار c² ظاهر بشريط العنوان');
+  assert(
+    initial.titlebar && initial.titlebar.drag === 'drag' && initial.titlebar.btnNoDrag === 'no-drag',
+    `منطقة السحب: ${initial.titlebar && initial.titlebar.drag} / الأزرار: ${initial.titlebar && initial.titlebar.btnNoDrag}`
+  );
+  assert(
+    initial.titlebar && initial.titlebar.buttons === 3 && initial.titlebar.btnInside && initial.titlebar.rtl === 'rtl',
+    `أزرار تصغير/تكبير/إغلاق جوّا الشريط (${initial.titlebar && initial.titlebar.buttons})`
+  );
   assert(initial.subtitle === '', 'ما في كلام تحت كلمة الإعدادات');
   assert(initial.descCount === 10, `كل صيغة إلها وصف (${initial.descCount})`);
   assert(!initial.oldDlNote, 'شريط التنزيل القديم (note.dl) انحذف');
@@ -132,6 +176,40 @@ function assert(cond, label) {
     img.src = '../../../assets/logo.png';
   })`);
   assert(logo.ok && logo.width === 512, `شعار البرنامج بيوصل للواجهة (${logo.width}px)`);
+
+  /* --------------------------- أزرار شريط العنوان --------------------------- */
+  await win.webContents.executeJavaScript(`(() => {
+    document.getElementById('winMin').click();
+    document.getElementById('winMax').click();
+    document.getElementById('winClose').click();
+    document.getElementById('titlebar').dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+    return true;
+  })()`);
+  await sleep(120);
+  assert(
+    windowActions.join(',') === 'minimize,toggle-maximize,close,toggle-maximize',
+    `أزرار النافذة وصلت للـ IPC (${windowActions.join(',')})`
+  );
+  const maxState = await win.webContents.executeJavaScript(`(() => {
+    if (!window.api.onWindowState) return null;
+    return true;
+  })()`);
+  assert(maxState === true, 'قناة حالة التكبير متاحة بالـ preload');
+
+  /* --------------------- نافذة قصيرة (560px) بدون تمرير --------------------- */
+  win.setSize(640, 560);
+  await sleep(350);
+  const short = await win.webContents.executeJavaScript(`(() => ({
+    innerHeight,
+    scrollHeight: document.documentElement.scrollHeight,
+    footerBottom: Math.round(document.querySelector('.foot').getBoundingClientRect().bottom),
+  }))()`);
+  assert(
+    short.scrollHeight <= short.innerHeight + 1 && short.footerBottom <= short.innerHeight,
+    `النافذة القصيرة 560px بدون تمرير (${short.scrollHeight} ≤ ${short.innerHeight}، الأزرار ${short.footerBottom})`
+  );
+  win.setSize(640, 760);
+  await sleep(250);
 
   await win.webContents.executeJavaScript(`document.getElementById('updateBtn').click(); true`);
   await sleep(350);

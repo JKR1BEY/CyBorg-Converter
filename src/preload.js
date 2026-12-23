@@ -67,6 +67,12 @@ contextBridge.exposeInMainWorld('api', {
   closeSettings() {
     ipcRenderer.send('settings:close');
   },
+  windowControl(action) {
+    ipcRenderer.send('settings:window', action);
+  },
+  onWindowState(cb) {
+    ipcRenderer.on('settings:window-state', (_e, d) => cb(d));
+  },
 
   /* التحديثات */
   getUpdateVersion() {

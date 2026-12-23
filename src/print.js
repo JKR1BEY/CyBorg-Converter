@@ -4,15 +4,33 @@
 
 const { BrowserWindow } = require('electron');
 const fs = require('fs/promises');
-const os = require('os');
 const path = require('path');
+const {
+  createJobTemp,
+  removeJobTemp,
+  logError,
+  driveLabel,
+  normalizePath,
+} = require('./paths');
 
 /**
  * @param {string} html
+ * @param {{ tempDir?: string, getTempDir?: () => Promise<string> }} [opts]
  * @returns {Promise<Buffer>}
  */
-async function renderHtmlToPdf(html) {
-  const tmp = path.join(os.tmpdir(), `fileconverter-${process.pid}-${Date.now()}.html`);
+async function renderHtmlToPdf(html, opts = {}) {
+  let base = null;
+  let ownsBase = false;
+  if (opts && typeof opts.getTempDir === 'function') {
+    base = normalizePath(await opts.getTempDir());
+  } else if (opts && opts.tempDir) {
+    base = normalizePath(opts.tempDir);
+  } else {
+    base = await createJobTemp('print');
+    ownsBase = true;
+  }
+  await fs.mkdir(base, { recursive: true });
+  const tmp = path.join(base, `print-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.html`);
   let win = null;
   try {
     await fs.writeFile(tmp, html, 'utf8');
@@ -34,13 +52,17 @@ async function renderHtmlToPdf(html) {
       pageSize: 'A4',
       margins: { top: 0.6, bottom: 0.6, left: 0.7, right: 0.7 },
     });
+  } catch (err) {
+    logError('print-pdf', err, { path: tmp, drive: driveLabel(tmp) });
+    throw err;
   } finally {
     try {
       if (win) win.destroy();
     } catch (_) {
       /* تجاهل */
     }
-    fs.unlink(tmp).catch(() => {});
+    await fs.unlink(tmp).catch(() => {});
+    if (ownsBase) await removeJobTemp(base);
   }
 }
 
