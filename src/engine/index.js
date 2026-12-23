@@ -3,7 +3,7 @@
 const fs = require('fs/promises');
 const path = require('path');
 const { kindOf, extOf, optionsFor, isArchiveExtraction, TARGETS, ORDER, KIND_TARGETS } = require('./formats');
-const { encodeImage, enhanceImage } = require('./images');
+const { encodeImage, ensureDecodable } = require('./images');
 const { imagesToPdf, pdfToImages, pdfTextPages } = require('./pdf');
 const { imagesToDocx, pdfTextToDocx, docxToHtml } = require('./docx');
 const { zipPaths } = require('./zip');
@@ -17,7 +17,8 @@ const TARGET_EXT = {
   docx: '.docx',
   png: '.png',
   jpg: '.jpg',
-  enhance: '.png',
+  heic: '.heic',
+  dng: '.dng',
   zip: '.zip',
   rar: '.rar',
   mp3: '.mp3',
@@ -155,7 +156,7 @@ async function convert(files, targetId, opts = {}) {
       const buffers = [];
       for (const [i, file] of images.entries()) {
         report({ file, note: `قراءة ${i + 1} من ${images.length}` });
-        buffers.push(await fs.readFile(file));
+        buffers.push(await ensureDecodable(await fs.readFile(file), file));
       }
       report({ note: 'بناء ملف PDF…' });
       const pdfBuffer = await imagesToPdf(buffers, {
@@ -179,7 +180,7 @@ async function convert(files, targetId, opts = {}) {
       const buffers = [];
       for (const [i, file] of images.entries()) {
         report({ file, note: `قراءة ${i + 1} من ${images.length}` });
-        buffers.push(await fs.readFile(file));
+        buffers.push(await ensureDecodable(await fs.readFile(file), file));
       }
       report({ note: 'بناء مستند وورد…' });
       const docxBuffer = await imagesToDocx(buffers);
@@ -201,29 +202,16 @@ async function convert(files, targetId, opts = {}) {
       if (!allowed) throw new Error('صيغة الملف غير مدعومة لهذا التحويل');
 
       if (kind === 'image') {
-        if (targetId === 'enhance') {
-          report({ file, note: 'تحسين جودة الصورة…' });
-          const input = await fs.readFile(file);
-          const enhanced = await enhanceImage(input, {
-            scale: opts.enhanceScale,
-            quality: opts.quality,
-            denoise: opts.enhanceDenoise,
-          });
-          const outPath = destFor(path.dirname(file), baseName(file) + ' - محسّنة', enhanced.ext);
-          await fs.writeFile(outPath, enhanced.buffer);
-          outputs.push(outPath);
-          report({ file, note: `تحسين: ${enhanced.width}×${enhanced.height}` });
-        } else {
-          report({ file, note: 'جارٍ التحويل…' });
-          const input = await fs.readFile(file);
-          let out;
-          if (targetId === 'docx') out = await imagesToDocx([input]);
-          else if (targetId === 'pdf') out = await imagesToPdf([input], { quality: opts.quality, pageSize: opts.pageSize || 'image' });
-          else out = await encodeImage(input, targetId, { quality: opts.quality });
-          const outPath = destFor(path.dirname(file), baseName(file), TARGET_EXT[targetId]);
-          await fs.writeFile(outPath, out);
-          outputs.push(outPath);
-        }
+        report({ file, note: 'جارٍ التحويل…' });
+        // encodeImage بيتعامل مع HEIC/DNG (يحاول sharp وبعدها أدوات خارجية)
+        const input = await fs.readFile(file);
+        let out;
+        if (targetId === 'docx') out = await imagesToDocx([input]);
+        else if (targetId === 'pdf') out = await imagesToPdf([input], { quality: opts.quality, pageSize: opts.pageSize || 'image' });
+        else out = await encodeImage(input, targetId, { quality: opts.quality, inputPath: file });
+        const outPath = destFor(path.dirname(file), baseName(file), TARGET_EXT[targetId]);
+        await fs.writeFile(outPath, out);
+        outputs.push(outPath);
       } else if (kind === 'pdf') {
         const input = await fs.readFile(file);
         if (targetId === 'docx') {
@@ -306,6 +294,7 @@ async function convert(files, targetId, opts = {}) {
 
 function cleanError(err) {
   const msg = String((err && err.message) || err || 'خطأ غير معروف');
+  if (/HEIC|HEIF|DNG|LibRaw|heif-convert|dcraw|ImageMagick/i.test(msg)) return msg;
   if (/unsupported image format|Input file contains unsupported/i.test(msg)) return 'الملف تالف أو غير مدعوم';
   if (/password/i.test(msg)) return 'ملف PDF محمي بكلمة سر';
   if (/ENOENT/.test(msg)) return 'الملف غير موجود';

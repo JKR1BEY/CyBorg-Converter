@@ -19,6 +19,7 @@ const fs = require('fs');
 
 const ROOT = path.join(__dirname, '..');
 const OUT = path.join(__dirname, 'out');
+const USER_DATA = path.join(OUT, 'userdata-e2e');
 const PORT = Number(process.env.PORT || 9222);
 const APP_EXE = process.env.APP_EXE ? path.resolve(ROOT, process.env.APP_EXE) : null;
 const ELECTRON = path.join(ROOT, 'node_modules', 'electron', 'dist', 'electron.exe');
@@ -120,7 +121,12 @@ async function waitFor(fn, timeout = 6000, step = 200) {
 }
 
 function launch(extraEnv = {}) {
-  const env = { ...process.env, CONVERTER_SKIP_SAVE_DIALOG: '1', ...extraEnv };
+  const env = {
+    ...process.env,
+    CONVERTER_SKIP_SAVE_DIALOG: '1',
+    CONVERTER_USER_DATA: USER_DATA,
+    ...extraEnv,
+  };
   const child = APP_EXE
     ? spawn(APP_EXE, [`--remote-debugging-port=${PORT}`], { cwd: ROOT, stdio: 'ignore', env })
     : spawn(ELECTRON, ['.', `--remote-debugging-port=${PORT}`], { cwd: ROOT, stdio: 'ignore', env });
@@ -151,6 +157,8 @@ const state = `(() => ({
 
 (async () => {
   fs.mkdirSync(OUT, { recursive: true });
+  fs.rmSync(USER_DATA, { recursive: true, force: true });
+  fs.mkdirSync(USER_DATA, { recursive: true });
   const LOG = path.join(OUT, 'e2e-events.log');
   const readLog = () => {
     try {
@@ -212,7 +220,7 @@ const state = `(() => ({
     assert(showEvents.length === 1 && showEvents[0].mode === 'drop', 'الطبقة انفتحت مرة وحدة بوضع السحب');
     assert(!!shown, 'الدولاب طلع مع Shift أثناء السحب');
     if (shown) {
-      assert(shown.chips.length === 9, `9 صيغ بالدولاب (${shown.chips.join(', ')})`);
+      assert(shown.chips.length === 10, `10 صيغ بالدولاب (${shown.chips.join(', ')})`);
       assert(shown.hubTitle === 'أفلت ملفاً', `نص الوسط: ${shown.hubTitle}`);
       assert(shown.hubSub.indexOf('الصيغة') >= 0, `تلميح الوسط: ${shown.hubSub}`);
     }
@@ -265,9 +273,18 @@ const state = `(() => ({
     // وضغط Shift مرة تانية (نفس السحب) = يرجع يفتح
     inject('shiftdown');
     const reopened = await waitFor(async () => {
+      if (events('show').length < 2) return null;
       const v = await cdp.eval(state);
-      return v.dropMode && v.chips.length === 9 ? v : null;
+      return v.dropMode && v.chips.length === 10 ? v : null;
     }, 4000);
+    if (!reopened) {
+      console.log('    DBG', JSON.stringify({
+        show: events('show').length,
+        shift: events('hook-shift'),
+        shiftUp: events('hook-shift-up'),
+        up: events('hook-up'),
+      }));
+    }
     assert(!!reopened, 'ضغط Shift مرة تانية رجّع فتح الدولاب');
     assert(events('show').length === 2, `الطبقة انفتحت مرتين (${events('show').length})`);
 
@@ -349,16 +366,15 @@ const state = `(() => ({
     await waitPortFree();
   }
 
-  /* ===================== المرحلة 2ب: تحسين جودة الصورة ===================== */
-  console.log('\n— تحسين جودة الصورة من الدولاب —');
+  /* ===================== المرحلة 2ب: HEIC و DNG موجودين بالدولاب ===================== */
+  console.log('\n— HEIC / DNG من الدولاب —');
 
-  const beforeEnhance = new Set(fs.readdirSync(OUT));
   fs.rmSync(LOG, { force: true });
   child = launch({ CONVERTER_TEST_FILES: src, CONVERTER_TEST_LOG: LOG });
   cdp = null;
   try {
     const t = await findTarget('/ui/radial/index.html', 60000);
-    assert(!!t, 'التطبيق فتح (تحسين الصورة)');
+    assert(!!t, 'التطبيق فتح (HEIC/DNG)');
     if (!t) throw new Error('ما فتحت الطبقة');
 
     cdp = connect(t.webSocketDebuggerUrl);
@@ -369,28 +385,13 @@ const state = `(() => ({
       return v.chips.length && !v.dropMode ? v : null;
     }, 8000);
 
-    assert(!!menu, 'دولاب الاختيار ظهر لصورة التحسين');
+    assert(!!menu, 'دولاب الاختيار ظهر لصورة');
+    const hasHeic = !!(menu && menu.chips.indexOf('heic') >= 0);
+    const hasDng = !!(menu && menu.chips.indexOf('dng') >= 0);
     const hasEnhance = !!(menu && menu.chips.indexOf('enhance') >= 0);
-    assert(hasEnhance, `خيار التحسين موجود (${menu ? menu.chips.join(', ') : '-'})`);
-    if (hasEnhance) {
-      await cdp.eval(`document.querySelector('.chip[data-id="enhance"]').click(); true`);
-
-      const title = await waitFor(async () => {
-        const v = await cdp.eval(`document.getElementById('cardTitle').textContent`);
-        return v && (v.indexOf('تم التحويل') >= 0 || v.indexOf('ما قدرنا') >= 0) ? v : null;
-      }, 60000);
-      assert(!!title && title.indexOf('تم التحويل') >= 0, `نتيجة التحسين: ${title}`);
-      assert(events('job').some((e) => e.target === 'enhance'), 'المين استلم طلب التحسين');
-
-      await sleep(700);
-      const created = fs.readdirSync(OUT).filter((f) => !beforeEnhance.has(f) && /\.png$/i.test(f));
-      assert(created.length > 0, `ملف التحسين انكتب: ${created.join(', ')}`);
-      if (created.length) {
-        const m = await sharp(path.join(OUT, created[0])).metadata();
-        assert(m.width === 800 && m.height === 520, `أبعاد التحسين ${m.width}x${m.height}`);
-        assert(fs.statSync(path.join(OUT, created[0])).size > 1000, 'حجم ملف التحسين معقول');
-      }
-    }
+    assert(hasHeic, `خيار HEIC موجود (${menu ? menu.chips.join(', ') : '-'})`);
+    assert(hasDng, 'خيار DNG موجود');
+    assert(!hasEnhance, 'خيار التحسين محذوف');
 
     cdp.close();
     cdp = null;

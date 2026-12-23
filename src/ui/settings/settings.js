@@ -14,14 +14,72 @@ const updateNotesEl = document.getElementById('updateNotes');
 const updateBtn = document.getElementById('updateBtn');
 const updateBar = document.getElementById('updateBar');
 const updateFill = document.getElementById('updateFill');
+const shortcutConvertBtn = document.getElementById('shortcutConvert');
+const shortcutDownloadBtn = document.getElementById('shortcutDownload');
+const convertChangeBtn = document.getElementById('convertChange');
+const downloadChangeBtn = document.getElementById('downloadChange');
+const shortcutTipEl = document.getElementById('shortcutTip');
 
 const CAT_LABEL = { docs: 'مستند', images: 'صورة', archive: 'ضغط', audio: 'صوت' };
+
+const FALLBACK_SHORTCUTS = { convert: 'LeftClick+Shift', download: 'Ctrl+Shift+V' };
+const MOD_ORDER = ['Ctrl', 'Alt', 'Shift', 'Win'];
+const MOUSE_TOKENS = { 0: 'LeftClick', 1: 'MiddleClick', 2: 'RightClick' };
+const KEY_TOKENS = {
+  Space: 'Space',
+  Enter: 'Enter',
+  NumpadEnter: 'Enter',
+  Tab: 'Tab',
+  Backspace: 'Backspace',
+  Delete: 'Delete',
+  Insert: 'Insert',
+  Home: 'Home',
+  End: 'End',
+  PageUp: 'PageUp',
+  PageDown: 'PageDown',
+  ArrowUp: 'Up',
+  ArrowDown: 'Down',
+  ArrowLeft: 'Left',
+  ArrowRight: 'Right',
+  Escape: 'Escape',
+  Minus: 'Minus',
+  Equal: 'Equal',
+  Comma: 'Comma',
+  Period: 'Period',
+  Slash: 'Slash',
+  Semicolon: 'Semicolon',
+  Quote: 'Quote',
+  BracketLeft: 'BracketLeft',
+  BracketRight: 'BracketRight',
+  Backslash: 'Backslash',
+  Backquote: 'Backquote',
+  NumpadAdd: 'Plus',
+  NumpadSubtract: 'Minus',
+};
+const PUNCT_TOKENS = {
+  '+': 'Plus',
+  '-': 'Minus',
+  ',': 'Comma',
+  '.': 'Period',
+  '/': 'Slash',
+  ';': 'Semicolon',
+  "'": 'Quote',
+  '[': 'BracketLeft',
+  ']': 'BracketRight',
+  '\\': 'Backslash',
+  '`': 'Backquote',
+  '=': 'Equal',
+};
 
 const CHECK_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"
   stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>`;
 
 let formats = [];
 let enabled = new Set();
+let shortcuts = { ...FALLBACK_SHORTCUTS };
+let recordingAction = null; // 'convert' | 'download' | null
+const heldModifiers = new Set();
+let suppressClick = false;
 let saving = false;
 let refreshing = false;
 let updatePhase = 'idle'; // idle | checking | available | downloading | ready
@@ -150,6 +208,266 @@ updateBtn.addEventListener('click', () => {
   else if (updatePhase === 'ready') window.api.installUpdate();
 });
 
+/* ------------------------------- الاختصارات ------------------------------ */
+
+function fallbackLabel(value) {
+  const parts = String(value || '').split('+').map((s) => s.trim()).filter(Boolean);
+  if (!parts.length) return '—';
+  const mods = parts.filter((p) => MOD_ORDER.indexOf(p) >= 0);
+  const core = parts.find((p) => MOD_ORDER.indexOf(p) < 0) || '';
+  const mouse = { LeftClick: 'Left Click', MiddleClick: 'Middle Click', RightClick: 'Right Click' };
+  if (mouse[core]) {
+    return mods.length ? `${mouse[core]} + ${mods.join(' + ')}` : mouse[core];
+  }
+  const key = { Plus: '+', Minus: '-', Comma: ',', Period: '.', Slash: '/', Semicolon: ';', Quote: "'", BracketLeft: '[', BracketRight: ']', Backslash: '\\', Backquote: '`', Equal: '=' };
+  const shown = key[core] || core;
+  return mods.length ? `${mods.join('+')}+${shown}` : shown;
+}
+
+function shortcutLabel(value) {
+  try {
+    if (window.api && typeof window.api.formatShortcut === 'function') {
+      const out = window.api.formatShortcut(value);
+      if (out) return out;
+    }
+  } catch (_) {
+    /* استخدم العرض الاحتياطي */
+  }
+  return fallbackLabel(value);
+}
+
+function defaults() {
+  try {
+    if (window.api && typeof window.api.shortcutDefaults === 'function') {
+      const d = window.api.shortcutDefaults();
+      if (d && d.convert && d.download) return d;
+    }
+  } catch (_) {
+    /* تجاهل */
+  }
+  return FALLBACK_SHORTCUTS;
+}
+
+function normalizeShortcuts(value) {
+  const base = defaults();
+  const src = value && typeof value === 'object' ? value : {};
+  const pick = (action) => (
+    typeof src[action] === 'string' && src[action].trim() ? src[action] : base[action]
+  );
+  return { convert: pick('convert'), download: pick('download') };
+}
+
+function refreshShortcutsUI() {
+  const busy = saving || refreshing;
+  const recConvert = recordingAction === 'convert';
+  const recDownload = recordingAction === 'download';
+
+  shortcutConvertBtn.innerHTML = recConvert
+    ? '<bdi>اضغط الاختصار…</bdi>'
+    : `<bdi>${esc(shortcutLabel(shortcuts.convert))}</bdi>`;
+  shortcutDownloadBtn.innerHTML = recDownload
+    ? '<bdi>اضغط الاختصار…</bdi>'
+    : `<bdi>${esc(shortcutLabel(shortcuts.download))}</bdi>`;
+
+  shortcutConvertBtn.classList.toggle('recording', recConvert);
+  shortcutDownloadBtn.classList.toggle('recording', recDownload);
+  shortcutConvertBtn.disabled = busy;
+  shortcutDownloadBtn.disabled = busy;
+  convertChangeBtn.disabled = busy;
+  downloadChangeBtn.disabled = busy;
+  convertChangeBtn.textContent = recConvert ? 'إلغاء' : 'تغيير';
+  downloadChangeBtn.textContent = recDownload ? 'إلغاء' : 'تغيير';
+  convertChangeBtn.classList.toggle('is-recording', recConvert);
+  downloadChangeBtn.classList.toggle('is-recording', recDownload);
+
+  if (recConvert) {
+    shortcutTipEl.textContent = 'سجّل الاختصار: اضغط المفاتيح ثم زر الماوس — Esc للإلغاء';
+  } else if (recDownload) {
+    shortcutTipEl.textContent = 'سجّل الاختصار من الكيبورد الآن — Esc للإلغاء';
+  } else {
+    shortcutTipEl.textContent = 'اضغط «تغيير» ثم سجّل الاختصار';
+  }
+}
+
+function modifierNameFromKey(key) {
+  if (key === 'Control') return 'Ctrl';
+  if (key === 'Alt') return 'Alt';
+  if (key === 'Shift') return 'Shift';
+  if (key === 'Meta') return 'Win';
+  return '';
+}
+
+function modifiersFromEvent(e) {
+  const mods = new Set(heldModifiers);
+  if (e.ctrlKey) mods.add('Ctrl');
+  if (e.altKey) mods.add('Alt');
+  if (e.shiftKey) mods.add('Shift');
+  if (e.metaKey) mods.add('Win');
+  return MOD_ORDER.filter((m) => mods.has(m));
+}
+
+function buildShortcut(mods, core) {
+  if (/Click$/.test(core)) return [core, ...mods].join('+');
+  return [...mods, core].join('+');
+}
+
+function keyTokenFromEvent(e) {
+  const code = e.code || '';
+  if (/^Key[A-Z]$/.test(code)) return code.slice(3);
+  if (/^Digit\d$/.test(code)) return code.slice(5);
+  if (/^Numpad\d$/.test(code)) return code;
+  if (/^F([1-9]|1\d|2[0-4])$/.test(code)) return code;
+  if (KEY_TOKENS[code]) return KEY_TOKENS[code];
+
+  const key = e.key || '';
+  if (key.length === 1) {
+    if (/[a-z]/i.test(key)) return key.toUpperCase();
+    if (/\d/.test(key)) return key;
+    if (PUNCT_TOKENS[key]) return PUNCT_TOKENS[key];
+  }
+  return '';
+}
+
+function startRecording(action) {
+  if (saving || refreshing) return;
+  if (recordingAction === action) {
+    stopRecording();
+    return;
+  }
+  recordingAction = action;
+  heldModifiers.clear();
+  showError('');
+  refreshShortcutsUI();
+}
+
+function stopRecording() {
+  recordingAction = null;
+  heldModifiers.clear();
+  refreshShortcutsUI();
+}
+
+function finishRecording(action, value) {
+  shortcuts = { ...shortcuts, [action]: value };
+  recordingAction = null;
+  heldModifiers.clear();
+  showError('');
+  refreshShortcutsUI();
+}
+
+function actionLabel(action) {
+  return action === 'convert' ? 'تحويل الملفات' : 'تحميل الفيديوهات';
+}
+
+function onRecordKeyDown(e) {
+  if (!recordingAction) return;
+  const action = recordingAction;
+
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    e.stopPropagation();
+    stopRecording();
+    return;
+  }
+
+  const modName = modifierNameFromKey(e.key);
+  if (modName) {
+    heldModifiers.add(modName);
+    e.preventDefault();
+    e.stopPropagation();
+    return;
+  }
+
+  if (e.repeat) return;
+
+  // زر الإلغاء: Enter/Space بيلغي بدل ما ينحسب اختصار
+  if (e.target && e.target.closest && e.target.closest('.shortcut-change.is-recording')) {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      e.stopPropagation();
+      stopRecording();
+    }
+    return;
+  }
+
+  const key = keyTokenFromEvent(e);
+  if (!key) return;
+  const mods = modifiersFromEvent(e);
+  if (!mods.length) {
+    e.preventDefault();
+    e.stopPropagation();
+    showError(
+      action === 'download'
+        ? 'اختصار تحميل الفيديوهات لازم يكون معه مفتاح تعديل (Ctrl أو Alt أو Shift).'
+        : 'اختصار تحويل الملفات لازم يكون معه مفتاح تعديل (Shift أو Ctrl أو Alt).'
+    );
+    return;
+  }
+  e.preventDefault();
+  e.stopPropagation();
+  finishRecording(action, buildShortcut(mods, key));
+}
+
+function onRecordMouseDown(e) {
+  if (recordingAction !== 'convert') return;
+  // أزرار «تغيير/إلغاء» تبقى قابلة للضغط (بس زر التسجيل نفسه يستقبل الاختصار)
+  if (e.target && e.target.closest && e.target.closest('.shortcut-change')) return;
+  if (e.button > 2) return;
+
+  e.preventDefault();
+  e.stopPropagation();
+  suppressClick = true;
+  setTimeout(() => { suppressClick = false; }, 1000);
+
+  const mods = modifiersFromEvent(e);
+  if (!mods.length) {
+    showError('اختصار تحويل الملفات لازم يكون زر ماوس معه مفتاح تعديل (Shift أو Ctrl أو Alt).');
+    return;
+  }
+  const core = MOUSE_TOKENS[e.button];
+  if (!core) return;
+  finishRecording('convert', buildShortcut(mods, core));
+}
+
+window.addEventListener('keydown', onRecordKeyDown, true);
+window.addEventListener('keyup', (e) => {
+  const mod = modifierNameFromKey(e.key);
+  if (mod) heldModifiers.delete(mod);
+}, true);
+window.addEventListener('mousedown', onRecordMouseDown, true);
+window.addEventListener('mouseup', () => {
+  // النقرة التابعة لرفع الزر بتوصل قبل هذا المؤقت، فبتنكتم وبعدها بينفك الكتم
+  if (suppressClick) setTimeout(() => { suppressClick = false; }, 0);
+}, true);
+window.addEventListener('contextmenu', (e) => {
+  if (recordingAction) {
+    e.preventDefault();
+    e.stopPropagation();
+  }
+}, true);
+window.addEventListener('click', (e) => {
+  if (!suppressClick) return;
+  e.preventDefault();
+  e.stopPropagation();
+  suppressClick = false;
+}, true);
+
+convertChangeBtn.addEventListener('click', () => {
+  if (recordingAction === 'convert') stopRecording();
+  else startRecording('convert');
+});
+downloadChangeBtn.addEventListener('click', () => {
+  if (recordingAction === 'download') stopRecording();
+  else startRecording('download');
+});
+shortcutConvertBtn.addEventListener('click', () => {
+  if (!recordingAction) startRecording('convert');
+});
+shortcutDownloadBtn.addEventListener('click', () => {
+  if (!recordingAction) startRecording('download');
+});
+
+/* --------------------------------- الصيغ --------------------------------- */
+
 function refresh() {
   const n = enabled.size;
   if (n === 0) counter.textContent = 'ما في صيغ مختارة';
@@ -161,6 +479,7 @@ function refresh() {
   selectAllBtn.disabled = saving || refreshing;
   cancelBtn.disabled = saving || refreshing;
   refreshBtn.disabled = saving || refreshing;
+  refreshShortcutsUI();
 }
 
 function setEnabled(ids) {
@@ -206,7 +525,11 @@ async function init() {
     const data = await window.api.getWheelSettings();
     formats = (data && data.formats) || [];
     enabled = new Set((data && data.enabled) || []);
+    shortcuts = normalizeShortcuts(data && data.shortcuts);
+    recordingAction = null;
+    heldModifiers.clear();
     render(formats);
+    refreshShortcutsUI();
   } catch (err) {
     showError('ما قدرنا نقرأ الإعدادات. جرّب تسكّر البرنامج وتفتحه من جديد.');
     console.error(err);
@@ -226,6 +549,7 @@ clearAllBtn.addEventListener('click', () => {
 refreshBtn.addEventListener('click', async () => {
   if (saving || refreshing) return;
   refreshing = true;
+  stopRecording();
   showError('');
   refreshBtn.textContent = '…';
   refresh();
@@ -252,6 +576,10 @@ cancelBtn.addEventListener('click', () => {
 
 saveBtn.addEventListener('click', async () => {
   if (saving) return;
+  if (recordingAction) {
+    showError('خلّص تسجيل الاختصار أو اضغط Esc للإلغاء قبل الحفظ.');
+    return;
+  }
   const ids = formats.map((f) => f.id).filter((id) => enabled.has(id));
   if (!ids.length) {
     showError('لازم تختار صيغة وحدة على الأقل قبل الحفظ.');
@@ -262,11 +590,15 @@ saveBtn.addEventListener('click', async () => {
   refresh();
   saveBtn.textContent = 'عم نحفظ…';
   try {
-    const res = await window.api.saveWheelFormats(ids);
+    const payload = { formats: ids, shortcuts: { ...shortcuts } };
+    const res = window.api.saveSettings
+      ? await window.api.saveSettings(payload)
+      : await window.api.saveWheelFormats(ids);
     if (!res || !res.ok) {
       showError((res && res.error) || 'ما قدرنا نحفظ الإعدادات. جرّب مرة تانية.');
       return;
     }
+    if (res.shortcuts) shortcuts = normalizeShortcuts(res.shortcuts);
     window.api.closeSettings();
   } catch (err) {
     showError('ما قدرنا نحفظ الإعدادات. جرّب مرة تانية.');
@@ -281,6 +613,10 @@ saveBtn.addEventListener('click', async () => {
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     e.preventDefault();
+    if (recordingAction) {
+      stopRecording();
+      return;
+    }
     if (!saving) window.api.closeSettings();
     return;
   }

@@ -22,6 +22,17 @@ const { pdfPageCount } = require('./engine/pdf');
 const { renderHtmlToPdf } = require('./print');
 const { FileProbe } = require('./fileprobe');
 const { readClipboardText } = require('./clipboard');
+const {
+  DEFAULT_SHORTCUTS,
+  parseShortcut,
+  formatShortcut,
+  validateShortcut,
+  normalizeShortcuts,
+  toElectronAccelerator,
+  modifierFromKeycode,
+  matchesModifiers,
+  mouseButtonForHook,
+} = require('./shortcuts');
 const { autoUpdater } = require('electron-updater');
 
 autoUpdater.autoDownload = false;
@@ -108,19 +119,19 @@ const prefsFile = () => path.join(app.getPath('userData'), 'prefs.json');
  * أي صيغة انضافت بعد آخر مرة المستخدم حفظ إعداداته بتنضاف للدولاب تلقائياً،
  * ويقدر يشيلها من نافذة الإعدادات.
  */
-const FORMATS_VERSION = 2;
-const NEW_IN_FORMATS_VERSION = ['enhance'];
+const FORMATS_VERSION = 3;
+const NEW_IN_FORMATS_VERSION = ['heic', 'dng'];
 
 let prefs = {
   quality: 90,
   pageSize: 'image',
   pdfScale: 2,
-  enhanceScale: 2,
   seenIntro: false,
   lastVersion: '',
   wheelFormats: null,
   formatsVersion: 0,
   downloadDir: '',
+  shortcuts: { ...DEFAULT_SHORTCUTS },
 };
 
 function loadPrefs() {
@@ -129,6 +140,9 @@ function loadPrefs() {
   } catch (_) {
     /* أول تشغيل */
   }
+  // تنظيف إعداد قديم من نسخة ميزة التحسين المحذوفة
+  delete prefs.enhanceScale;
+  prefs.shortcuts = normalizeShortcuts(prefs.shortcuts);
   migrateWheelFormats();
 }
 
@@ -351,6 +365,7 @@ function showOverlay(mode, files, point, extra = {}) {
     kinds: [...new Set((files || []).map(kindOf))],
     url: extra.url || '',
     host: extra.url ? hostOf(extra.url) : '',
+    shortcutLabel: formatShortcut(prefs.shortcuts.convert),
   };
   overlayMode = mode;
   keepOpen = false;
@@ -427,18 +442,12 @@ function defaultSaveBase(files, targetId) {
     return path.basename(path.dirname(files[0])) || 'ملفات مضغوطة';
   }
   const base = path.basename(files[0], path.extname(files[0])) || 'ملف';
-  // التحسين بيحافظ على الصورة الأصلية — منضيف لاحقة عشان ما نلخبط الملفين
-  if (targetId === 'enhance') return `${base} - محسّنة`;
   return base;
 }
 
-/** امتداد الناتج — التحسين بيحافظ على صيغة الصورة الأصلية */
+/** امتداد الناتج حسب الصيغة المطلوبة */
 function targetExtFor(files, targetId) {
-  if (targetId !== 'enhance') return TARGET_EXT[targetId] || '';
-  const ext = path.extname((files && files[0]) || '').toLowerCase();
-  if (ext === '.jpg' || ext === '.jpeg' || ext === '.jpe' || ext === '.jfif') return '.jpg';
-  if (ext === '.webp') return '.webp';
-  return '.png';
+  return TARGET_EXT[targetId] || '';
 }
 
 /**
@@ -605,7 +614,6 @@ async function runJob(files, targetId) {
       quality: prefs.quality,
       pageSize: prefs.pageSize,
       pdfScale: prefs.pdfScale,
-      enhanceScale: prefs.enhanceScale,
       ...dest,
       htmlToPdf: renderHtmlToPdf,
       onProgress: (p) => sendToOverlay('job:progress', { ...p, target: targetId }),
@@ -762,7 +770,7 @@ async function runDownloadJob(url, targetId) {
   }
 }
 
-/** Ctrl+Shift+V: نقرأ آخر رابط منسوخ ونفتح دولاب التنزيل */
+/** اختصار تنزيل الفيديو المحفوظ: نقرأ آخر رابط منسوخ ونفتح دولاب التنزيل */
 async function downloadFromClipboard() {
   if (currentJob || downloadOpening) return;
 
@@ -779,7 +787,7 @@ async function downloadFromClipboard() {
         if (tray) {
           tray.displayBalloon({
             title: 'ما في رابط منسوخ',
-            content: 'انسخ رابط الفيديو (Ctrl+C) وبعدها اضغط Ctrl+Shift+V.',
+            content: `انسخ رابط الفيديو (Ctrl+C) وبعدها اضغط ${formatShortcut(prefs.shortcuts.download)}.`,
             iconType: 'info',
             noSound: true,
           });
@@ -878,7 +886,7 @@ async function pickFiles() {
     buttonLabel: 'اختيار',
     properties: ['openFile', 'multiSelections'],
     filters: [
-      { name: 'صور', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'tif', 'tiff', 'avif'] },
+      { name: 'صور', extensions: ['png', 'jpg', 'jpeg', 'jpe', 'jfif', 'webp', 'gif', 'bmp', 'tif', 'tiff', 'avif', 'heic', 'heif', 'dng'] },
       { name: 'مستندات', extensions: ['pdf', 'docx'] },
       {
         name: 'فيديو وصوت',
@@ -892,19 +900,23 @@ async function pickFiles() {
   showOverlay('menu', res.filePaths, screen.getCursorScreenPoint());
 }
 
-/* ------------------------ رصد السحب + Shift عالمستوى ---------------------- */
+/* --------------------- رصد السحب + اختصار التحويل عالمستوى ------------------ */
 
 let hook = null;
 const hookInfo = { ready: false, error: null, arms: 0, lastArm: null, startedAt: null };
+
+function currentConvertShortcut() {
+  const sc = parseShortcut(prefs.shortcuts && prefs.shortcuts.convert);
+  return sc || parseShortcut(DEFAULT_SHORTCUTS.convert);
+}
 
 function startGestureWatcher() {
   try {
     const { uIOhook } = require('uiohook-napi');
     hook = uIOhook;
 
-    // 4 بكسل بس = الدولاب يفتح بسرعة أول ما تتحرك الماوس مع Shift
+    // 4 بكسل بس = الدولاب يفتح بسرعة أول ما يتحرك الماوس مع اختصار التحويل
     const ARM_DISTANCE = 4;
-    const SHIFT_KEYS = [42, 54]; // Shift يسار/يمين
     const st = {
       down: false,
       x: 0,
@@ -914,11 +926,35 @@ function startGestureWatcher() {
       armed: false,
       moved: false,
       shift: false,
+      held: { Ctrl: false, Alt: false, Shift: false, Win: false },
       // نتيجة فحص الملف: pending | file | other | unavailable | bypass
       gate: 'unknown',
       armWanted: false,
       probeId: 0,
     };
+
+    function activeMouseShortcut() {
+      const sc = currentConvertShortcut();
+      return sc && sc.type === 'mouse' ? sc : null;
+    }
+
+    function mergeEventModifiers(e) {
+      if (!e) return;
+      if (e.shiftKey) st.held.Shift = true;
+      if (e.ctrlKey) st.held.Ctrl = true;
+      if (e.altKey) st.held.Alt = true;
+      if (e.metaKey) st.held.Win = true;
+      st.shift = !!(st.held.Shift || e.shiftKey);
+    }
+
+    function modifierState(e) {
+      return {
+        ctrl: !!(st.held.Ctrl || (e && e.ctrlKey)),
+        alt: !!(st.held.Alt || (e && e.altKey)),
+        shift: !!(st.held.Shift || (e && e.shiftKey)),
+        meta: !!(st.held.Win || (e && e.metaKey)),
+      };
+    }
 
     /**
      * نفتح الدولاب بس إذا كانت المسكة بدأت فوق ملف.
@@ -977,34 +1013,61 @@ function startGestureWatcher() {
     }
 
     hook.on('mousedown', (e) => {
-      if (e.button !== 1) return; // زر الماوس اليسار
+      const sc = activeMouseShortcut();
+      if (!sc) return;
+      const wantButton = mouseButtonForHook(sc);
+      if (!wantButton || e.button !== wantButton) return;
       st.down = true;
       st.armed = false;
       st.moved = false;
       st.armWanted = false;
-      st.shift = !!e.shiftKey;
+      mergeEventModifiers(e);
       st.x = e.x;
       st.y = e.y;
       st.lastX = e.x;
       st.lastY = e.y;
-      testLog('hook-down', { x: e.x, y: e.y, shift: e.shiftKey });
-      diag('mouse-down', { x: e.x, y: e.y, shift: !!e.shiftKey });
+      testLog('hook-down', {
+        x: e.x,
+        y: e.y,
+        shift: e.shiftKey,
+        ctrl: e.ctrlKey,
+        alt: e.altKey,
+        meta: e.metaKey,
+      });
+      diag('mouse-down', {
+        x: e.x,
+        y: e.y,
+        button: e.button,
+        shift: !!e.shiftKey,
+        ctrl: !!e.ctrlKey,
+        alt: !!e.altKey,
+        meta: !!e.metaKey,
+      });
       startFileCheck(e);
     });
 
     hook.on('mousemove', (e) => {
       if (!st.down) return;
+      const sc = activeMouseShortcut();
+      if (!sc) return;
       st.lastX = e.x;
       st.lastY = e.y;
-      if (e.shiftKey) st.shift = true;
+      mergeEventModifiers(e);
       const dx = e.x - st.x;
       const dy = e.y - st.y;
       if (!st.moved && Math.hypot(dx, dy) > ARM_DISTANCE) {
         st.moved = true;
-        testLog('hook-moved', { x: e.x, y: e.y, shift: e.shiftKey });
+        testLog('hook-moved', {
+          x: e.x,
+          y: e.y,
+          shift: e.shiftKey,
+          ctrl: e.ctrlKey,
+          alt: e.altKey,
+          meta: e.metaKey,
+        });
       }
       if (!st.moved || st.armed) return;
-      if (!st.shift && !e.shiftKey) return;
+      if (!matchesModifiers(sc, modifierState(e))) return;
       armIfAllowed({ x: e.x, y: e.y });
     });
 
@@ -1025,21 +1088,35 @@ function startGestureWatcher() {
     });
 
     hook.on('keydown', (e) => {
-      if (SHIFT_KEYS.indexOf(e.keycode) < 0) return; // Shift يمين/يسار
-      st.shift = true;
-      testLog('hook-shift', { down: st.down, moved: st.moved, armed: st.armed });
-      // ضغط Shift وحده كافي — بدون انتظار حركة إضافية
-      if (st.down && !st.armed) {
-        diag('shift-arm', { moved: st.moved, gate: st.gate, x: st.lastX, y: st.lastY });
+      const mod = modifierFromKeycode(e.keycode);
+      if (!mod) return;
+      st.held[mod] = true;
+      if (mod === 'Shift') st.shift = true;
+      const sc = activeMouseShortcut();
+      if (!sc || sc.modifiers.indexOf(mod) < 0) return;
+      testLog('hook-shift', { down: st.down, moved: st.moved, armed: st.armed, mod });
+      // ضغط مفتاح التعديل المطلوب كافي — بدون انتظار حركة إضافية
+      if (st.down && !st.armed && matchesModifiers(sc, modifierState(e))) {
+        diag('shift-arm', {
+          mod,
+          moved: st.moved,
+          gate: st.gate,
+          x: st.lastX,
+          y: st.lastY,
+        });
         armIfAllowed({ x: st.lastX, y: st.lastY });
       }
     });
 
     hook.on('keyup', (e) => {
-      if (SHIFT_KEYS.indexOf(e.keycode) < 0) return;
-      st.shift = false;
-      testLog('hook-shift-up', { mode: overlayMode, job: currentJob });
-      // ترك Shift = يسكّر الدولاب فوراً (إلا إذا التحويل صاير)
+      const mod = modifierFromKeycode(e.keycode);
+      if (!mod) return;
+      st.held[mod] = false;
+      if (mod === 'Shift') st.shift = false;
+      const sc = activeMouseShortcut();
+      if (!sc || sc.modifiers.indexOf(mod) < 0) return;
+      testLog('hook-shift-up', { mode: overlayMode, job: currentJob, mod });
+      // ترك مفتاح التعديل = يسكّر الدولاب فوراً (إلا إذا التحويل صاير)
       st.armed = false;
       st.moved = false;
       st.armWanted = false;
@@ -1166,7 +1243,7 @@ function showDiagnosticsStatus() {
 
   const lines = [
     `إصدار البرنامج: ${app.getVersion()}`,
-    `رصد الماوس والشفت: ${hookInfo.ready ? 'شغّال ✓' : 'متوقف ✗'}`,
+    `رصد الماوس واختصار التحويل (${formatShortcut(prefs.shortcuts.convert)}): ${hookInfo.ready ? 'شغّال ✓' : 'متوقف ✗'}`,
     `فحص "فوق ملف": ${probeState}`,
   ];
   lines.push(`صيغ الدولاب: ${wheelTargets().map((t) => t.label).join(' · ')}`);
@@ -1231,13 +1308,15 @@ function createTray() {
     prefs.seenIntro = true;
     prefs.lastVersion = app.getVersion();
     savePrefs();
+    const convertLabel = formatShortcut(prefs.shortcuts.convert);
+    const downloadLabel = formatShortcut(prefs.shortcuts.download);
     setTimeout(() => {
       try {
         tray.displayBalloon({
           title: firstRun ? 'محوّل الملفات جاهز' : 'تم تحديث محوّل الملفات',
           content: firstRun
-            ? 'اسحب أي ملف من المستكشف، واضغط Shift وأنت بتسحب — بيطلع الدولاب. ومنه بتختار PDF أو DOC أو صورة أو ZIP/RAR أو صوت.'
-            : `النسخة ${app.getVersion()} شغّالة جنب الساعة. انسخ رابط فيديو واضغط Ctrl+Shift+V، وبتقدر تختار 1080p أو MP3.`,
+            ? `اسحب أي ملف من المستكشف وطبّق ${convertLabel} وأنت بتسحب — بيطلع الدولاب. ومنه بتختار PDF أو DOC أو صورة أو HEIC/DNG أو ZIP/RAR أو صوت.`
+            : `النسخة ${app.getVersion()} شغّالة جنب الساعة. انسخ رابط فيديو واضغط ${downloadLabel}، وبتقدر تختار 1080p أو MP3.`,
           iconType: 'info',
           noSound: true,
         });
@@ -1249,26 +1328,29 @@ function createTray() {
 }
 
 function showHelp() {
+  const convertLabel = formatShortcut(prefs.shortcuts.convert);
+  const downloadLabel = formatShortcut(prefs.shortcuts.download);
   dialog.showMessageBox({
     type: 'info',
     title: 'كيف تستعمل محوّل الملفات',
-    message: 'اسحب واضغط Shift',
+    message: `اسحب وطبّق ${convertLabel}`,
     detail:
       '١. من المستكشف، امسك الملف بالماوس وابدأ تسحبه.\n' +
-      '٢. وأنت ساحب، اضغط Shift — بيطلع دولاب الصيغ حوالين المؤشر (بسرعة).\n' +
+      `٢. وأنت ساحب، طبّق اختصار التحويل (${convertLabel}) — بيطلع دولاب الصيغ حوالين المؤشر (بسرعة).\n` +
       '٣. أفلت الملف فوق الصيغة اللي بدك إياها:\n' +
-      '     PDF · DOC (وورد) · PNG · JPG · ZIP · RAR (ضغط) · MP3 · WAV\n' +
+      '     PDF · DOC (وورد) · PNG · JPG · HEIC · DNG · ZIP · RAR (ضغط) · MP3 · WAV\n' +
       '٤. بتطلعلك نافذة حفظ: غيّر اسم الملف واختار المجلد اللي بدك تحفظ فيه، وبعدها التحويل بيبدأ.\n' +
       '     إذا الناتج أكتر من ملف (PDF ← صور مثلاً)، بتختار مجلد الحفظ بس.\n\n' +
-      '٥. بدك تشيل أو تضيف صيغ من الدولاب؟ من أيقونة البرنامج جنب الساعة اختار "الإعدادات" —\n' +
-      '     علّم على الصيغ اللي بدك إياها واضغط حفظ. لازم تختار صيغة وحدة على الأقل.\n\n' +
-      'لو تركت Shift قبل الإفلات، الدولاب بيسكّر — اضغط Shift مرة تانية وبيرجع.\n\n' +
+      '٥. بدك تشيل أو تضيف صيغ من الدولاب، أو تغيّر الاختصارات؟ من أيقونة البرنامج جنب الساعة اختار "الإعدادات".\n' +
+      '     لازم تختار صيغة وحدة على الأقل.\n\n' +
+      `لو تركت مفاتيح اختصار التحويل (${convertLabel}) قبل الإفلات، الدولاب بيسكّر — طبّقها مرة تانية وبيرجع.\n\n` +
       'الدولاب بيفتح بس إذا مسكت الملف بالماوس من المستكشف — إذا ضغطت على الفراغ أو على نافذة تانية ما بيفتح.\n\n' +
-      'أمثلة: صورة ← PDF أو وورد، PDF ← صور أو وورد، وورد ← PDF، فيديو ← MP3/WAV، أي ملف/مجلد ← ZIP أو RAR.\n' +
+      'أمثلة: صورة ← PDF أو وورد أو PNG/JPG/HEIC/DNG، PDF ← صور أو وورد، وورد ← PDF، فيديو ← MP3/WAV، أي ملف/مجلد ← ZIP أو RAR.\n' +
       'فك الضغط: إذا سحبت ملف ZIP أو RAR وضغطت ZIP أو RAR — أو أفلته بأي مكان بالدولاب — بينفك جوّا مجلد باسم الأرشيف جوّا مجلد الحفظ اللي بتختاره.\n' +
-      'RAR: الضغط بملف .rar بيحتاج برنامج WinRAR منصّب على الجهاز. أما الفك فما بيحتاج WinRAR — ZIP و RAR بينفكّوا بدون برامج.\n\n' +
+      'RAR: الضغط بملف .rar بيحتاج برنامج WinRAR منصّب على الجهاز. أما الفك فما بيحتاج WinRAR — ZIP و RAR بينفكّوا بدون برامج.\n' +
+      'HEIC/DNG: القراءة أو التحويل لـ HEIC/DNG ممكن يحتاج أدوات خارجية (ImageMagick / heif-convert / LibRaw) حسب الجهاز.\n\n' +
       'بديل: Ctrl+Alt+C يحوّل الملفات المحددة في المستكشف، أو من أيقونة البرنامج جنب الساعة.\n' +
-      'تنزيل فيديو: انسخ رابط الفيديو (يوتيوب · يوتيوب شورتس · تيك توك · انستغرام · فيسبوك · أي موقع تاني) واضغط Ctrl+Shift+V —\n' +
+      `تنزيل فيديو: انسخ رابط الفيديو (يوتيوب · يوتيوب شورتس · تيك توك · انستغرام · فيسبوك · أي موقع تاني) واضغط ${downloadLabel} —\n` +
       '     بيطلع دولاب التنزيل: 1080p أو 720p أو 480p أو 360p أو MP4 (أفضل جودة) أو MP3.\n' +
       '     بعد ما تختار، بتطلع نافذة حفظ: غيّر اسم الملف واختار مجلد الحفظ قبل ما يبدأ التنزيل.\n' +
       '     الفيديوهات العامة فقط — اللي بدها تسجيل دخول ما بتنزل.\n' +
@@ -1322,20 +1404,55 @@ function registerIpc() {
   ipcMain.handle('settings:get', () => ({
     formats: ORDER.map((id) => TARGETS[id]).filter(Boolean),
     enabled: wheelFormatIds(),
+    shortcuts: { ...prefs.shortcuts },
+    defaults: { ...DEFAULT_SHORTCUTS },
   }));
 
-  ipcMain.handle('settings:save', (_e, ids) => {
-    const list = normalizeWheelFormats(ids);
+  ipcMain.handle('settings:save', (_e, payload) => {
+    const isPayload = payload && !Array.isArray(payload) && typeof payload === 'object';
+    const rawIds = isPayload ? payload.formats : payload;
+    const list = normalizeWheelFormats(rawIds);
     if (!list.length) {
-      diag('settings-save-rejected', { reason: 'empty', ids });
+      diag('settings-save-rejected', { reason: 'empty', ids: rawIds });
       return { ok: false, error: 'لازم تختار صيغة وحدة على الأقل للدولاب.' };
     }
+
+    let nextShortcuts = { ...prefs.shortcuts };
+    if (isPayload && payload.shortcuts) {
+      const raw = {
+        convert: payload.shortcuts.convert,
+        download: payload.shortcuts.download,
+      };
+      for (const action of ['convert', 'download']) {
+        const err = validateShortcut(action, raw[action]);
+        if (err) {
+          diag('settings-save-rejected', { reason: 'shortcut', action });
+          return { ok: false, error: err };
+        }
+      }
+      nextShortcuts = normalizeShortcuts(raw);
+      // منع اختصارين كيبورد متطابقين
+      const c = parseShortcut(nextShortcuts.convert);
+      const d = parseShortcut(nextShortcuts.download);
+      if (c && d && c.type === 'key' && d.type === 'key' && c.canonical === d.canonical) {
+        return { ok: false, error: 'اختصار التحويل واختصار التنزيل ما بيقدروا يكونوا نفس الشي.' };
+      }
+      if (
+        (c && c.type === 'key' && isSelectionHotkey(c.canonical)) ||
+        (d && isSelectionHotkey(d.canonical))
+      ) {
+        return { ok: false, error: 'هذا الاختصار محجوز لتحويل الملفات المحددة — اختار تركيبة تانية.' };
+      }
+    }
+
     prefs.wheelFormats = list;
     prefs.formatsVersion = FORMATS_VERSION;
+    prefs.shortcuts = nextShortcuts;
     savePrefs();
-    diag('settings-save', { formats: list });
-    testLog('settings-save', { formats: list });
-    return { ok: true, enabled: list };
+    applyShortcutSettings();
+    diag('settings-save', { formats: list, shortcuts: { ...prefs.shortcuts } });
+    testLog('settings-save', { formats: list, shortcuts: { ...prefs.shortcuts } });
+    return { ok: true, enabled: list, shortcuts: { ...prefs.shortcuts } };
   });
 
   ipcMain.on('settings:close', () => {
@@ -1424,28 +1541,78 @@ function registerIpc() {
 
 /* --------------------------------- التشغيل ------------------------------- */
 
-function registerHotkey() {
-  for (const accel of ['CommandOrControl+Alt+C', 'CommandOrControl+Shift+V']) {
+const SELECTION_HOTKEY = 'CommandOrControl+Alt+C';
+const SELECTION_HOTKEY_CANONICAL = (parseShortcut('Ctrl+Alt+C') || {}).canonical || '';
+let registeredHotkeys = [];
+
+/** هل الاختصار هو نفسه اختصار تحويل الملفات المحددة الثابت؟ */
+function isSelectionHotkey(value) {
+  const sc = parseShortcut(value);
+  return !!sc && sc.type === 'key' && sc.canonical === SELECTION_HOTKEY_CANONICAL;
+}
+
+function unregisterHotkeys() {
+  for (const accel of registeredHotkeys) {
     try {
       globalShortcut.unregister(accel);
     } catch (_) {
       /* تجاهل */
     }
   }
+  registeredHotkeys = [];
+}
 
-  if (!globalShortcut.register('CommandOrControl+Alt+C', () => convertSelectionOrPick())) {
-    console.warn('ما قدرنا نسجّل الاختصار Ctrl+Alt+C');
-    diag('hotkey', { ok: false });
+function registerGlobalShortcut(accel, fn, type) {
+  if (!accel || registeredHotkeys.indexOf(accel) >= 0) {
+    diag(type, { ok: false, accelerator: accel, reason: 'duplicate' });
+    return false;
+  }
+  let ok = false;
+  try {
+    ok = globalShortcut.register(accel, fn);
+  } catch (_) {
+    ok = false;
+  }
+  if (ok) {
+    registeredHotkeys.push(accel);
+    diag(type, { ok: true, accelerator: accel });
   } else {
-    diag('hotkey', { ok: true });
+    console.warn(`ما قدرنا نسجّل الاختصار ${accel}`);
+    diag(type, { ok: false, accelerator: accel });
+  }
+  return ok;
+}
+
+function registerHotkey() {
+  unregisterHotkeys();
+
+  const convertSc =
+    parseShortcut(prefs.shortcuts.convert) || parseShortcut(DEFAULT_SHORTCUTS.convert);
+  const downloadSc =
+    parseShortcut(prefs.shortcuts.download) || parseShortcut(DEFAULT_SHORTCUTS.download);
+
+  // اختصار ثابت إضافي لتحويل الملفات المحددة في المستكشف
+  registerGlobalShortcut(SELECTION_HOTKEY, () => convertSelectionOrPick(), 'hotkey');
+
+  // إذا كان اختصار التحويل من الكيبورد (مش ماوس + مفتاح تعديل) نسجّله عالمستوى
+  if (convertSc && convertSc.type === 'key' && !isSelectionHotkey(convertSc.canonical)) {
+    const accel = toElectronAccelerator(convertSc.canonical);
+    if (accel) {
+      registerGlobalShortcut(accel, () => convertSelectionOrPick(), 'hotkey-convert');
+    }
   }
 
-  if (!globalShortcut.register('CommandOrControl+Shift+V', () => downloadFromClipboard())) {
-    console.warn('ما قدرنا نسجّل الاختصار Ctrl+Shift+V');
-    diag('hotkey-download', { ok: false });
-  } else {
-    diag('hotkey-download', { ok: true });
+  // اختصار تنزيل الفيديو المحفوظ
+  if (downloadSc && downloadSc.type === 'key' && !isSelectionHotkey(downloadSc.canonical)) {
+    const accel = toElectronAccelerator(downloadSc.canonical);
+    registerGlobalShortcut(accel, () => downloadFromClipboard(), 'hotkey-download');
   }
+}
+
+/** يطبّق الاختصارات المحفوظة فوراً على الرصد والاختصارات العالمية */
+function applyShortcutSettings() {
+  registerHotkey();
+  if (app.isReady()) restartGestureWatcher('shortcuts');
 }
 
 if (!app.requestSingleInstanceLock()) {
@@ -1457,7 +1624,7 @@ if (!app.requestSingleInstanceLock()) {
       if (tray) {
         tray.displayBalloon({
           title: 'محوّل الملفات شغّال',
-          content: 'البرنامج موجود جنب الساعة. اسحب ملف من المستكشف واضغط Shift.',
+          content: `البرنامج موجود جنب الساعة. اسحب ملف من المستكشف وطبّق ${formatShortcut(prefs.shortcuts.convert)}.`,
           iconType: 'info',
           noSound: true,
         });

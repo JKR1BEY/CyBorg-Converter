@@ -1,7 +1,7 @@
 {
   "name": "tasweeq-converter",
   "productName": "محوّل الملفات",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "محوّل ملفات محلي لويندوز — صور و PDF ووورد وZIP/RAR وصوت",
   "main": "src/main.js",
   "author": "Muaz",
@@ -11,6 +11,7 @@
     "start": "electron .",
     "icons": "node scripts/make-icon.js",
     "test:engine": "node test/engine.test.js",
+    "test:shortcuts": "node test/shortcuts.test.js",
     "test:ui": "electron test/ui.smoke.js",
     "test:settings": "electron test/settings.smoke.js",
     "test:docx": "electron test/docx-pdf.js",

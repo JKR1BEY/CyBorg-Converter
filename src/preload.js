@@ -1,6 +1,7 @@
 'use strict';
 
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
+const shortcuts = require('./shortcuts');
 
 contextBridge.exposeInMainWorld('api', {
   /* مسار الملف الحقيقي من كائن File */
@@ -53,6 +54,15 @@ contextBridge.exposeInMainWorld('api', {
   },
   saveWheelFormats(ids) {
     return ipcRenderer.invoke('settings:save', ids);
+  },
+  saveSettings(payload) {
+    return ipcRenderer.invoke('settings:save', payload);
+  },
+  shortcutDefaults() {
+    return { ...shortcuts.DEFAULT_SHORTCUTS };
+  },
+  formatShortcut(value) {
+    return shortcuts.formatShortcut(value);
   },
   closeSettings() {
     ipcRenderer.send('settings:close');

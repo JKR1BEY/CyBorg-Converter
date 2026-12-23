@@ -29,21 +29,49 @@
       لازم تضل صيغة وحدة على الأقل.
     </p>
 
-    <p class="note dl">
-      لتنزيل أي فيديو من أي منصة اضغط على <bdi>Ctrl+Shift+V</bdi>
-    </p>
+    <section class="panel shortcuts-panel" aria-label="تخصيص الاختصارات">
+      <div class="panel-top">
+        <span class="panel-title">الاختصارات</span>
+        <span class="shortcut-tip" id="shortcutTip">اضغط «تغيير» ثم سجّل الاختصار</span>
+      </div>
+      <div class="shortcut-list">
+        <div class="shortcut-row" data-action="convert">
+          <div class="shortcut-info">
+            <span class="shortcut-name">تحويل الملفات</span>
+            <span class="shortcut-desc">اسحب ملفًا واستعمل الاختصار لفتح الدولاب</span>
+          </div>
+          <div class="shortcut-controls">
+            <button type="button" class="shortcut-value" id="shortcutConvert"
+                    title="اضغط لتغيير اختصار تحويل الملفات"><bdi>…</bdi></button>
+            <button type="button" class="btn ghost shortcut-change" id="convertChange"
+                    data-action="convert">تغيير</button>
+          </div>
+        </div>
+        <div class="shortcut-row" data-action="download">
+          <div class="shortcut-info">
+            <span class="shortcut-name">تحميل الفيديوهات</span>
+            <span class="shortcut-desc">اضغط الاختصار لفتح دولاب تنزيل الفيديو</span>
+          </div>
+          <div class="shortcut-controls">
+            <button type="button" class="shortcut-value" id="shortcutDownload"
+                    title="اضغط لتغيير اختصار تحميل الفيديوهات"><bdi>…</bdi></button>
+            <button type="button" class="btn ghost shortcut-change" id="downloadChange"
+                    data-action="download">تغيير</button>
+          </div>
+        </div>
+      </div>
+    </section>
 
     <section class="panel update-panel" aria-label="تحديث البرنامج">
-      <div class="panel-top">
-        <span class="panel-title">الإصدار</span>
-        <span class="counter" id="appVersion">…</span>
-      </div>
       <div class="update-body">
         <div class="update-text">
           <div class="update-status" id="updateStatus">اضغط «فحص التحديثات» للتأكد إنك على آخر إصدار.</div>
           <div class="update-notes" id="updateNotes" hidden></div>
         </div>
-        <button type="button" class="btn" id="updateBtn">فحص التحديثات</button>
+        <div class="update-actions">
+          <span class="counter version-badge" id="appVersion">…</span>
+          <button type="button" class="btn" id="updateBtn">فحص التحديثات</button>
+        </div>
       </div>
       <div class="update-bar" id="updateBar" hidden><i id="updateFill"></i></div>
     </section>

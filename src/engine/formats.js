@@ -7,6 +7,7 @@
 
 const IMAGE_EXT = new Set([
   'png', 'jpg', 'jpeg', 'jpe', 'jfif', 'webp', 'gif', 'bmp', 'tif', 'tiff', 'avif',
+  'heic', 'heif', 'dng',
 ]);
 const PDF_EXT = new Set(['pdf']);
 const DOC_EXT = new Set(['docx']);
@@ -19,19 +20,15 @@ const MEDIA_EXT = new Set([
 ]);
 
 /** الترتيب اللي بتظهر فيه الصيغ بالقائمة */
-const ORDER = ['pdf', 'docx', 'png', 'jpg', 'enhance', 'mp3', 'wav', 'zip', 'rar'];
+const ORDER = ['pdf', 'docx', 'png', 'jpg', 'heic', 'dng', 'mp3', 'wav', 'zip', 'rar'];
 
 const TARGETS = {
   pdf:  { id: 'pdf',  label: 'PDF',  group: 'docs',    desc: 'مستند PDF — صور أو وورد' },
   docx: { id: 'docx', label: 'DOC',  group: 'docs',    desc: 'مستند وورد (docx) قابل للتعديل' },
   png:  { id: 'png',  label: 'PNG',  group: 'images',  desc: 'صورة بدقة كاملة مع شفافية' },
   jpg:  { id: 'jpg',  label: 'JPG',  group: 'images',  desc: 'صورة JPG/JPEG مضغوطة وحجم أصغر' },
-  enhance: {
-    id: 'enhance',
-    label: 'تحسين',
-    group: 'images',
-    desc: 'تحسين جودة الصورة — تكبير 2× مع توضيح التفاصيل',
-  },
+  heic: { id: 'heic', label: 'HEIC', group: 'images',  desc: 'صور Apple/HEIF عالية الكفاءة' },
+  dng:  { id: 'dng',  label: 'DNG',  group: 'images',  desc: 'ملف خام RAW Adobe DNG' },
   zip:  { id: 'zip',  label: 'ZIP',  group: 'archive', desc: 'ضغط الملفات — أو فك ملف ZIP/RAR مضغوط' },
   rar:  { id: 'rar',  label: 'RAR',  group: 'archive', desc: 'ضغط RAR (بيحتاج WinRAR) — أو فك أرشيف مضغوط' },
   mp3:  { id: 'mp3',  label: 'MP3',  group: 'audio',   desc: 'صوت MP3 — من فيديو أو صوت' },
@@ -40,7 +37,7 @@ const TARGETS = {
 
 /** الصيغ المسموحة لكل نوع ملف */
 const KIND_TARGETS = {
-  image:   ['pdf', 'docx', 'png', 'jpg', 'enhance', 'zip', 'rar'],
+  image:   ['pdf', 'docx', 'png', 'jpg', 'heic', 'dng', 'zip', 'rar'],
   pdf:     ['png', 'jpg', 'docx', 'zip', 'rar'],
   doc:     ['pdf', 'zip', 'rar'],
   archive: ['zip', 'rar'],
@@ -68,6 +65,7 @@ function kindOf(filePath) {
 function canonicalExt(filePath) {
   const ext = extOf(filePath);
   if (ext === 'jpeg' || ext === 'jpe' || ext === 'jfif') return 'jpg';
+  if (ext === 'heif') return 'heic';
   if (ext === 'tif') return 'tiff';
   if (ext === 'mpeg' || ext === 'mpg') return 'mpg';
   return ext;
@@ -83,6 +81,8 @@ function sameTargetAsFile(id, filePath) {
   if (id === 'mp3') return ext === 'mp3';
   if (id === 'wav') return ext === 'wav';
   if (id === 'png') return ext === 'png';
+  if (id === 'heic') return ext === 'heic';
+  if (id === 'dng') return ext === 'dng';
   return false;
 }
 

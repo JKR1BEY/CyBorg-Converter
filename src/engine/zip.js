@@ -8,7 +8,7 @@ const JSZip = require('jszip');
 
 /** صيغ مضغوطة أصلاً — تخزينها بدون ضغط أسرع بكتير */
 const STORE_EXT = new Set([
-  'jpg', 'jpeg', 'jpe', 'jfif', 'png', 'webp', 'avif', 'gif', 'heic', 'heif',
+  'jpg', 'jpeg', 'jpe', 'jfif', 'png', 'webp', 'avif', 'gif', 'heic', 'heif', 'dng',
   'mp3', 'm4a', 'aac', 'flac', 'ogg', 'oga', 'opus', 'wma',
   'mp4', 'm4v', 'mkv', 'mov', 'avi', 'wmv', 'flv', 'webm', 'mpg', 'mpeg', 'ts', 'mts', 'm2ts', '3gp', 'ogv',
   'zip', '7z', 'rar', 'gz', 'bz2', 'xz', 'zst',

@@ -119,7 +119,8 @@ function show(p) {
   chips = [];
 
   if (mode === 'drop') {
-    hint.innerHTML = '<kbd>Shift</kbd> ساحب · أفلت الملف على الصيغة';
+    const shortcut = p.shortcutLabel || 'Left Click + Shift';
+    hint.innerHTML = `<kbd>${esc(shortcut)}</kbd> ساحب · أفلت الملف على الصيغة`;
     hubIcon.innerHTML = ICON_DROP;
     hubTitle.textContent = 'أفلت ملفاً';
     hubSub.textContent = 'على الصيغة اللي بدك إياها';
@@ -484,7 +485,7 @@ function showUnsupported(p) {
   bar.hidden = true;
   list.hidden = false;
   list.innerHTML = `
-    <li><span class="name">صور: PNG · JPG — وكمدخل: WebP · GIF · BMP · TIFF · AVIF</span></li>
+    <li><span class="name">صور: PNG · JPG · HEIC · DNG — وكمدخل: WebP · GIF · BMP · TIFF · AVIF</span></li>
     <li><span class="name">مستندات: PDF · DOCX — و RAR كمدخل بينفك لـ ZIP</span></li>
     <li><span class="name">فيديو وصوت: MP3 · WAV</span></li>
     <li><span class="name">ضغط: ZIP · RAR (أي ملف أو مجلد — RAR بيحتاج WinRAR)</span></li>`;

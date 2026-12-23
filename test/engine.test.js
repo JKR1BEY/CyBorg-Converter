@@ -137,6 +137,9 @@ async function exists(file) {
   console.log('أنواع الملفات والصيغ المتاحة:');
   await check('نوع الملفات', async () => {
     expect(kindOf(files.a) === 'image', 'png لازم صورة');
+    expect(kindOf('x.heic') === 'image', 'heic لازم صورة');
+    expect(kindOf('x.heif') === 'image', 'heif لازم صورة');
+    expect(kindOf('x.dng') === 'image', 'dng لازم صورة');
     expect(kindOf(files.textPdf) === 'pdf', 'pdf لازم مستند');
     expect(kindOf(files.docx) === 'doc', 'docx لازم وورد');
     expect(kindOf(files.clip) === 'media', 'mp4 لازم فيديو');
@@ -146,7 +149,13 @@ async function exists(file) {
   });
   await check('صيغ صورة PNG', async () => {
     const ids = optionsFor([files.a]).map((o) => o.id);
-    expect(ids.join(',') === 'pdf,docx,jpg,enhance,zip,rar', `طلع: ${ids.join(',')}`);
+    expect(ids.join(',') === 'pdf,docx,jpg,heic,dng,zip,rar', `طلع: ${ids.join(',')}`);
+  });
+  await check('صيغ صورة HEIC/DNG (نفس الصيغة مخفية)', async () => {
+    const heicIds = optionsFor(['x.heic']).map((o) => o.id);
+    expect(heicIds.join(',') === 'pdf,docx,png,jpg,dng,zip,rar', `HEIC طلع: ${heicIds.join(',')}`);
+    const dngIds = optionsFor(['x.dng']).map((o) => o.id);
+    expect(dngIds.join(',') === 'pdf,docx,png,jpg,heic,zip,rar', `DNG طلع: ${dngIds.join(',')}`);
   });
   await check('صيغ فيديو', async () => {
     const ids = optionsFor([files.clip]).map((o) => o.id);
@@ -177,15 +186,18 @@ async function exists(file) {
     expect(ids.join(',') === 'pdf,mp3,wav', `طلع: ${ids.join(',')}`);
   });
   await check('إعدادات فاضية أو تالفة = كل الصيغ', async () => {
-    expect(effectiveWheelFormats([]).length === 9, 'الفاضي لازم يرجع 9');
-    expect(effectiveWheelFormats(null).length === 9, 'التالف لازم يرجع 9');
-    expect(effectiveWheelFormats(undefined).length === 9, 'غير الموجود لازم يرجع 9');
+    expect(effectiveWheelFormats([]).length === 10, 'الفاضي لازم يرجع 10');
+    expect(effectiveWheelFormats(null).length === 10, 'التالف لازم يرجع 10');
+    expect(effectiveWheelFormats(undefined).length === 10, 'غير الموجود لازم يرجع 10');
   });
-  await check('خيار تحسين الصورة موجود بالدولاب', async () => {
-    const target = wheelTargetsFor(null).find((t) => t.id === 'enhance');
-    expect(!!target, 'تحسين لازم يكون ضمن الصيغ');
-    expect(target.group === 'images', 'التحسين لازم يكون تحت الصور');
-    expect(normalizeWheelFormats(['enhance', 'jpg']).join(',') === 'jpg,enhance', 'ترتيب التحسين');
+  await check('HEIC و DNG موجودين بالدولاب والتحسين محذوف', async () => {
+    const all = wheelTargetsFor(null);
+    const heic = all.find((t) => t.id === 'heic');
+    const dng = all.find((t) => t.id === 'dng');
+    expect(!!heic && heic.label === 'HEIC' && heic.group === 'images', 'HEIC لازم يكون تحت الصور');
+    expect(!!dng && dng.label === 'DNG' && dng.group === 'images', 'DNG لازم يكون تحت الصور');
+    expect(!all.some((t) => t.id === 'enhance'), 'خيار التحسين لازم يكون محذوف');
+    expect(normalizeWheelFormats(['dng', 'heic', 'jpg']).join(',') === 'jpg,heic,dng', 'ترتيب HEIC/DNG');
   });
   await check('صيغ دولاب السحب حسب الاختيار', async () => {
     const labels = wheelTargetsFor(['zip', 'pdf']).map((o) => o.label);
@@ -214,37 +226,43 @@ async function exists(file) {
     console.log(`     ${await meta(outputs[0])}`);
   });
 
-  console.log('تحسين جودة الصور:');
-  await check('PNG صغيرة → تحسين 2× (نفس الصيغة)', async () => {
-    const before = await sharp(files.a).metadata();
-    const { outputs, errors } = await convert([files.a], 'enhance', { enhanceScale: 2 });
-    expect(!errors.length, errors[0] && errors[0].message);
-    expect(outputs.length === 1, 'لازم ناتج واحد');
-    expect(path.basename(outputs[0]).includes('محسّنة'), `اسم الناتج: ${path.basename(outputs[0])}`);
-    const after = await sharp(outputs[0]).metadata();
-    expect(after.width === before.width * 2 && after.height === before.height * 2,
-      `الأبعاد ${after.width}×${after.height} بدل ${before.width * 2}×${before.height * 2}`);
-    expect(after.format === 'png', `الصيغة ${after.format}`);
-    console.log(`     ${before.width}×${before.height} → ${after.width}×${after.height} (${await meta(outputs[0])})`);
+  console.log('HEIC / DNG:');
+  await check('PNG → HEIC (ملف سليم أو رسالة واضحة عن أداة خارجية)', async () => {
+    const { outputs, errors } = await convert([files.a], 'heic');
+    if (errors.length) {
+      expect(/HEIC|HEIF|ImageMagick|heif-enc/i.test(errors[0].message), `رسالة غير واضحة: ${errors[0].message}`);
+      console.log(`     رسالة واضحة: ${errors[0].message}`);
+      return;
+    }
+    expect(outputs.length === 1 && /\.heic$/i.test(outputs[0]), `الناتج غلط: ${outputs.join(', ')}`);
+    const st = await fs.stat(outputs[0]);
+    expect(st.size > 100, 'ملف HEIC فاضي');
+    console.log(`     HEIC ${Math.round(st.size / 1024)}KB`);
   });
-  await check('JPG → تحسين يحافظ على JPG', async () => {
-    const { outputs, errors } = await convert([files.b], 'enhance', { enhanceScale: 2 });
-    expect(!errors.length, errors[0] && errors[0].message);
-    const after = await sharp(outputs[0]).metadata();
-    expect(after.format === 'jpeg', `الصيغة ${after.format}`);
-    expect(path.extname(outputs[0]) === '.jpg', `الامتداد ${path.extname(outputs[0])}`);
-    console.log(`     ${await meta(outputs[0])}`);
+  await check('PNG → DNG (ملف سليم أو رسالة واضحة عن أداة خارجية)', async () => {
+    const { outputs, errors } = await convert([files.b], 'dng');
+    if (errors.length) {
+      expect(/DNG|LibRaw|ImageMagick|dcraw/i.test(errors[0].message), `رسالة غير واضحة: ${errors[0].message}`);
+      console.log(`     رسالة واضحة: ${errors[0].message}`);
+      return;
+    }
+    expect(outputs.length === 1 && /\.dng$/i.test(outputs[0]), `الناتج غلط: ${outputs.join(', ')}`);
+    const st = await fs.stat(outputs[0]);
+    expect(st.size > 100, 'ملف DNG فاضي');
+    console.log(`     DNG ${Math.round(st.size / 1024)}KB`);
   });
-  await check('تحسين أكتر من صورة → ملفات بمجلد الحفظ', async () => {
-    const dir = path.join(OUT, 'enhance-multi');
-    const { outputs, errors } = await convert([files.a, files.b], 'enhance', { outDir: dir, enhanceScale: 2 });
-    expect(!errors.length, errors[0] && errors[0].message);
-    expect(outputs.length === 2, `عدد النواتج ${outputs.length}`);
-    const names = outputs.map((p) => path.basename(p));
-    expect(new Set(names).size === 2, `أسماء مكررة: ${names.join(', ')}`);
-    const widths = await Promise.all(outputs.map(async (p) => (await sharp(p).metadata()).width));
-    expect(widths.every((w) => w > 0), 'أبعاد غير صالحة');
-    await fs.rm(dir, { recursive: true, force: true });
+  await check('HEIC/DNG تالفين يرجعون خطأ واضح بدون انهيار', async () => {
+    const fakeHeic = path.join(OUT, 'bad.heic');
+    await fs.writeFile(fakeHeic, Buffer.from('not a real heic file'));
+    const h = await convert([fakeHeic], 'jpg');
+    expect(h.errors.length === 1, 'المفروض يرجع خطأ لـ HEIC تالف');
+    expect(/HEIC|HEIF|ImageMagick|heif-convert|تالف/i.test(h.errors[0].message), `رسالة HEIC: ${h.errors[0].message}`);
+    const fakeDng = path.join(OUT, 'bad.dng');
+    await fs.writeFile(fakeDng, Buffer.from('not a real dng file'));
+    const d = await convert([fakeDng], 'jpg');
+    expect(d.errors.length === 1, 'المفروض يرجع خطأ لـ DNG تالف');
+    expect(/DNG|LibRaw|ImageMagick|dcraw|تالف/i.test(d.errors[0].message), `رسالة DNG: ${d.errors[0].message}`);
+    console.log(`     ${h.errors[0].message} · ${d.errors[0].message}`);
   });
 
   console.log('صور ← PDF:');
