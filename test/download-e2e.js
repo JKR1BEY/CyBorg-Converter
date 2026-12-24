@@ -159,6 +159,37 @@ async function waitForEvent(logFile, events, timeout = 120000) {
   }
 
   const server = http.createServer((req, res) => {
+    if (/^\/slow\.mp4(\?|$)/.test(req.url)) {
+      // ملف يكفي لثواني تنزيل: رأس MP4 حقيقي + بايتات صفرية بطيئة
+      const head = fs.readFileSync(sample);
+      const total = 64 * 1024 * 1024;
+      if (req.method === 'HEAD') {
+        res.writeHead(200, { 'content-type': 'video/mp4', 'content-length': total });
+        res.end();
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'video/mp4', 'content-length': total });
+      res.write(head);
+      let sent = head.length;
+      const chunk = Buffer.alloc(64 * 1024, 0);
+      const timer = setInterval(() => {
+        if (res.destroyed) {
+          clearInterval(timer);
+          return;
+        }
+        if (sent >= total) {
+          clearInterval(timer);
+          res.end();
+          return;
+        }
+        const n = Math.min(chunk.length, total - sent);
+        res.write(n === chunk.length ? chunk : chunk.subarray(0, n));
+        sent += n;
+      }, 60);
+      req.on('close', () => clearInterval(timer));
+      res.on('close', () => clearInterval(timer));
+      return;
+    }
     if (!/\.mp4(\?|$)/.test(req.url)) {
       res.writeHead(404).end();
       return;
@@ -168,7 +199,9 @@ async function waitForEvent(logFile, events, timeout = 120000) {
     res.end(data);
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  const url = `http://127.0.0.1:${server.address().port}/sample.mp4`;
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const url = `${baseUrl}/sample.mp4`;
+  const slowUrl = `${baseUrl}/slow.mp4`;
 
   fs.writeFileSync(
     path.join(USER_DATA, 'prefs.json'),
@@ -185,6 +218,8 @@ async function waitForEvent(logFile, events, timeout = 120000) {
 
   let child = null;
   let cdp = null;
+  let child2 = null;
+  let cdp2 = null;
   try {
     child = spawn(
       APP_EXE || ELECTRON,
@@ -210,7 +245,12 @@ async function waitForEvent(logFile, events, timeout = 120000) {
       `خيارات التنزيل (${chips.join(',')})`
     );
 
-    const hub = await cdp.eval(`({ title: document.getElementById('hubTitle').textContent, sub: document.getElementById('hubSub').textContent })`);
+    const hub = await cdp.eval(`(() => {
+      // لو المؤشر صادف فوق أول زر بيظهر وصف الجودة بدل اسم الموقع — نرجّع عرض الموقع
+      const c = document.querySelector('.chip');
+      if (c) c.dispatchEvent(new MouseEvent('mouseleave'));
+      return { title: document.getElementById('hubTitle').textContent, sub: document.getElementById('hubSub').textContent };
+    })()`);
     assert(hub.title === 'تنزيل فيديو', `عنوان الدولاب: ${hub.title}`);
     assert(/127\.0\.0\.1/.test(hub.sub), `الموقع بالوسط: ${hub.sub}`);
 
@@ -226,6 +266,84 @@ async function waitForEvent(logFile, events, timeout = 120000) {
       const size = fs.statSync(path.join(videos, files[0])).size;
       assert(size > 0, `حجم الملف ${size} بايت`);
     }
+
+    console.log('— نافذة التقدّم شفافة للنقرات —');
+    const logs1 = readLog(logFile);
+    const modeEv = logs1.find((e) => e.event === 'download-progress-mode');
+    assert(
+      !!modeEv && modeEv.clickThrough === true && modeEv.focused === false,
+      `التقدّم شفاف للنقرات وما سحب التركيز (${JSON.stringify(modeEv || null)})`
+    );
+    const ctEvents = logs1.filter((e) => e.event === 'overlay-clickthrough');
+    assert(
+      ctEvents.some((e) => e.enabled === true) && ctEvents[ctEvents.length - 1].enabled === false,
+      `تفعيل/إلغاء شفافية النقرات (${ctEvents.map((e) => e.enabled).join(' → ')})`
+    );
+
+    /* --------------------- إلغاء التنزيل بـ Esc --------------------- */
+    console.log('— إلغاء التنزيل بـ Esc وتنظيف البقايا —');
+    try { cdp.close(); } catch (_) {}
+    cdp = null;
+    try { child.kill(); } catch (_) {}
+    child = null;
+    killApp();
+    await waitPortFree();
+
+    const videosCancel = path.join(OUT, 'videos-cancel');
+    fs.mkdirSync(videosCancel, { recursive: true });
+    fs.writeFileSync(
+      path.join(USER_DATA, 'prefs.json'),
+      JSON.stringify({ downloadDir: videosCancel, seenIntro: true }, null, 2)
+    );
+    const logFile2 = path.join(OUT, 'test-cancel.log');
+    try { fs.unlinkSync(logFile2); } catch (_) {}
+    const env2 = {
+      ...env,
+      CONVERTER_DOWNLOAD_URL: slowUrl,
+      CONVERTER_TEST_LOG: logFile2,
+    };
+    child2 = spawn(
+      APP_EXE || ELECTRON,
+      APP_EXE ? [`--remote-debugging-port=${PORT}`] : ['.', `--remote-debugging-port=${PORT}`],
+      { cwd: ROOT, stdio: 'ignore', env: env2 }
+    );
+    const target2 = await findTarget('/ui/radial/index.html');
+    if (!target2) throw new Error('الدولاب ما فتح (٢)');
+    cdp2 = connect(target2.webSocketDebuggerUrl);
+    await cdp2.ready;
+    let chips2 = [];
+    const t2 = Date.now();
+    while (Date.now() - t2 < 15000) {
+      chips2 = (await cdp2.eval(`[...document.querySelectorAll('.chip')].map(c => c.dataset.id)`)) || [];
+      if (chips2.length) break;
+      await sleep(200);
+    }
+    assert(chips2.length === 6, `دولاب التنزيل فتح مرة تانية (${chips2.join(',')})`);
+    await cdp2.eval(`document.querySelector('.chip[data-id="video1080"]').click(); true`);
+    const progressMode = await waitForEvent(logFile2, ['download-progress-mode'], 30000);
+    assert(!!progressMode, 'التنزيل بدأ ووضع التقدّم انفعّل');
+    await sleep(900);
+    await cdp2.eval(`(() => {
+      document.dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'Escape', code: 'Escape', bubbles: true, cancelable: true,
+      }));
+      return true;
+    })()`);
+    const cancelDone = await waitForEvent(logFile2, ['download-cancelled', 'download-error'], 25000);
+    assert(
+      !!cancelDone && cancelDone.event === 'download-cancelled',
+      `Esc ألغى التنزيل (${cancelDone ? cancelDone.event : 'ما وصل شي'})`
+    );
+    const logs2 = readLog(logFile2);
+    assert(
+      logs2.some((e) => e.event === 'overlay-clickthrough' && e.enabled === false),
+      'الشفافية رجعت طبيعية بعد الإلغاء'
+    );
+    const leftovers = fs.readdirSync(videosCancel).filter((n) => /^slow\./i.test(n));
+    assert(
+      leftovers.length === 0,
+      `ما في ملفات ناقصة بعد الإلغاء (${leftovers.join(', ') || 'نظيف'})`
+    );
   } catch (err) {
     assert(false, `الاختبار فشل: ${(err && err.message) || err}`);
   } finally {
@@ -235,7 +353,17 @@ async function waitForEvent(logFile, events, timeout = 120000) {
       /* تجاهل */
     }
     try {
+      if (cdp2) cdp2.close();
+    } catch (_) {
+      /* تجاهل */
+    }
+    try {
       if (child) child.kill();
+    } catch (_) {
+      /* تجاهل */
+    }
+    try {
+      if (child2) child2.kill();
     } catch (_) {
       /* تجاهل */
     }

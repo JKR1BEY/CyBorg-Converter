@@ -25,10 +25,10 @@ body {
   width: 100%;
   max-width: 640px;
   flex: 1 0 auto;
-  padding: 8px 26px 12px;
+  padding: 8px 26px 10px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 
 /* ------------------------------ شريط العنوان ------------------------------ */
@@ -42,8 +42,8 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 0 12px 0 10px;
-  direction: rtl;
+  padding: 0 10px 0 12px;
+  direction: ltr;
   background:
     radial-gradient(420px 120px at 12% -40%, rgba(154, 112, 255, 0.38), transparent 70%),
     linear-gradient(180deg, rgba(36, 31, 70, 0.96), rgba(15, 17, 30, 0.97));
@@ -67,6 +67,7 @@ body {
   display: flex;
   align-items: center;
   gap: 9px;
+  direction: rtl;
   pointer-events: none;
 }
 
@@ -104,9 +105,13 @@ body {
 }
 
 .titlebar-controls {
+  position: relative;
+  z-index: 2;
   flex: 0 0 auto;
   display: flex;
+  flex-direction: row;
   align-items: center;
+  justify-content: flex-end;
   gap: 4px;
   direction: ltr;
   -webkit-app-region: no-drag;
@@ -233,9 +238,21 @@ h1 {
   border: 1px solid rgba(120, 140, 255, 0.22);
 }
 
+.panel-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.order-reset {
+  padding: 2px 8px !important;
+  font-size: 10px !important;
+  border-radius: 8px !important;
+}
+
 .grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 7px;
 }
 
@@ -245,9 +262,10 @@ h1 {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
+  min-width: 0;
   min-height: 39px;
-  padding: 6px 11px;
+  padding: 6px 9px;
   border-radius: 13px;
   background: rgba(255, 255, 255, 0.045);
   border: 1px solid rgba(255, 255, 255, 0.075);
@@ -310,6 +328,7 @@ h1 {
 }
 
 .fmt-line {
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 7px;
@@ -345,6 +364,57 @@ h1 {
 .fmt:has(input:checked) {
   background: linear-gradient(150deg, rgba(78, 94, 180, 0.24), rgba(45, 36, 92, 0.24));
   border-color: rgba(140, 160, 255, 0.34);
+}
+
+.fmt-moves {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  direction: ltr;
+}
+
+.fmt-move {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.045);
+  color: rgba(220, 226, 255, 0.72);
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease;
+}
+
+.fmt-move svg {
+  width: 10px;
+  height: 10px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
+.fmt-move:hover:not(:disabled) {
+  background: rgba(124, 141, 255, 0.24);
+  border-color: rgba(150, 165, 255, 0.5);
+  color: #fff;
+}
+
+.fmt-move:active:not(:disabled) { transform: scale(0.93); }
+
+.fmt-move:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(150, 160, 255, 0.45);
+}
+
+.fmt-move:disabled {
+  opacity: 0.25;
+  cursor: default;
 }
 
 /* -------------------------------- التلميح -------------------------------- */
@@ -606,7 +676,7 @@ h1 {
 }
 
 @media (max-width: 600px) {
-  .grid { grid-template-columns: 1fr; }
+  .grid { grid-template-columns: minmax(0, 1fr); }
   .shell { padding: 8px 18px 12px; }
   .foot { flex-direction: column-reverse; align-items: stretch; }
   .actions { justify-content: flex-end; }
@@ -623,12 +693,15 @@ h1 {
   .panel-title { font-size: 11px; }
   .counter { padding: 2px 8px; font-size: 10px; }
   .grid { gap: 4px; }
-  .fmt { min-height: 0; padding: 3px 8px; gap: 8px; border-radius: 10px; }
+  .fmt { min-height: 0; padding: 3px 8px; gap: 6px; border-radius: 10px; }
   .fmt .check { width: 17px; height: 17px; border-radius: 6px; }
   .fmt-line { gap: 5px; }
   .fmt-name { font-size: 12px; }
   .fmt-cat { font-size: 8.5px; padding: 1px 5px; }
   .fmt-desc { margin-top: 1px; font-size: 9.5px; line-height: 1.25; }
+  .fmt-move { width: 18px; height: 18px; border-radius: 6px; }
+  .fmt-move svg { width: 8px; height: 8px; }
+  .order-reset { padding: 1px 6px !important; font-size: 9px !important; }
   .note { padding: 0 3px; font-size: 9.5px; line-height: 1.35; }
   .shortcut-tip { font-size: 9.5px; }
   .shortcut-reset { padding: 2px 6px !important; font-size: 9px !important; }

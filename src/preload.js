@@ -73,6 +73,12 @@ contextBridge.exposeInMainWorld('api', {
   onWindowState(cb) {
     ipcRenderer.on('settings:window-state', (_e, d) => cb(d));
   },
+  setShortcutRecording(recording) {
+    ipcRenderer.send('settings:recording', !!recording);
+  },
+  onCapturedMouseButton(cb) {
+    ipcRenderer.on('settings:capture-mouse', (_e, d) => cb(d));
+  },
 
   /* التحديثات */
   getUpdateVersion() {

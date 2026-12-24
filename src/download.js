@@ -140,7 +140,9 @@ function patternFrom(outFile) {
  * وبعدها أي MP4، وبعدها أي صيغة متاحة بنفس الحد الأقصى للارتفاع.
  */
 function formatSelector(height) {
-  const cap = height ? `[height<=${height}]` : '';
+  // علامة ? مع المقارنة تسمح بالصيغ اللي ارتفاعها غير معروف (مثل الروابط المباشرة)
+  // بدون ما نسمح بصيغة ارتفاعها معروف وأكبر من الحد المطلوب.
+  const cap = height ? `[height<=?${height}]` : '';
   return [
     `bv*${cap}[vcodec^=avc1]+ba[acodec^=mp4a]`,
     `bv*${cap}[ext=mp4]+ba[ext=m4a]`,
@@ -159,16 +161,20 @@ function buildArgs(targetId, outFile, opts = {}) {
     '--newline',
     '--windows-filenames',
     '--no-mtime',
+    // سرعة أعلى: أجزاء متوازية أكتر + مخزن مؤقت أكبر + إعادة محاولة أوسع
     '--concurrent-fragments',
-    '8',
+    '16',
     '--http-chunk-size',
     '10M',
     '--buffer-size',
-    '1M',
+    '4M',
     '--retries',
-    '10',
+    '15',
     '--fragment-retries',
-    '10',
+    '15',
+    '--socket-timeout',
+    '20',
+    '--no-check-formats',
     '--no-simulate',
     '--print',
     'before_dl:FC_TITLE:%(title)s',
@@ -229,12 +235,50 @@ function friendlyError(text) {
   return last ? `تعذّر التنزيل: ${last}` : 'تعذّر التنزيل — جرّب مرة تانية.';
 }
 
+/** نقتل العملية وكل الأبناء (ffmpeg/ffprobe) على ويندوز */
+function killProcessTree(child) {
+  if (!child) return;
+  try {
+    if (process.platform === 'win32' && child.pid) {
+      const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
+        windowsHide: true,
+        stdio: 'ignore',
+      });
+      killer.on('error', () => {
+        try {
+          child.kill();
+        } catch (_) {
+          /* تجاهل */
+        }
+      });
+      return;
+    }
+  } catch (_) {
+    /* نكمّل بالطريقة العادية */
+  }
+  try {
+    child.kill();
+  } catch (_) {
+    /* تجاهل */
+  }
+}
+
+/** مفتاح مسار موحّد للمقارنة على ويندوز (حروف كبيرة/صغيرة) */
+function pathKey(p) {
+  const resolved = path.resolve(String(p || ''));
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
 /**
  * نجيب عنوان الفيديو قبل التنزيل (عشان نقترح اسم ملف حلو).
- * إذا فشل، منرجع نص فاضي — التنزيل بيكمّل عادي.
+ * إذا فشل أو انلغى، منرجع نص فاضي — التنزيل بيكمّل عادي.
  */
-function fetchTitle(url, { timeout = 45000 } = {}) {
+function fetchTitle(url, { timeout = 45000, signal } = {}) {
   return new Promise((resolve) => {
+    if (signal && signal.aborted) {
+      resolve('');
+      return;
+    }
     const bin = ytdlpPath();
     if (!fs.existsSync(bin)) {
       resolve('');
@@ -244,8 +288,8 @@ function fetchTitle(url, { timeout = 45000 } = {}) {
     try {
       child = spawn(
         bin,
-        ['--no-playlist', '--no-warnings', '--skip-download', '--print', '%(title)s', '--', url],
-        { windowsHide: true, cwd: path.dirname(bin), env: { ...process.env, PYTHONIOENCODING: 'utf-8' } }
+        ['--no-playlist', '--no-warnings', '--skip-download', '--no-check-formats', '--print', '%(title)s', '--', url],
+        { windowsHide: true, cwd: path.dirname(bin), env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUNBUFFERED: '1' } }
       );
     } catch (_) {
       resolve('');
@@ -254,18 +298,17 @@ function fetchTitle(url, { timeout = 45000 } = {}) {
 
     let out = '';
     let done = false;
+    const onAbort = () => finish('');
     const finish = (value) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
-      try {
-        child.kill();
-      } catch (_) {
-        /* تجاهل */
-      }
+      if (signal) signal.removeEventListener('abort', onAbort);
+      killProcessTree(child);
       resolve(value);
     };
     const timer = setTimeout(() => finish(''), timeout);
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
 
     child.stdout.on('data', (c) => {
       out += c.toString('utf8');
@@ -322,13 +365,71 @@ function downloadVideo({ url, outFile: outFileInput, outDir: outDirInput, target
       return;
     }
 
+    const cancelError = () => {
+      const err = new Error('تم إلغاء التنزيل.');
+      err.cancelled = true;
+      return err;
+    };
+    if (signal && signal.aborted) {
+      reject(cancelError());
+      return;
+    }
+
+    // ناخد لقطة بالأسماء الموجودة قبل البدء عشان التنظيف ما يمسّ ملفات المستخدم القديمة
+    const baseStem = outFile ? path.basename(outFile, path.extname(outFile)) : '';
+    const preexisting = new Set();
+    if (baseStem) {
+      try {
+        for (const name of fs.readdirSync(destDir)) {
+          if (name.startsWith(baseStem + '.')) preexisting.add(name);
+        }
+      } catch (_) {
+        /* تجاهل */
+      }
+    }
+    const cleanupArtifacts = (keep) => {
+      if (!baseStem) return;
+      const keepKeys = new Set();
+      if (keep) for (const p of keep) keepKeys.add(pathKey(p));
+      let names = [];
+      try {
+        names = fs.readdirSync(destDir);
+      } catch (_) {
+        return;
+      }
+      for (const name of names) {
+        if (!name.startsWith(baseStem + '.') || preexisting.has(name)) continue;
+        const full = path.join(destDir, name);
+        if (keepKeys.has(pathKey(full))) continue;
+        try {
+          if (!fs.statSync(full).isFile()) continue;
+          for (let attempt = 0; attempt < 6; attempt += 1) {
+            try {
+              fs.unlinkSync(full);
+              break;
+            } catch (_) {
+              if (attempt === 5) break;
+              // العملية المقبولة ممكن تظل ماسكة الملف لحظة — نستنى شوي ونجرّب
+              try {
+                Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+              } catch (__) {
+                /* تجاهل */
+              }
+            }
+          }
+        } catch (_) {
+          /* تجاهل */
+        }
+      }
+    };
+
     const args = buildArgs(targetId, outFile, { pattern }).concat(['--', url]);
     let child;
     try {
       child = spawn(bin, args, {
         windowsHide: true,
         cwd: destDir,
-        env: { ...process.env, PYTHONIOENCODING: 'utf-8' },
+        env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUNBUFFERED: '1' },
       });
     } catch (err) {
       logError('yt-dlp-spawn', err, {
@@ -349,6 +450,10 @@ function downloadVideo({ url, outFile: outFileInput, outDir: outDirInput, target
     let speed = '';
     let eta = '';
     let note = '';
+    let aborted = false;
+    let abortListener = null;
+    let settled = false;
+    let abortTimers = [];
 
     const emit = () => {
       if (typeof onProgress !== 'function') return;
@@ -427,12 +532,56 @@ function downloadVideo({ url, outFile: outFileInput, outDir: outDirInput, target
     child.stdout.on('data', (c) => feed(c, false));
     child.stderr.on('data', (c) => feed(c, true));
 
+    const detachAbort = () => {
+      if (signal && abortListener) {
+        signal.removeEventListener('abort', abortListener);
+        abortListener = null;
+      }
+    };
+
+    const clearAbortTimers = () => {
+      for (const t of abortTimers) clearTimeout(t);
+      abortTimers = [];
+    };
+
     if (signal) {
-      if (signal.aborted) child.kill();
-      else signal.addEventListener('abort', () => child.kill(), { once: true });
+      abortListener = () => {
+        if (aborted) return;
+        aborted = true;
+        // نقطع شجرة العمليات (yt-dlp + ffmpeg)؛ التنظيف بيصير لما تخلص العملية
+        killProcessTree(child);
+        const force = setTimeout(() => {
+          try {
+            child.kill();
+          } catch (_) {
+            /* تجاهل */
+          }
+        }, 2500);
+        // أمان: لو العملية ما سكّرت خلال 8 ثواني، ننضّف ونرجّع إلغاء بدل ما نعلق
+        const bail = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          clearAbortTimers();
+          cleanupArtifacts();
+          reject(cancelError());
+        }, 8000);
+        abortTimers.push(force, bail);
+        if (force.unref) force.unref();
+        if (bail.unref) bail.unref();
+      };
+      if (signal.aborted) abortListener();
+      else signal.addEventListener('abort', abortListener, { once: true });
     }
 
     child.on('error', (err) => {
+      settled = true;
+      clearAbortTimers();
+      detachAbort();
+      cleanupArtifacts();
+      if (aborted || (signal && signal.aborted)) {
+        reject(cancelError());
+        return;
+      }
       const outErr = new Error(`ما قدرنا نشغّل أداة التنزيل: ${(err && err.message) || err}`);
       logError('yt-dlp-error', err, {
         tool: bin,
@@ -444,11 +593,16 @@ function downloadVideo({ url, outFile: outFileInput, outDir: outDirInput, target
     });
 
     child.on('close', (code) => {
+      settled = true;
+      clearAbortTimers();
+      detachAbort();
+      if (aborted || (signal && signal.aborted)) {
+        cleanupArtifacts();
+        reject(cancelError());
+        return;
+      }
       if (code !== 0) {
-        if (signal && signal.aborted) {
-          reject(new Error('تم إلغاء التنزيل.'));
-          return;
-        }
+        cleanupArtifacts();
         const message = friendlyError(stderr || stdout);
         const outErr = new Error(message);
         outErr.exitCode = typeof code === 'number' ? code : -1;
@@ -479,6 +633,7 @@ function downloadVideo({ url, outFile: outFileInput, outDir: outDirInput, target
       }
 
       if (!outFileDone) {
+        cleanupArtifacts();
         const outErr = new Error('التنزيل خلص بس ما لقينا الملف — جرّب مجلد ثاني.');
         logError('yt-dlp-no-output', outErr, {
           tool: bin,
@@ -491,6 +646,8 @@ function downloadVideo({ url, outFile: outFileInput, outDir: outDirInput, target
         reject(outErr);
         return;
       }
+      // ننضّف بقايا الأجزاء المؤقتة بس نترك الناتج النهائي
+      cleanupArtifacts([outFileDone]);
       resolve({ outputs: [outFileDone], title: title || path.basename(outFileDone) });
     });
   });
@@ -510,4 +667,5 @@ module.exports = {
   friendlyError,
   fetchTitle,
   downloadVideo,
+  killProcessTree,
 };

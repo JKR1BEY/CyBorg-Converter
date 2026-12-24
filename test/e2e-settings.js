@@ -234,6 +234,10 @@ function readPrefs() {
           btnNoDrag: btnStyle ? (btnStyle.webkitAppRegion || btnStyle.getPropertyValue('-webkit-app-region')) : '',
           closeInside: !!cr && cr.left >= tr.left && cr.right <= tr.right && cr.top >= tr.top && cr.bottom <= tr.bottom,
           closeRight: cr ? Math.round(innerWidth - cr.right) : -1,
+          btnOrder: ['winMin', 'winMax', 'winClose'].map((id) => {
+            const el = document.getElementById(id);
+            return el ? Math.round(el.getBoundingClientRect().left) : -1;
+          }),
         } : null,
       };
     })()`);
@@ -256,7 +260,16 @@ function readPrefs() {
       assert(/الإعدادات — محوّل الملفات/.test(tb.title) && tb.c2 === 'c²', `عنوان RTL وشارة c²: ${tb.title}`);
       assert(tb.logo, 'شعار c² بشريط العنوان');
       assert(tb.drag === 'drag' && tb.btnNoDrag === 'no-drag', `السحب ${tb.drag} / الأزرار ${tb.btnNoDrag}`);
-      assert(tb.buttons === 3 && tb.closeInside && tb.direction === 'rtl', `3 أزرار داخل الشريط (${tb.buttons})`);
+      assert(
+        tb.buttons === 3 &&
+          tb.closeInside &&
+          tb.direction === 'ltr' &&
+          tb.closeRight >= 0 &&
+          tb.closeRight <= 20 &&
+          tb.btnOrder[0] < tb.btnOrder[1] &&
+          tb.btnOrder[1] < tb.btnOrder[2],
+        `3 أزرار داخل الشريط بجهة اليمين وبترتيب قياسي (${tb.direction}، هامش ${tb.closeRight}، ${tb.btnOrder.join(' < ')})`
+      );
       assert(/gradient/.test(tb.bg), 'الشريط بخلفية داكنة/بنفسجية متدرّجة');
       assert(
         settingsUi.win.oh - settingsUi.win.ih < 24 && settingsUi.win.ow - settingsUi.win.iw < 24,
@@ -315,6 +328,23 @@ function readPrefs() {
     })()`);
     assert(picked.ok && picked.checked.join(',') === 'png,mp3', `التعديل من النافذة (${picked.checked.join(',')})`);
 
+    // رتّب MP3 لفوق (قبل PNG) من أزرار الأسهم
+    const reordered = await scdp.eval(`(() => {
+      const up = () => document.querySelector('.fmt[data-id="mp3"] [data-move="-1"]').click();
+      up(); up(); up(); up();
+      const order = [...document.querySelectorAll('.fmt')].map((el) => el.dataset.id);
+      const checked = [...document.querySelectorAll('.fmt input:checked')].map((i) => i.dataset.id);
+      return { order, checked };
+    })()`);
+    assert(
+      reordered.order[2] === 'mp3' && reordered.order[3] === 'png',
+      `أزرار التقديم رتّبت MP3 قبل PNG (${reordered.order.slice(0, 5).join(',')})`
+    );
+    assert(
+      reordered.checked.join(',') === 'mp3,png',
+      `ترتيب المختار من النافذة صار MP3 ثم PNG (${reordered.checked.join(',')})`
+    );
+
     await scdp.eval(`document.getElementById('save').click(); true`);
     const closed = await waitFor(async () => {
       const list = await targets().catch(() => []);
@@ -325,12 +355,16 @@ function readPrefs() {
 
     await waitFor(async () => {
       const p = readPrefs();
-      return p && p.wheelFormats && p.wheelFormats.join(',') === 'png,mp3' ? p : null;
+      return p && p.wheelFormats && p.wheelFormats.join(',') === 'mp3,png' ? p : null;
     }, 5000);
     const prefs1 = readPrefs();
     assert(
-      prefs1 && prefs1.wheelFormats.join(',') === 'png,mp3',
-      `prefs.json اتحدّث (${prefs1 && prefs1.wheelFormats.join(',')})`
+      prefs1 && prefs1.wheelFormats.join(',') === 'mp3,png',
+      `prefs.json اتحدّث بترتيب مختار (${prefs1 && prefs1.wheelFormats.join(',')})`
+    );
+    assert(
+      prefs1 && Array.isArray(prefs1.wheelOrder) && prefs1.wheelOrder[2] === 'mp3' && prefs1.wheelOrder.length === 10,
+      `ترتيب الصيغ انحفظ كامل (${prefs1 && prefs1.wheelOrder && prefs1.wheelOrder.slice(0, 5).join(',')})`
     );
 
     app1.cdp.close();
@@ -343,6 +377,15 @@ function readPrefs() {
     app2 = await openApp();
     const chips2 = await waitChips(app2.cdp);
     assert(chips2.join(',') === 'png', `الدولاب احترم الاختيار الجديد (${chips2.join(',')})`);
+    const info2 = await app2.cdp.eval(`window.api.getWheelSettings()`);
+    assert(
+      info2 && info2.enabled.join(',') === 'mp3,png',
+      `الترتيب المخصّص عاش بعد إعادة التشغيل (${info2 && info2.enabled.join(',')})`
+    );
+    assert(
+      info2 && info2.formats[2].id === 'mp3' && info2.formats[3].id === 'png',
+      `قائمة الصيغ رجعت بترتيب المستخدم (${info2 && info2.formats.slice(0, 5).map((f) => f.id).join(',')})`
+    );
 
     const st2 = await findTarget('/ui/settings/index.html', 20000);
     assert(!!st2, 'نافذة الإعدادات فتحت (٢)');

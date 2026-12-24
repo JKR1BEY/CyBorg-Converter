@@ -20,6 +20,7 @@ const convertChangeBtn = document.getElementById('convertChange');
 const downloadChangeBtn = document.getElementById('downloadChange');
 const shortcutTipEl = document.getElementById('shortcutTip');
 const resetShortcutsBtn = document.getElementById('resetShortcuts');
+const resetOrderBtn = document.getElementById('resetOrder');
 const titlebarEl = document.getElementById('titlebar');
 const winMinBtn = document.getElementById('winMin');
 const winMaxBtn = document.getElementById('winMax');
@@ -80,6 +81,7 @@ const CHECK_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" s
   stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>`;
 
 let formats = [];
+let defaultOrder = [];
 let enabled = new Set();
 let shortcuts = { ...FALLBACK_SHORTCUTS };
 let recordingAction = null; // 'convert' | 'download' | null
@@ -314,10 +316,10 @@ function refreshShortcutsUI() {
   const recDownload = recordingAction === 'download';
 
   shortcutConvertBtn.innerHTML = recConvert
-    ? '<bdi>اضغط الاختصار…</bdi>'
+    ? recordingPreview()
     : `<bdi>${esc(shortcutLabel(shortcuts.convert))}</bdi>`;
   shortcutDownloadBtn.innerHTML = recDownload
-    ? '<bdi>اضغط الاختصار…</bdi>'
+    ? recordingPreview()
     : `<bdi>${esc(shortcutLabel(shortcuts.download))}</bdi>`;
 
   shortcutConvertBtn.classList.toggle('recording', recConvert);
@@ -344,8 +346,35 @@ function modifierNameFromKey(key) {
   if (key === 'Control') return 'Ctrl';
   if (key === 'Alt') return 'Alt';
   if (key === 'Shift') return 'Shift';
-  if (key === 'Meta') return 'Win';
+  if (key === 'Meta' || key === 'OS') return 'Win';
   return '';
+}
+
+/* نعتمد على e.code أولاً لأنه ما يتغيّر مع لغة الكيبورد أو AltGr،
+   وإذا ما توفر نرجع لـ e.key. */
+function modifierNameFromEvent(e) {
+  if (!e) return '';
+  const code = e.code || '';
+  if (code === 'ControlLeft' || code === 'ControlRight') return 'Ctrl';
+  if (code === 'ShiftLeft' || code === 'ShiftRight') return 'Shift';
+  if (code === 'AltLeft' || code === 'AltRight') return 'Alt';
+  if (code === 'MetaLeft' || code === 'MetaRight' || code === 'OSLeft' || code === 'OSRight') return 'Win';
+  return modifierNameFromKey(e.key || '');
+}
+
+function recordingPreview() {
+  const mods = MOD_ORDER.filter((m) => heldModifiers.has(m));
+  return mods.length ? `<bdi>${esc(mods.join(' + '))} + …</bdi>` : '<bdi>اضغط الاختصار…</bdi>';
+}
+
+function syncShortcutRecording() {
+  try {
+    if (window.api && typeof window.api.setShortcutRecording === 'function') {
+      window.api.setShortcutRecording(!!recordingAction);
+    }
+  } catch (_) {
+    /* تجاهل */
+  }
 }
 
 function modifiersFromEvent(e) {
@@ -389,12 +418,15 @@ function startRecording(action) {
   heldModifiers.clear();
   showError('');
   refreshShortcutsUI();
+  syncShortcutRecording();
 }
 
 function stopRecording() {
+  const was = !!recordingAction;
   recordingAction = null;
   heldModifiers.clear();
   refreshShortcutsUI();
+  if (was) syncShortcutRecording();
 }
 
 function finishRecording(action, value) {
@@ -403,6 +435,7 @@ function finishRecording(action, value) {
   heldModifiers.clear();
   showError('');
   refreshShortcutsUI();
+  syncShortcutRecording();
 }
 
 function actionLabel(action) {
@@ -413,39 +446,41 @@ function onRecordKeyDown(e) {
   if (!recordingAction) return;
   const action = recordingAction;
 
-  if (e.key === 'Escape') {
+  // Esc دائماً يلغي التسجيل (ما بينحسب اختصار)
+  if (e.key === 'Escape' || e.code === 'Escape') {
     e.preventDefault();
     e.stopPropagation();
     stopRecording();
     return;
   }
 
-  const modName = modifierNameFromKey(e.key);
+  const modName = modifierNameFromEvent(e);
   if (modName) {
+    const added = !heldModifiers.has(modName);
     heldModifiers.add(modName);
     e.preventDefault();
     e.stopPropagation();
-    return;
-  }
-
-  if (e.repeat) return;
-
-  // زر الإلغاء: Enter/Space بيلغي بدل ما ينحسب اختصار
-  if (e.target && e.target.closest && e.target.closest('.shortcut-change.is-recording')) {
-    if (e.key === 'Enter' || e.key === ' ') {
-      e.preventDefault();
-      e.stopPropagation();
-      stopRecording();
-    }
+    if (added) refreshShortcutsUI();
     return;
   }
 
   const key = keyTokenFromEvent(e);
   if (!key) return;
-  const mods = modifiersFromEvent(e);
+
+  // نمنع التكرار وأي سلوك افتراضي (حتى لو التركيز على زر الإلغاء/الحفظ)
   e.preventDefault();
   e.stopPropagation();
+  if (e.repeat) return;
+
+  const mods = modifiersFromEvent(e);
   finishRecording(action, buildShortcut(mods, key));
+}
+
+function onRecordKeyUp(e) {
+  const mod = modifierNameFromEvent(e);
+  if (!mod) return;
+  const had = heldModifiers.delete(mod);
+  if (recordingAction && (had || e.key === 'AltGraph')) refreshShortcutsUI();
 }
 
 function onRecordMouseDown(e) {
@@ -476,14 +511,14 @@ function onRecordMouseDown(e) {
 }
 
 window.addEventListener('keydown', onRecordKeyDown, true);
-window.addEventListener('keyup', (e) => {
-  const mod = modifierNameFromKey(e.key);
-  if (mod) heldModifiers.delete(mod);
-}, true);
+window.addEventListener('keyup', onRecordKeyUp, true);
 window.addEventListener('mousedown', onRecordMouseDown, true);
-window.addEventListener('mouseup', () => {
+window.addEventListener('mouseup', (e) => {
   // النقرة التابعة لرفع الزر بتوصل قبل هذا المؤقت، فبتنكتم وبعدها بينفك الكتم
-  if (suppressClick) setTimeout(() => { suppressClick = false; }, 0);
+  if (!suppressClick) return;
+  e.preventDefault();
+  e.stopPropagation();
+  setTimeout(() => { suppressClick = false; }, 0);
 }, true);
 window.addEventListener('contextmenu', (e) => {
   if (recordingAction) {
@@ -497,6 +532,40 @@ window.addEventListener('click', (e) => {
   e.stopPropagation();
   suppressClick = false;
 }, true);
+window.addEventListener('auxclick', (e) => {
+  if (recordingAction || suppressClick) {
+    e.preventDefault();
+    e.stopPropagation();
+  }
+}, true);
+window.addEventListener('blur', () => {
+  // إذا انتقل التركيز لنافذة تانية، ما تعلق مفاتيح التعديل
+  if (heldModifiers.size) {
+    heldModifiers.clear();
+    if (recordingAction) refreshShortcutsUI();
+    else syncShortcutRecording();
+  }
+});
+
+// أزرار الماوس الإضافية (X1/X2) ممكن ما توصل كأحداث DOM على ويندوز — المين بيبعتلنا
+// الزر من خطّاف الماوس العالمي وقت التسجيل بس (بدون ما نلتقط باقي النقرات).
+if (window.api && typeof window.api.onCapturedMouseButton === 'function') {
+  window.api.onCapturedMouseButton((info) => {
+    if (!recordingAction || !info) return;
+    const btn = Number(info.button);
+    if (!(btn >= 3 && btn <= 4)) return;
+    const action = recordingAction;
+    const mods = MOD_ORDER.filter((m) => (
+      (m === 'Ctrl' && info.ctrlKey) ||
+      (m === 'Alt' && info.altKey) ||
+      (m === 'Shift' && info.shiftKey) ||
+      (m === 'Win' && info.metaKey)
+    ));
+    suppressClick = true;
+    setTimeout(() => { suppressClick = false; }, 1000);
+    finishRecording(action, buildShortcut(mods, MOUSE_TOKENS[btn]));
+  });
+}
 
 convertChangeBtn.addEventListener('click', () => {
   if (recordingAction === 'convert') stopRecording();
@@ -548,9 +617,10 @@ function setEnabled(ids) {
 
 function render(items) {
   grid.innerHTML = '';
-  for (const item of items) {
+  items.forEach((item, index) => {
     const label = document.createElement('label');
     label.className = 'fmt';
+    label.dataset.id = item.id;
     label.innerHTML = `
       <input type="checkbox" data-id="${esc(item.id)}"${enabled.has(item.id) ? ' checked' : ''} />
       <span class="check">${CHECK_ICON}</span>
@@ -560,6 +630,16 @@ function render(items) {
           <span class="fmt-cat">${esc(CAT_LABEL[item.group] || 'ملف')}</span>
         </span>
         ${item.desc ? `<span class="fmt-desc">${esc(item.desc)}</span>` : ''}
+      </span>
+      <span class="fmt-moves">
+        <button type="button" class="fmt-move" data-move="-1" title="تقديم"
+                aria-label="تقديم ${esc(item.label)}"${index === 0 ? ' disabled' : ''}>
+          <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 7.5 6 4l3.5 3.5"/></svg>
+        </button>
+        <button type="button" class="fmt-move" data-move="1" title="تأخير"
+                aria-label="تأخير ${esc(item.label)}"${index === items.length - 1 ? ' disabled' : ''}>
+          <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5"/></svg>
+        </button>
       </span>`;
 
     const input = label.querySelector('input');
@@ -570,9 +650,45 @@ function render(items) {
       refresh();
     });
 
+    label.querySelectorAll('.fmt-move').forEach((btn) => {
+      btn.addEventListener('mousedown', (e) => {
+        // ما نخلي الضغط على السهم يقلب اختيار الصيغة
+        e.preventDefault();
+        e.stopPropagation();
+      });
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (saving || refreshing) return;
+        const delta = Number(btn.dataset.move);
+        const from = formats.findIndex((f) => f.id === item.id);
+        const to = from + delta;
+        if (from < 0 || to < 0 || to >= formats.length) return;
+        const [moved] = formats.splice(from, 1);
+        formats.splice(to, 0, moved);
+        showError('');
+        render(formats);
+      });
+    });
+
     grid.appendChild(label);
-  }
+  });
   refresh();
+}
+
+if (resetOrderBtn) {
+  resetOrderBtn.addEventListener('click', () => {
+    if (saving || refreshing) return;
+    stopRecording();
+    const rank = new Map(defaultOrder.map((id, i) => [id, i]));
+    formats = formats.slice().sort((a, b) => {
+      const ra = rank.has(a.id) ? rank.get(a.id) : Number.MAX_SAFE_INTEGER;
+      const rb = rank.has(b.id) ? rank.get(b.id) : Number.MAX_SAFE_INTEGER;
+      return ra - rb;
+    });
+    showError('');
+    render(formats);
+  });
 }
 
 async function init() {
@@ -580,10 +696,12 @@ async function init() {
   try {
     const data = await window.api.getWheelSettings();
     formats = (data && data.formats) || [];
+    defaultOrder = (data && data.defaultOrder) || formats.map((f) => f.id);
     enabled = new Set((data && data.enabled) || []);
     shortcuts = normalizeShortcuts(data && data.shortcuts);
     recordingAction = null;
     heldModifiers.clear();
+    syncShortcutRecording();
     render(formats);
     refreshShortcutsUI();
   } catch (err) {
@@ -646,7 +764,7 @@ saveBtn.addEventListener('click', async () => {
   refresh();
   saveBtn.textContent = 'عم نحفظ…';
   try {
-    const payload = { formats: ids, shortcuts: { ...shortcuts } };
+    const payload = { formats: ids, order: formats.map((f) => f.id), shortcuts: { ...shortcuts } };
     const res = window.api.saveSettings
       ? await window.api.saveSettings(payload)
       : await window.api.saveWheelFormats(ids);

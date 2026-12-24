@@ -1,46 +1,93 @@
 'use strict';
 
 /**
- * منطق صيغ الدولاب المختارة.
+ * منطق صيغ الدولاب المختارة وترتيبها.
  * منفصل عن main.js عشان ينختبر بدون تشغيل Electron.
  */
 
 const { TARGETS, ORDER } = require('./engine');
 
-/** نرتّب الصيغ حسب الترتيب الأصلي ونتجاهل أي صيغة غريبة */
-function normalizeWheelFormats(value) {
-  if (!Array.isArray(value)) return [...ORDER];
+/**
+ * نرتّب كل الصيغ المعروفة حسب ترتيب المستخدم المحفوظ:
+ * المعرّفات الصالحة أولاً بالترتيب المطلوب (بدون تكرار)، وبعدها أي صيغة
+ * ناقصة بترتيبها الأصلي — عشان أي صيغة جديدة تنضاف مستقبلاً ما تختفي.
+ */
+function normalizeWheelOrder(value) {
+  const seen = new Set();
+  const out = [];
+  if (Array.isArray(value)) {
+    for (const id of value) {
+      if (TARGETS[id] && !seen.has(id)) {
+        seen.add(id);
+        out.push(id);
+      }
+    }
+  }
+  for (const id of ORDER) {
+    if (!seen.has(id)) {
+      seen.add(id);
+      out.push(id);
+    }
+  }
+  return out;
+}
+
+/**
+ * الصيغ المختارة بترتيبها النهائي.
+ * - value غير مصفوفة = كل الصيغ مفعّلة (بالترتيب المخصّص لو موجود)
+ * - order يحدّد ترتيب العرض (اختياري)
+ */
+function normalizeWheelFormats(value, order) {
+  const base = order ? normalizeWheelOrder(order) : [...ORDER];
+  if (!Array.isArray(value)) return base;
   const wanted = new Set(value.filter((id) => TARGETS[id]));
-  return ORDER.filter((id) => wanted.has(id));
+  return base.filter((id) => wanted.has(id));
 }
 
 /** الصيغ المفعّلة — إذا الإعدادات فاضية/تالفة منرجع للكل */
-function effectiveWheelFormats(value) {
-  const list = normalizeWheelFormats(value);
-  return list.length ? list : [...ORDER];
+function effectiveWheelFormats(value, order) {
+  const list = normalizeWheelFormats(value, order);
+  return list.length ? list : order ? normalizeWheelOrder(order) : [...ORDER];
 }
 
 /** صيغ دولاب السحب (قبل ما نعرف نوع الملف) */
-function wheelTargetsFor(value) {
-  return effectiveWheelFormats(value)
+function wheelTargetsFor(value, order) {
+  return effectiveWheelFormats(value, order)
     .map((id) => TARGETS[id])
     .filter(Boolean);
 }
 
+/** نرتّب عناصر المنيو حسب ترتيب المستخدم (العناصر غير المعروفة تبقى بالآخر) */
+function sortByWheelOrder(items, order) {
+  if (!Array.isArray(items) || !order) return items;
+  const base = normalizeWheelOrder(order);
+  const rank = new Map(base.map((id, i) => [id, i]));
+  return items
+    .map((item, i) => ({ item, i }))
+    .sort((a, b) => {
+      const ra = rank.has(a.item.id) ? rank.get(a.item.id) : base.length;
+      const rb = rank.has(b.item.id) ? rank.get(b.item.id) : base.length;
+      return ra === rb ? a.i - b.i : ra - rb;
+    })
+    .map((x) => x.item);
+}
+
 /**
- * صيغ المنيو لملفات معروفة: نحترم اختيار المستخدم،
+ * صيغ المنيو لملفات معروفة: نحترم اختيار المستخدم وترتيبه،
  * بس إذا كل الصيغ المتاحة للملف مقفلة منرجّع الصيغ المسموحة كلها
  * عشان ما يضل الدولاب بلا أي خيار.
  */
-function filterMenuTargets(items, value) {
-  const enabled = new Set(effectiveWheelFormats(value));
+function filterMenuTargets(items, value, order) {
+  const enabled = new Set(effectiveWheelFormats(value, order));
   const filtered = items.filter((item) => enabled.has(item.id));
-  return filtered.length ? filtered : items;
+  return sortByWheelOrder(filtered.length ? filtered : items, order);
 }
 
 module.exports = {
+  normalizeWheelOrder,
   normalizeWheelFormats,
   effectiveWheelFormats,
   wheelTargetsFor,
+  sortByWheelOrder,
   filterMenuTargets,
 };

@@ -46,9 +46,13 @@ function assert(cond, label) {
   ipcMain.handle('settings:save', (_e, payload) => {
     if (failNext) return { ok: false, error: 'تعذّر الحفظ للتجربة' };
     saved = Array.isArray(payload)
-      ? { formats: payload, shortcuts: null }
-      : { formats: payload.formats, shortcuts: payload.shortcuts || null };
-    return { ok: true, enabled: saved.formats, shortcuts: saved.shortcuts };
+      ? { formats: payload, order: null, shortcuts: null }
+      : {
+          formats: payload.formats,
+          order: payload.order || null,
+          shortcuts: payload.shortcuts || null,
+        };
+    return { ok: true, enabled: saved.formats, order: saved.order, shortcuts: saved.shortcuts };
   });
   ipcMain.on('settings:close', () => { closed += 1; });
   ipcMain.on('settings:window', (_e, action) => { windowActions.push(action); });
@@ -117,6 +121,11 @@ function assert(cond, label) {
           btnNoDrag: btn ? (getComputedStyle(btn).webkitAppRegion || getComputedStyle(btn).getPropertyValue('-webkit-app-region')) : '',
           btnInside: !!br && br.left >= r.left && br.right <= r.right && br.top >= r.top && br.bottom <= r.bottom,
           rtl: getComputedStyle(tb).direction,
+          closeGap: br ? Math.round(r.right - br.right) : -1,
+          btnOrder: ['winMin', 'winMax', 'winClose'].map((id) => {
+            const el = document.getElementById(id);
+            return el ? Math.round(el.getBoundingClientRect().left) : -1;
+          }),
         };
       })(),
     };
@@ -142,8 +151,15 @@ function assert(cond, label) {
     `منطقة السحب: ${initial.titlebar && initial.titlebar.drag} / الأزرار: ${initial.titlebar && initial.titlebar.btnNoDrag}`
   );
   assert(
-    initial.titlebar && initial.titlebar.buttons === 3 && initial.titlebar.btnInside && initial.titlebar.rtl === 'rtl',
-    `أزرار تصغير/تكبير/إغلاق جوّا الشريط (${initial.titlebar && initial.titlebar.buttons})`
+    initial.titlebar &&
+      initial.titlebar.buttons === 3 &&
+      initial.titlebar.btnInside &&
+      initial.titlebar.rtl === 'ltr' &&
+      initial.titlebar.closeGap >= 0 &&
+      initial.titlebar.closeGap <= 14 &&
+      initial.titlebar.btnOrder[0] < initial.titlebar.btnOrder[1] &&
+      initial.titlebar.btnOrder[1] < initial.titlebar.btnOrder[2],
+    `أزرار تصغير/تكبير/إغلاق بجهة اليمين وبترتيب صحيح (${initial.titlebar && initial.titlebar.btnOrder.join(' < ')}، هامش ${initial.titlebar && initial.titlebar.closeGap})`
   );
   assert(initial.subtitle === '', 'ما في كلام تحت كلمة الإعدادات');
   assert(initial.descCount === 10, `كل صيغة إلها وصف (${initial.descCount})`);
@@ -247,6 +263,31 @@ function assert(cond, label) {
     window.dispatchEvent(new MouseEvent('mousedown', { button: 3, bubbles: true, cancelable: true }));
     window.dispatchEvent(new MouseEvent('mouseup', { button: 3, bubbles: true, cancelable: true }));
     const afterX1 = document.getElementById('shortcutDownload').textContent;
+    await new Promise((r) => setTimeout(r, 40));
+
+    // 0د) مفتاح Enter والتركيز على زر «تغيير» — لازم ينحسب اختصار (مش يلغي التسجيل)
+    document.getElementById('downloadChange').click();
+    const changeBtn = document.getElementById('downloadChange');
+    changeBtn.focus();
+    changeBtn.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'Enter', code: 'Enter', bubbles: true, cancelable: true,
+    }));
+    changeBtn.dispatchEvent(new KeyboardEvent('keyup', {
+      key: 'Enter', code: 'Enter', bubbles: true, cancelable: true,
+    }));
+    const afterEnterOnButton = document.getElementById('shortcutDownload').textContent;
+    const stillRecordingAfterEnter = document.getElementById('shortcutDownload').classList.contains('recording');
+
+    // 0هـ) مفتاح Space والتركيز على زر «تغيير»
+    document.getElementById('downloadChange').click();
+    changeBtn.focus();
+    changeBtn.dispatchEvent(new KeyboardEvent('keydown', {
+      key: ' ', code: 'Space', bubbles: true, cancelable: true,
+    }));
+    changeBtn.dispatchEvent(new KeyboardEvent('keyup', {
+      key: ' ', code: 'Space', bubbles: true, cancelable: true,
+    }));
+    const afterSpace = document.getElementById('shortcutDownload').textContent;
 
     // ننتظر انتهاء كتم النقرة (ثانية) قبل أي ضغط زر تاني
     await new Promise((r) => setTimeout(r, 1100));
@@ -283,7 +324,10 @@ function assert(cond, label) {
     ku('Shift', 'ShiftLeft');
     const afterMouse = document.getElementById('shortcutConvert').textContent;
 
-    return { recording1, recording2, afterKey, afterDownload, afterMouse, afterBareKey, afterX1, afterReset };
+    return {
+      recording1, recording2, afterKey, afterDownload, afterMouse, afterBareKey, afterX1, afterReset,
+      afterEnterOnButton, stillRecordingAfterEnter, afterSpace,
+    };
   })()`);
   assert(shortcutUi.recording1, 'زر تغيير اختصار التحويل دخل وضع التسجيل');
   assert(shortcutUi.afterKey === 'Ctrl+Shift+K', `تسجيل اختصار كيبورد للتحويل: ${shortcutUi.afterKey}`);
@@ -293,9 +337,76 @@ function assert(cond, label) {
   assert(shortcutUi.afterBareKey === 'P', `تسجيل مفتاح وحيد بدون تعديل: ${shortcutUi.afterBareKey}`);
   assert(shortcutUi.afterX1 === 'X1 (رجوع)', `تسجيل زر X1 بدون تعديل: ${shortcutUi.afterX1}`);
   assert(
+    shortcutUi.afterEnterOnButton === 'Enter' && !shortcutUi.stillRecordingAfterEnter,
+    `تسجيل Enter والتركيز على زر «تغيير»: ${shortcutUi.afterEnterOnButton} (تسجيل=${shortcutUi.stillRecordingAfterEnter})`
+  );
+  assert(shortcutUi.afterSpace === 'Space', `تسجيل Space والتركيز على زر «تغيير»: ${shortcutUi.afterSpace}`);
+  assert(
     /Left Click \+ Shift/.test(shortcutUi.afterReset.convert) &&
       shortcutUi.afterReset.download === 'Ctrl+Shift+V',
     `زر الافتراضي رجّع الاختصارات (${JSON.stringify(shortcutUi.afterReset)})`
+  );
+
+  // اختصار X1 + Shift جاي من خطّاف الماوس (المين) — نفس مسار أزرار X1/X2 الحقيقية
+  await win.webContents.executeJavaScript(`document.getElementById('convertChange').click(); true`);
+  await sleep(80);
+  win.webContents.send('settings:capture-mouse', {
+    button: 3,
+    ctrlKey: false,
+    altKey: false,
+    shiftKey: true,
+    metaKey: false,
+  });
+  await sleep(150);
+  // زر X1 الحقيقي بيرفع إصبعه (mouseup) بعد ضغطة الخطّاف — نحاكيها عشان كتم النقرة ينفك
+  await win.webContents.executeJavaScript(`(() => {
+    window.dispatchEvent(new MouseEvent('mouseup', { button: 3, bubbles: true, cancelable: true }));
+    return true;
+  })()`);
+  await sleep(80);
+  const x1Shift = await win.webContents.executeJavaScript(`(() => ({
+    text: document.getElementById('shortcutConvert').textContent,
+    recording: document.getElementById('shortcutConvert').classList.contains('recording'),
+  }))()`);
+  assert(
+    /X1/.test(x1Shift.text) && /Shift/.test(x1Shift.text) && !x1Shift.recording,
+    `تسجيل X1 + Shift من الخطّاف: ${x1Shift.text}`
+  );
+
+  /* ------------------------- ترتيب صيغ الدولاب ------------------------- */
+  const orderUi = await win.webContents.executeJavaScript(`(() => {
+    const ids = () => [...document.querySelectorAll('.fmt')].map((el) => el.dataset.id);
+    const initial = ids();
+    document.querySelector('.fmt[data-id="pdf"] [data-move="1"]').click();
+    const afterMoveDown = ids();
+    const moveUp = (id) => document.querySelector('.fmt[data-id="' + id + '"] [data-move="-1"]').click();
+    moveUp('zip'); moveUp('zip'); moveUp('zip'); moveUp('zip');
+    const afterMoveUp = ids();
+    moveUp('wav');
+    const afterWav = ids();
+    document.getElementById('resetOrder').click();
+    const afterResetOrder = ids();
+    return { initial, afterMoveDown, afterMoveUp, afterWav, afterResetOrder };
+  })()`);
+  assert(
+    orderUi.initial.join(',') === 'pdf,docx,png,jpg,heic,dng,zip,rar,mp3,wav',
+    `الترتيب الابتدائي للصيغ (${orderUi.initial.join(',')})`
+  );
+  assert(
+    orderUi.afterMoveDown[0] === 'docx' && orderUi.afterMoveDown[1] === 'pdf',
+    `زر التأخير نزّل PDF (${orderUi.afterMoveDown.slice(0, 3).join(',')})`
+  );
+  assert(
+    orderUi.afterMoveUp[1] === 'pdf' && orderUi.afterMoveUp[2] === 'zip' && orderUi.afterMoveUp[3] === 'png',
+    `زر التقديم طلّع ZIP (${orderUi.afterMoveUp.slice(0, 4).join(',')})`
+  );
+  assert(
+    orderUi.afterWav[8] === 'wav' && orderUi.afterWav[9] === 'mp3',
+    `زر التقديم قدّم WAV كمان (${orderUi.afterWav.slice(-4).join(',')})`
+  );
+  assert(
+    orderUi.afterResetOrder.join(',') === orderUi.initial.join(','),
+    `زر «ترتيب افتراضي» رجّع الترتيب الأصلي (${orderUi.afterResetOrder.join(',')})`
   );
 
   // ننتظر انتهاء كتم نقرة التسجيل قبل التفاعل مع الواجهة من جديد
@@ -401,10 +512,25 @@ function assert(cond, label) {
   })()`);
   await sleep(100);
 
+  // نرتّب صيغة MP3 لفوق قبل الحفظ عشان نتأكد إن الترتيب بينحفظ مع الصيغ
+  const finalOrder = await win.webContents.executeJavaScript(`(() => {
+    const up = () => document.querySelector('.fmt[data-id="mp3"] [data-move="-1"]').click();
+    up(); up(); up(); up();
+    return [...document.querySelectorAll('.fmt')].map((el) => el.dataset.id);
+  })()`);
+
   await win.webContents.executeJavaScript(`document.getElementById('save').click(); true`);
   await sleep(300);
   assert(saved && saved.formats && saved.formats.length === 9 && saved.formats.indexOf('rar') < 0, `الحفظ وصل: ${JSON.stringify(saved)}`);
   assert(saved && saved.formats.indexOf('pdf') >= 0 && saved.formats.indexOf('wav') >= 0, 'باقي الصيغ محفوظة');
+  assert(
+    saved && saved.formats.join(',') === finalOrder.filter((id) => id !== 'rar').join(','),
+    `الصيغ انحفظت بترتيبها الجديد (${saved && saved.formats.join(',')})`
+  );
+  assert(
+    saved && saved.order && saved.order.join(',') === finalOrder.join(','),
+    `ترتيب كل الصيغ انحفظ (${saved && saved.order && saved.order.join(',')})`
+  );
   assert(
     saved && saved.shortcuts && saved.shortcuts.convert === 'RightClick+Shift',
     `اختصار التحويل انحفظ: ${saved && JSON.stringify(saved.shortcuts)}`

@@ -73,7 +73,11 @@ function clamp(v, lo, hi) {
 }
 
 function close() {
-  if (state === 'working') return;
+  if (state === 'working') {
+    // الإلغاء مسموح بس لتنزيل الفيديو (Esc) — التحويل العادي ما بينلغي
+    if (mode === 'download') window.api.cancel();
+    return;
+  }
   window.api.cancel();
 }
 
@@ -257,6 +261,12 @@ function showProgressCard(targetId) {
   list.hidden = true;
   list.innerHTML = '';
   cardActions.innerHTML = '';
+  if (mode === 'download') {
+    hint.hidden = false;
+    hint.innerHTML = '<kbd>Esc</kbd> لإلغاء التنزيل';
+  } else {
+    hint.hidden = true;
+  }
 }
 
 /* ------------------------------- أحداث السحب ------------------------------ */
@@ -417,6 +427,7 @@ window.api.onDone((res) => {
   mark.className = 'mark ok';
   mark.innerHTML = ICON_CHECK;
   cardTitle.textContent = res.title || `تم التحويل إلى ${res.targetLabel || ''}`;
+  hint.hidden = true;
   cardFile.textContent = outs.length === 1 ? baseName(outs[0]) : `${outs.length} ملفات جديدة`;
   cardMeta.hidden = true;
   cardMeta.textContent = '';

@@ -10,6 +10,7 @@ const { execFile } = require('child_process');
 
 const { convert, optionsFor, isArchiveExtraction, TARGETS, ORDER, kindOf, TARGET_EXT } = require('./engine');
 const {
+  normalizeWheelOrder,
   normalizeWheelFormats,
   effectiveWheelFormats,
   wheelTargetsFor,
@@ -69,6 +70,9 @@ let pending = null;
 let currentJob = null;
 let hideTimer = null;
 let keepOpen = false;
+let downloadAbort = null;
+let overlayClickThrough = false;
+let downloadEscapeRegistered = false;
 
 /* سجل أحداث للاختبار الآلي فقط (CONVERTER_TEST_LOG) */
 const TEST_LOG = process.env.CONVERTER_TEST_LOG || null;
@@ -144,6 +148,7 @@ let prefs = {
   seenIntro: false,
   lastVersion: '',
   wheelFormats: null,
+  wheelOrder: null,
   formatsVersion: 0,
   downloadDir: '',
   shortcuts: { ...DEFAULT_SHORTCUTS },
@@ -158,6 +163,7 @@ function loadPrefs() {
   // تنظيف إعداد قديم من نسخة ميزة التحسين المحذوفة
   delete prefs.enhanceScale;
   prefs.shortcuts = normalizeShortcuts(prefs.shortcuts);
+  prefs.wheelOrder = normalizeWheelOrder(prefs.wheelOrder);
   migrateWheelFormats();
 }
 
@@ -167,7 +173,7 @@ function migrateWheelFormats() {
   if (isOld && Array.isArray(prefs.wheelFormats)) {
     const set = new Set(prefs.wheelFormats);
     for (const id of NEW_IN_FORMATS_VERSION) if (TARGETS[id]) set.add(id);
-    prefs.wheelFormats = ORDER.filter((id) => set.has(id));
+    prefs.wheelFormats = normalizeWheelFormats([...set], prefs.wheelOrder);
   }
   if (isOld) {
     prefs.formatsVersion = FORMATS_VERSION;
@@ -186,22 +192,23 @@ function savePrefs() {
 
 /** الصيغ المفعّلة حالياً بالدولاب — إذا الإعدادات فاضية/تالفة منرجع للكل */
 function wheelFormatIds() {
-  return effectiveWheelFormats(prefs.wheelFormats);
+  return effectiveWheelFormats(prefs.wheelFormats, prefs.wheelOrder);
 }
 
 /** صيغ دولاب السحب (قبل ما نعرف نوع الملف) */
 function wheelTargets() {
-  return wheelTargetsFor(prefs.wheelFormats);
+  return wheelTargetsFor(prefs.wheelFormats, prefs.wheelOrder);
 }
 
-/** صيغ المنيو لملفات معروفة: نحترم اختيار المستخدم، بس ما نتركه بلا خيارات */
+/** صيغ المنيو لملفات معروفة: نحترم اختيار المستخدم وترتيبه، بس ما نتركه بلا خيارات */
 function menuTargets(files) {
-  return filterMenuTargets(optionsFor(files), prefs.wheelFormats).map((o) =>
+  return filterMenuTargets(optionsFor(files), prefs.wheelFormats, prefs.wheelOrder).map((o) =>
     isArchiveExtraction(files, o.id) ? { ...o, desc: 'فك ضغط الأرشيف إلى مجلد' } : o
   );
 }
 
 let settingsWin = null;
+let settingsRecording = false;
 
 /** هل نافذة الإعدادات مفتوحة وظاهرة؟ (بنوقف الالتقاط العام وقتها) */
 function capturePaused() {
@@ -328,6 +335,7 @@ function openSettings() {
 
   settingsWin.on('closed', () => {
     settingsWin = null;
+    settingsRecording = false;
     // رجّع الاختصارات العالمية بعد ما تسكّر الإعدادات
     registerHotkey();
   });
@@ -380,9 +388,71 @@ function ensureOverlay() {
   return overlayWin;
 }
 
+/** وضع الإلغاء/الإلغاء الجزئي للتنزيل الحالي */
+function abortCurrentDownload(source) {
+  if (!currentJob || !String(currentJob).startsWith('download:')) return false;
+  diag('download-abort-request', { source, job: currentJob });
+  testLog('download-abort-request', { source });
+  try {
+    if (downloadAbort) downloadAbort.abort();
+  } catch (_) {
+    /* تجاهل */
+  }
+  return true;
+}
+
+/** طبقة شفافة بتسمح للنقرات تمرّ للنوافذ اللي تحتها (وقت تنزيل الفيديو) */
+function setOverlayClickThrough(enabled) {
+  const next = !!enabled;
+  if (overlayWin && !overlayWin.isDestroyed()) {
+    try {
+      overlayWin.setIgnoreMouseEvents(next, { forward: true });
+    } catch (_) {
+      /* تجاهل */
+    }
+    // وقت التنزيل نخلي الطبقة غير قابلة للتركيز أصلاً عشان ما تسحب التركيز من أي نافذة
+    try {
+      overlayWin.setFocusable(!next);
+      if (next) overlayWin.blur();
+    } catch (_) {
+      /* تجاهل */
+    }
+  }
+  if (overlayClickThrough !== next) {
+    overlayClickThrough = next;
+    testLog('overlay-clickthrough', { enabled: next });
+    diag('overlay-clickthrough', { enabled: next });
+  }
+}
+
+/** Esc عالمي وقت التنزيل بس — حتى لو النافذة شفافة للنقرات وما عليها تركيز */
+function registerDownloadEscape() {
+  if (downloadEscapeRegistered) return;
+  try {
+    const ok = globalShortcut.register('Escape', () => abortCurrentDownload('escape-global'));
+    downloadEscapeRegistered = !!ok;
+    if (!ok) diag('download-escape-register', { ok: false });
+  } catch (err) {
+    downloadEscapeRegistered = false;
+    diag('download-escape-register', { ok: false, message: String((err && err.message) || err) });
+  }
+}
+
+function unregisterDownloadEscape() {
+  if (!downloadEscapeRegistered) return;
+  try {
+    globalShortcut.unregister('Escape');
+  } catch (_) {
+    /* تجاهل */
+  }
+  downloadEscapeRegistered = false;
+}
+
 function hideOverlay() {
   clearTimeout(hideTimer);
   if (overlayWin && !overlayWin.isDestroyed()) overlayWin.hide();
+  if (overlayClickThrough) setOverlayClickThrough(false);
+  unregisterDownloadEscape();
   diag('hide', { mode: overlayMode, job: currentJob || null });
   testLog('hide', { mode: overlayMode });
   overlayMode = null;
@@ -435,6 +505,8 @@ function showOverlay(mode, files, point, extra = {}) {
   overlayMode = mode;
   keepOpen = false;
   clearTimeout(hideTimer);
+  if (overlayClickThrough) setOverlayClickThrough(false);
+  unregisterDownloadEscape();
 
   const send = () => {
     if (!overlayWin || overlayWin.isDestroyed()) return;
@@ -786,7 +858,7 @@ async function clipboardVideoUrl() {
  * أول شي بنجيب عنوان الفيديو من الرابط، وبعدها بنفتح نافذة حفظ
  * (اسم الملف + المجلد بنفس النافذة).
  */
-async function askVideoDestination(url, targetId) {
+async function askVideoDestination(url, targetId, signal) {
   const target = downloadTarget(targetId);
   const ext = target.ext || 'mp4';
   const dir = normalizePath(prefs.downloadDir || app.getPath('videos'));
@@ -798,7 +870,8 @@ async function askVideoDestination(url, targetId) {
     target: targetId,
   });
 
-  const rawTitle = await fetchTitle(url);
+  const rawTitle = await fetchTitle(url, signal ? { signal } : undefined);
+  if (signal && signal.aborted) return null;
   const base = safeFileBase(rawTitle || 'فيديو');
   const defaultPath = path.join(dir, `${base}.${ext}`);
 
@@ -831,13 +904,18 @@ async function runDownloadJob(url, targetId) {
   currentJob = `download:${targetId}`;
   keepOpen = true;
   clearTimeout(hideTimer);
+  const controller = new AbortController();
+  downloadAbort = controller;
+  registerDownloadEscape();
   testLog('download', { target: targetId, host: hostOf(url) });
   diag('download', { target: targetId, host: hostOf(url) });
 
   let dest = null;
   try {
-    dest = await askVideoDestination(url, targetId);
-    if (!dest) {
+    dest = await askVideoDestination(url, targetId, controller.signal);
+    if (!dest || controller.signal.aborted) {
+      diag('download-cancel', { source: controller.signal.aborted ? 'abort' : 'dialog' });
+      testLog(controller.signal.aborted ? 'download-cancelled' : 'download-cancel', { target: targetId });
       currentJob = null;
       keepOpen = false;
       hideOverlay();
@@ -847,13 +925,38 @@ async function runDownloadJob(url, targetId) {
     prefs.downloadDir = dest.dir;
     savePrefs();
 
+    // نافذة التقدّم غير معطّلة للنقرات وما بتسحب التركيز من المستخدم
+    setOverlayClickThrough(true);
+    if (overlayWin && !overlayWin.isDestroyed()) {
+      try {
+        overlayWin.setAlwaysOnTop(true, 'screen-saver');
+        // hide ثم showInactive: على ويندوز blur() لحاله ما بيحرّر التركيز من نافذة شفافة/فوق الكل
+        overlayWin.hide();
+        overlayWin.showInactive();
+        // نعيد تطبيق الشفافية بعد الإظهار
+        overlayWin.setIgnoreMouseEvents(true, { forward: true });
+      } catch (_) {
+        /* تجاهل */
+      }
+    }
+    // بعد showInactive/blur ممكن التركيز يتحرّر بشكل غير متزامن — نسجّل الحالة بعد مهلة قصيرة
+    setTimeout(() => {
+      testLog('download-progress-mode', {
+        clickThrough: overlayClickThrough,
+        focused: overlayWin && !overlayWin.isDestroyed() ? overlayWin.isFocused() : false,
+      });
+    }, 80);
+
     const result = await downloadVideo({
       url,
       outFile: dest.outFile,
       targetId,
+      signal: controller.signal,
       onProgress: (p) => sendToOverlay('job:progress', { ...p, target: targetId }),
     });
 
+    // نرجّع التفاعل قبل إرسال بطاقة النهاية
+    setOverlayClickThrough(false);
     const label = (DOWNLOAD_TARGETS.find((t) => t.id === targetId) || {}).label || '';
     sendToOverlay('job:done', {
       outputs: result.outputs,
@@ -866,16 +969,30 @@ async function runDownloadJob(url, targetId) {
     diag('download-done', { target: targetId, outputs: result.outputs.length });
   } catch (err) {
     const message = String((err && err.message) || err);
+    const cancelled = !!(controller.signal.aborted || (err && err.cancelled));
+    if (cancelled) {
+      const src = controller.signal.aborted ? 'user' : 'internal';
+      diag('download-cancelled', { target: targetId, source: src });
+      testLog('download-cancelled', { target: targetId, source: src });
+      currentJob = null;
+      keepOpen = false;
+      hideOverlay();
+      return;
+    }
     reportError('run-download', err, {
       path: dest ? dest.outFile || dest.dir : '',
       drive: dest ? driveLabel(dest.outFile || dest.dir) : '',
       exitCode: err && err.exitCode,
       tool: 'yt-dlp',
     });
+    setOverlayClickThrough(false);
     sendToOverlay('job:error', { message });
     testLog('download-error', { target: targetId, message });
     diag('download-error', { target: targetId, message });
   } finally {
+    if (downloadAbort === controller) downloadAbort = null;
+    unregisterDownloadEscape();
+    if (overlayClickThrough) setOverlayClickThrough(false);
     currentJob = null;
   }
 }
@@ -1255,6 +1372,21 @@ function startGestureWatcher() {
     }
 
     hook.on('mousedown', (e) => {
+      // أزرار الماوس الإضافية (X1/X2) وقت تسجيل اختصار بالإعدادات:
+      // بنبعت الزر لنافذة الإعدادات بس، بدون ما نلمس أي نقرات تانية.
+      if (settingsRecording && settingsWin && !settingsWin.isDestroyed() && e.button >= 4) {
+        try {
+          settingsWin.webContents.send('settings:capture-mouse', {
+            button: e.button - 1,
+            ctrlKey: !!e.ctrlKey,
+            altKey: !!e.altKey,
+            shiftKey: !!e.shiftKey,
+            metaKey: !!e.metaKey,
+          });
+        } catch (_) {
+          /* تجاهل */
+        }
+      }
       if (capturePaused()) return;
       // نقرات جوّا الدولاب (اختيار صيغة/أزرار) ما تتحسب اختصار
       if (cursorOverOverlay()) return;
@@ -1348,6 +1480,10 @@ function startGestureWatcher() {
     });
 
     hook.on('keydown', (e) => {
+      // Esc وقت تنزيل الفيديو = إلغاء فوري (حتى لو الطبقة مو عليها تركيز)
+      if (e.keycode === 1) {
+        if (abortCurrentDownload('hook-escape')) return;
+      }
       if (capturePaused()) return;
       const mod = modifierFromKeycode(e.keycode);
       if (!mod) return;
@@ -1674,14 +1810,19 @@ function registerIpc() {
   });
 
   ipcMain.on('overlay:cancel', () => {
-    if (currentJob) return; // ما نلغي أثناء التحويل
+    if (currentJob) {
+      // التحويل العادي ما بينلغي، بس تنزيل الفيديو بينلغي فوراً
+      if (String(currentJob).startsWith('download:')) abortCurrentDownload('cancel');
+      return;
+    }
     hideOverlay();
   });
 
   /* ----------------------------- الإعدادات ----------------------------- */
 
   ipcMain.handle('settings:get', () => ({
-    formats: ORDER.map((id) => TARGETS[id]).filter(Boolean),
+    formats: normalizeWheelOrder(prefs.wheelOrder).map((id) => TARGETS[id]).filter(Boolean),
+    defaultOrder: [...ORDER],
     enabled: wheelFormatIds(),
     shortcuts: { ...prefs.shortcuts },
     defaults: { ...DEFAULT_SHORTCUTS },
@@ -1690,7 +1831,10 @@ function registerIpc() {
   ipcMain.handle('settings:save', (_e, payload) => {
     const isPayload = payload && !Array.isArray(payload) && typeof payload === 'object';
     const rawIds = isPayload ? payload.formats : payload;
-    const list = normalizeWheelFormats(rawIds);
+    const nextOrder = normalizeWheelOrder(
+      isPayload && Array.isArray(payload.order) ? payload.order : prefs.wheelOrder
+    );
+    const list = normalizeWheelFormats(rawIds, nextOrder);
     if (!list.length) {
       diag('settings-save-rejected', { reason: 'empty', ids: rawIds });
       return { ok: false, error: 'لازم تختار صيغة وحدة على الأقل للدولاب.' };
@@ -1725,16 +1869,22 @@ function registerIpc() {
     }
 
     prefs.wheelFormats = list;
+    prefs.wheelOrder = nextOrder;
     prefs.formatsVersion = FORMATS_VERSION;
     prefs.shortcuts = nextShortcuts;
     savePrefs();
     applyShortcutSettings();
-    diag('settings-save', { formats: list, shortcuts: { ...prefs.shortcuts } });
-    testLog('settings-save', { formats: list, shortcuts: { ...prefs.shortcuts } });
-    return { ok: true, enabled: list, shortcuts: { ...prefs.shortcuts } };
+    diag('settings-save', { formats: list, order: nextOrder, shortcuts: { ...prefs.shortcuts } });
+    testLog('settings-save', { formats: list, order: nextOrder, shortcuts: { ...prefs.shortcuts } });
+    return { ok: true, enabled: list, order: nextOrder, shortcuts: { ...prefs.shortcuts } };
+  });
+
+  ipcMain.on('settings:recording', (_e, recording) => {
+    settingsRecording = !!recording && !!settingsWin && !settingsWin.isDestroyed();
   });
 
   ipcMain.on('settings:close', () => {
+    settingsRecording = false;
     if (settingsWin && !settingsWin.isDestroyed()) settingsWin.close();
   });
 
@@ -2006,6 +2156,12 @@ if (!app.requestSingleInstanceLock()) {
 
   app.on('will-quit', () => {
     diag('quit', {});
+    try {
+      if (downloadAbort) downloadAbort.abort();
+    } catch (_) {
+      /* تجاهل */
+    }
+    unregisterDownloadEscape();
     globalShortcut.unregisterAll();
     stopGestureWatcher();
     fileProbe.stop();

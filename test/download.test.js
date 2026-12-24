@@ -54,23 +54,35 @@ async function main() {
 
   console.log('\nأوامر التنزيل:');
   const args720 = buildArgs('video720', 'C:\\Videos\\اسم الفيديو.mp4', { ffmpegDir: 'C:\\ff' });
-  assert(args720.indexOf('-f') >= 0 && /height<=720/.test(args720[args720.indexOf('-f') + 1]), 'اختيار جودة 720p');
+  assert(args720.indexOf('-f') >= 0 && /height<=\?720/.test(args720[args720.indexOf('-f') + 1]), 'اختيار جودة 720p مع قبول الارتفاع المجهول');
   assert(args720.indexOf('--merge-output-format') >= 0, 'دمج الفيديو والصوت');
   assert(args720.indexOf('--ffmpeg-location') >= 0, 'تمرير مسار ffmpeg');
   assert(args720.indexOf('--no-playlist') >= 0, 'رابط واحد بس مش قائمة تشغيل');
+  assert(
+    args720.indexOf('--concurrent-fragments') >= 0 && Number(args720[args720.indexOf('--concurrent-fragments') + 1]) >= 16,
+    'أجزاء تنزيل متوازية أكتر للسرعة'
+  );
+  assert(
+    args720.indexOf('--http-chunk-size') >= 0 && args720.indexOf('--buffer-size') >= 0,
+    'أحجام مخزن/أجزاء أسرع'
+  );
+  assert(
+    args720.indexOf('--no-check-formats') >= 0,
+    'تخطّي فحص الصيغ بعد التنزيل (أسرع)'
+  );
   assert(
     args720.indexOf('C:\\Videos\\اسم الفيديو.%(ext)s') >= 0,
     'اسم الملف اللي اختاره المستخدم'
   );
 
   const args1080 = buildArgs('video1080', 'C:\\Videos\\v.mp4', { ffmpegDir: '' });
-  assert(/height<=1080/.test(args1080[args1080.indexOf('-f') + 1]), 'خيار 1080p');
+  assert(/height<=\?1080/.test(args1080[args1080.indexOf('-f') + 1]), 'خيار 1080p');
   assert(/vcodec\^=avc1/.test(args1080[args1080.indexOf('-f') + 1]), 'تفضيل H.264 المتوافق');
   assert(/ext=mp4/.test(formatSelector(1080)), 'احتياط MP4');
   const args480 = buildArgs('video480', 'C:\\Videos\\v.mp4', { ffmpegDir: '' });
-  assert(/height<=480/.test(args480[args480.indexOf('-f') + 1]), 'خيار 480p');
+  assert(/height<=\?480/.test(args480[args480.indexOf('-f') + 1]), 'خيار 480p');
   const args360 = buildArgs('video360', 'C:\\Videos\\v.mp4', { ffmpegDir: '' });
-  assert(/height<=360/.test(args360[args360.indexOf('-f') + 1]), 'خيار 360p');
+  assert(/height<=\?360/.test(args360[args360.indexOf('-f') + 1]), 'خيار 360p');
 
   const argsAudio = buildArgs('audio', 'C:\\Videos\\v.mp3', { ffmpegDir: '' });
   assert(argsAudio.indexOf('-x') >= 0 && argsAudio.indexOf('mp3') >= 0, 'تحويل الصوت لـ MP3');
@@ -171,6 +183,73 @@ async function main() {
       } finally {
         server.close();
       }
+
+      /* -------------------- إلغاء التنزيل وتنظيف البقايا -------------------- */
+      console.log('\nإلغاء التنزيل (AbortSignal):');
+      const totalBytes = 8 * 1024 * 1024;
+      const chunk = Buffer.alloc(64 * 1024, 7);
+      const slowServer = http.createServer((req, res) => {
+        if (!/\.mp4(\?|$)/.test(req.url)) {
+          res.writeHead(404).end();
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'video/mp4', 'content-length': totalBytes });
+        let sent = 0;
+        const timer = setInterval(() => {
+          if (res.destroyed) {
+            clearInterval(timer);
+            return;
+          }
+          if (sent >= totalBytes) {
+            clearInterval(timer);
+            res.end();
+            return;
+          }
+          const n = Math.min(chunk.length, totalBytes - sent);
+          res.write(chunk.subarray(0, n));
+          sent += n;
+        }, 35);
+        req.on('close', () => clearInterval(timer));
+      });
+      await new Promise((r) => slowServer.listen(0, '127.0.0.1', r));
+      const slowUrl = `http://127.0.0.1:${slowServer.address().port}/slow.mp4`;
+      const cancelDir = path.join(tmp, 'cancel');
+      fs.mkdirSync(cancelDir, { recursive: true });
+      // ملف قديم بنفس البادئة لازم يضل موجود بعد التنظيف
+      const keepFile = path.join(cancelDir, 'clip.keep.txt');
+      fs.writeFileSync(keepFile, 'keep-me');
+      const controller = new AbortController();
+      let sawProgress = false;
+      let cancelErr = null;
+      let cancelElapsed = 0;
+      const cancelStarted = Date.now();
+      try {
+        await Promise.race([
+          downloadVideo({
+            url: slowUrl,
+            outFile: path.join(cancelDir, 'clip.mp4'),
+            targetId: 'video',
+            signal: controller.signal,
+            onProgress: (p) => {
+              if (p && p.percent > 0) sawProgress = true;
+              if (sawProgress && !controller.signal.aborted) controller.abort();
+            },
+          }),
+          new Promise((_, rej) =>
+            setTimeout(() => rej(new Error('timeout')), 20000)
+          ),
+        ]);
+      } catch (err) {
+        cancelErr = err;
+      } finally {
+        cancelElapsed = Date.now() - cancelStarted;
+        slowServer.close();
+      }
+      assert(!!cancelErr && /إلغاء/.test(String(cancelErr.message)), `الإلغاء رجّع خطأ إلغاء (${cancelErr && cancelErr.message})`);
+      assert(cancelElapsed < 10000, `الإلغاء كان سريع (${cancelElapsed}ms)`);
+      const leftovers = fs.readdirSync(cancelDir).filter((n) => n.startsWith('clip.') && n !== 'clip.keep.txt');
+      assert(leftovers.length === 0, `ما في ملفات ناقصة بعد الإلغاء (${leftovers.join(', ') || 'نظيف'})`);
+      assert(fs.existsSync(keepFile), 'الملفات القديمة بنفس البادئة ما انلمست');
     }
 
     try {
