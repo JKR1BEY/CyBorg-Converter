@@ -134,13 +134,18 @@ function assert(cond, label) {
           }),
         };
       })(),
-      miniWheel: (() => {
-        const w = document.getElementById('miniWheel');
-        const slices = w ? [...w.querySelectorAll('.mini-slice')].map((el) => ({
-          id: el.dataset.id,
-          draggable: el.draggable,
-        })) : [];
-        return { count: slices.length, ids: slices.map((s) => s.id), allDraggable: slices.length > 0 && slices.every((s) => s.draggable) };
+      wheelPreview: (() => {
+        const eye = document.getElementById('previewWheelBtn');
+        const modal = document.getElementById('wheelPreviewModal');
+        const header = eye ? eye.closest('.panel-top') : null;
+        const eyeRect = eye ? eye.getBoundingClientRect() : null;
+        const headRect = header ? header.getBoundingClientRect() : null;
+        return {
+          noMiniWheel: !document.getElementById('miniWheel') && !document.querySelector('.mini-wheel-side'),
+          hasEye: !!eye,
+          modalInitiallyHidden: !!(modal && modal.hidden),
+          eyeTopLeft: !!(eyeRect && headRect && eyeRect.left <= headRect.left + 32),
+        };
       })(),
     };
   })()`);
@@ -176,8 +181,12 @@ function assert(cond, label) {
     `زرّي تصغير/إغلاق فقط بجهة اليمين وبترتيب صحيح (${initial.titlebar && initial.titlebar.btnOrder.join(' < ')}، هامش ${initial.titlebar && initial.titlebar.closeGap})`
   );
   assert(
-    initial.miniWheel && initial.miniWheel.count === 4 && initial.miniWheel.allDraggable,
-    `الدولاب المصغّر فيه الصيغ المختارة وقابلة للسحب (${initial.miniWheel && initial.miniWheel.ids.join(',')})`
+    initial.wheelPreview &&
+      initial.wheelPreview.noMiniWheel &&
+      initial.wheelPreview.hasEye &&
+      initial.wheelPreview.modalInitiallyHidden &&
+      initial.wheelPreview.eyeTopLeft,
+    `أيقونة العين بأعلى يسار الترويسة والدولاب المصغّر انحذف (${JSON.stringify(initial.wheelPreview)})`
   );
   assert(initial.subtitle === '', 'ما في كلام تحت كلمة الإعدادات');
   assert(initial.descCount === 10, `كل صيغة إلها وصف (${initial.descCount})`);
@@ -386,15 +395,14 @@ function assert(cond, label) {
     `تسجيل X1 + Shift من الخطّاف: ${x1Shift.text}`
   );
 
-  /* ------------------------- ترتيب صيغ الدولاب (سحب وإفلات) ------------------------- */
+  /* ------------------------- ترتيب صيغ الدولاب ومعاينة العين (سحب وإفلات) ------------------------- */
   const orderUi = await win.webContents.executeJavaScript(`(async () => {
     const ids = () => [...document.querySelectorAll('.fmt')].map((el) => el.dataset.id);
-    const wheelIds = () => [...document.querySelectorAll('.mini-slice')].map((el) => el.dataset.id);
+    const wheelIds = () => [...document.querySelectorAll('.full-slice')].map((el) => el.dataset.id);
     const hasMoves = !!document.querySelector('[data-move]');
     const initial = ids();
-    const initialWheel = wheelIds();
 
-    function dnd(sourceSelector, targetSelector, dataId) {
+    function dnd(sourceSelector, targetSelector) {
       const src = document.querySelector(sourceSelector);
       const dst = document.querySelector(targetSelector);
       if (!src || !dst) return false;
@@ -408,27 +416,46 @@ function assert(cond, label) {
       return true;
     }
 
-    const movedByCard = dnd('.fmt[data-id="mp3"]', '.fmt[data-id="pdf"]', 'mp3');
+    const movedByCard = dnd('.fmt[data-id="mp3"]', '.fmt[data-id="pdf"]');
     await new Promise((r) => setTimeout(r, 120));
     const afterCardDrag = ids();
-    const afterCardWheel = wheelIds();
 
-    // سحب من الدولاب المصغّر: ZIP قبل MP3 (الدولاب بيعرض المختارة بس)
-    const movedByWheel = dnd('.mini-slice[data-id="zip"]', '.mini-slice[data-id="mp3"]', 'zip');
+    // فتح نافذة معاينة الدولاب الكامل من أيقونة العين
+    document.getElementById('previewWheelBtn').click();
+    await new Promise((r) => setTimeout(r, 120));
+    const modal = document.getElementById('wheelPreviewModal');
+    const modalOpen = !!(modal && !modal.hidden);
+    const slicesAfterOpen = wheelIds();
+    const allDraggable = [...document.querySelectorAll('.full-slice')].every((el) => el.draggable);
+
+    // سحب من داخل الدولاب الكامل: ZIP قبل MP3
+    const movedByWheel = dnd('.full-slice[data-id="zip"]', '.full-slice[data-id="mp3"]');
     await new Promise((r) => setTimeout(r, 120));
     const afterWheelDrag = ids();
     const afterWheelWheel = wheelIds();
 
-    // إسقاط بطاقة على شريحة مصغّرة: PDF قبل ZIP
-    const movedToSlice = dnd('.fmt[data-id="pdf"]', '.mini-slice[data-id="zip"]', 'pdf');
-    await new Promise((r) => setTimeout(r, 120));
-    const afterMixed = ids();
+    // إغلاق المعاينة بـ Esc
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 80));
+    const modalClosedByEsc = !!(modal && modal.hidden);
 
     document.getElementById('resetOrder').click();
     await new Promise((r) => setTimeout(r, 120));
     const afterResetOrder = ids();
-    const afterResetWheel = wheelIds();
-    return { initial, initialWheel, hasMoves, movedByCard, movedByWheel, movedToSlice, afterCardDrag, afterCardWheel, afterWheelDrag, afterWheelWheel, afterMixed, afterResetOrder, afterResetWheel };
+    return {
+      initial,
+      hasMoves,
+      movedByCard,
+      afterCardDrag,
+      modalOpen,
+      slicesAfterOpen,
+      allDraggable,
+      movedByWheel,
+      afterWheelDrag,
+      afterWheelWheel,
+      modalClosedByEsc,
+      afterResetOrder,
+    };
   })()`);
   assert(
     orderUi.initial.join(',') === 'pdf,docx,png,jpg,heic,dng,zip,rar,mp3,wav',
@@ -436,16 +463,17 @@ function assert(cond, label) {
   );
   assert(!orderUi.hasMoves, 'أزرار الأسهم القديمة انشالت');
   assert(orderUi.movedByCard && orderUi.afterCardDrag[0] === 'mp3', `سحب البطاقة غيّر الترتيب (${orderUi.afterCardDrag.slice(0,4).join(',')})`);
-  assert(orderUi.afterCardWheel[0] === 'mp3', `الدولاب المصغّر تبع ترتيب البطاقات (${orderUi.afterCardWheel.join(',')})`);
-  assert(orderUi.movedByWheel && orderUi.afterWheelDrag[0] === 'zip' && orderUi.afterWheelDrag[1] === 'mp3', `سحب شريحة الدولاب غيّر الترتيب (${orderUi.afterWheelDrag.slice(0,5).join(',')})`);
-  assert(orderUi.afterWheelWheel.join(',') === 'zip,mp3,pdf,png', `الدولاب المصغّر تحدّث بعد سحبه (${orderUi.afterWheelWheel.join(',')})`);
-  assert(orderUi.movedToSlice, 'سحب بطاقة على شريحة الدولاب اشتغل');
-  assert(orderUi.afterMixed.indexOf('pdf') < orderUi.afterMixed.indexOf('zip'), `السحب المختلط رتّب PDF قبل ZIP (${orderUi.afterMixed.slice(0,6).join(',')})`);
+  assert(
+    orderUi.modalOpen && orderUi.slicesAfterOpen.length === 4 && orderUi.allDraggable && orderUi.slicesAfterOpen[0] === 'mp3',
+    `نافذة معاينة الدولاب الكامل فتحت وتبعت الترتيب (${orderUi.slicesAfterOpen.join(',')})`
+  );
+  assert(orderUi.movedByWheel && orderUi.afterWheelDrag[0] === 'zip' && orderUi.afterWheelDrag[1] === 'mp3', `سحب شريحة الدولاب الكامل غيّر الترتيب (${orderUi.afterWheelDrag.slice(0,5).join(',')})`);
+  assert(orderUi.afterWheelWheel.join(',') === 'zip,mp3,pdf,png', `الدولاب الكامل تحدّث بعد سحبه (${orderUi.afterWheelWheel.join(',')})`);
+  assert(orderUi.modalClosedByEsc, 'Esc سكّر نافذة المعاينة');
   assert(
     orderUi.afterResetOrder.join(',') === orderUi.initial.join(','),
     `زر «ترتيب افتراضي» رجّع الترتيب الأصلي (${orderUi.afterResetOrder.join(',')})`
   );
-  assert(orderUi.afterResetWheel.join(',') === 'pdf,png,zip,mp3', `بعد الريست الدولاب المصغّر بيعرض المختار بالترتيب الافتراضي (${orderUi.afterResetWheel.join(',')})`);
 
   // ننتظر انتهاء كتم نقرة التسجيل قبل التفاعل مع الواجهة من جديد
   await sleep(60);
@@ -490,7 +518,7 @@ function assert(cond, label) {
     !failed.errorHidden && /تعذّر/.test(failed.error),
     `رسالة فشل الحفظ بتضل ظاهرة (${failed.error})`
   );
-  assert(!failed.saveDisabled && saved === null && closed === 0, 'بعد الفشل بتقدر تجرّب من جديد');
+  assert(!failed.saveDisabled && saved === null && closed === 0, `بعد الفشل بتقدر تجرّب من جديد (closed=${closed}, disabled=${failed.saveDisabled})`);
   failNext = false;
 
   await win.webContents.executeJavaScript(`document.getElementById('clearAll').click(); true`);
@@ -589,7 +617,7 @@ function assert(cond, label) {
     saved && saved.shortcuts && saved.shortcuts.download === 'Alt+V',
     `اختصار التنزيل انحفظ: ${saved && JSON.stringify(saved.shortcuts)}`
   );
-  assert(closed === 1, 'النافذة بتنسكّر بعد الحفظ');
+  assert(closed === 1, `النافذة بتنسكّر بعد الحفظ (closed=${closed})`);
 
   console.log(failures === 0 ? '\nالإعدادات سليمة' : `\n${failures} مشكلة`);
   app.exit(failures === 0 ? 0 : 1);

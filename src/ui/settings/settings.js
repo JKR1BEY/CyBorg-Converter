@@ -21,7 +21,11 @@ const downloadChangeBtn = document.getElementById('downloadChange');
 const shortcutTipEl = document.getElementById('shortcutTip');
 const resetShortcutsBtn = document.getElementById('resetShortcuts');
 const resetOrderBtn = document.getElementById('resetOrder');
-const miniWheelEl = document.getElementById('miniWheel');
+const previewWheelBtn = document.getElementById('previewWheelBtn');
+const wheelPreviewModal = document.getElementById('wheelPreviewModal');
+const fullWheelEl = document.getElementById('fullWheel');
+const wheelModalCount = document.getElementById('wheelModalCount');
+const closeWheelModalBtn = document.getElementById('closeWheelModal');
 const titlebarEl = document.getElementById('titlebar');
 const winMinBtn = document.getElementById('winMin');
 const winCloseBtn = document.getElementById('winClose');
@@ -671,41 +675,69 @@ function persistOrder() {
   return orderSave;
 }
 
-function renderMiniWheel() {
-  if (!miniWheelEl) return;
+function renderFullWheel() {
+  if (!fullWheelEl) return;
   const live = formats.filter((f) => enabled.has(f.id));
-  const size = miniWheelEl.clientWidth || (window.innerWidth <= 600 ? 140 : 152);
-  const radius = Math.round(size * 0.355);
+  const size = fullWheelEl.clientWidth || (window.innerWidth <= 600 ? 280 : 336);
+  const radius = Math.round(size * 0.365);
   const n = live.length;
-  let html = `<div class="mini-wheel-hub"><span class="mini-wheel-count">${n}</span><span class="mini-wheel-unit">${n === 1 ? 'صيغة' : 'صيغ'}</span></div>`;
+  if (wheelModalCount) {
+    if (n === 0) wheelModalCount.textContent = 'ما في صيغ';
+    else if (n === 1) wheelModalCount.textContent = 'صيغة وحدة';
+    else if (n === 2) wheelModalCount.textContent = 'صيغتان';
+    else wheelModalCount.textContent = `${n} صيغ`;
+  }
+  let html = `<div class="full-wheel-hub"><span class="full-wheel-count">${n}</span><span class="full-wheel-unit">${n === 1 ? 'صيغة' : 'صيغ'}</span></div>`;
   live.forEach((f, i) => {
     const angle = ((-90 + (360 * i) / Math.max(1, n)) * Math.PI) / 180;
     const x = Math.round(Math.cos(angle) * radius);
     const y = Math.round(Math.sin(angle) * radius);
-    html += `<button type="button" class="mini-slice" draggable="true" data-id="${esc(f.id)}" style="--x:${x}px;--y:${y}px" title="اسحب لترتيب ${esc(f.label)}">${esc(f.label)}</button>`;
+    html += `<button type="button" class="full-slice" draggable="true" data-id="${esc(f.id)}" style="--x:${x}px;--y:${y}px" title="اسحب لترتيب ${esc(f.label)}">${esc(f.label)}</button>`;
   });
-  miniWheelEl.innerHTML = html;
-  miniWheelEl.querySelectorAll('.mini-slice').forEach((el) => {
+  fullWheelEl.innerHTML = html;
+  fullWheelEl.querySelectorAll('.full-slice').forEach((el) => {
     attachDragSource(el, el.dataset.id);
     attachDropTarget(el, el.dataset.id);
   });
 }
 
-if (miniWheelEl && typeof ResizeObserver === 'function') {
-  let lastWheelSize = 0;
-  try {
-    const ro = new ResizeObserver(() => {
-      const w = miniWheelEl.clientWidth;
-      if (w && w !== lastWheelSize) {
-        lastWheelSize = w;
-        renderMiniWheel();
-      }
-    });
-    ro.observe(miniWheelEl);
-  } catch (_) {
-    /* تجاهل */
-  }
+function openWheelPreview() {
+  if (!wheelPreviewModal) return;
+  wheelPreviewModal.hidden = false;
+  renderFullWheel();
 }
+
+function closeWheelPreview() {
+  if (!wheelPreviewModal || wheelPreviewModal.hidden) return;
+  wheelPreviewModal.hidden = true;
+  if (previewWheelBtn) previewWheelBtn.focus();
+}
+
+if (previewWheelBtn) {
+  previewWheelBtn.addEventListener('click', () => {
+    if (saving || refreshing) return;
+    stopRecording();
+    openWheelPreview();
+  });
+}
+
+if (closeWheelModalBtn) {
+  closeWheelModalBtn.addEventListener('click', closeWheelPreview);
+}
+
+if (wheelPreviewModal) {
+  wheelPreviewModal.addEventListener('click', (e) => {
+    if (e.target === wheelPreviewModal) closeWheelPreview();
+  });
+}
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && wheelPreviewModal && !wheelPreviewModal.hidden) {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    closeWheelPreview();
+  }
+});
 
 function refresh() {
   const n = enabled.size;
@@ -718,7 +750,7 @@ function refresh() {
   selectAllBtn.disabled = saving || refreshing;
   cancelBtn.disabled = saving || refreshing;
   refreshBtn.disabled = saving || refreshing;
-  renderMiniWheel();
+  if (wheelPreviewModal && !wheelPreviewModal.hidden) renderFullWheel();
   refreshShortcutsUI();
 }
 
@@ -875,6 +907,10 @@ saveBtn.addEventListener('click', async () => {
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     e.preventDefault();
+    if (wheelPreviewModal && !wheelPreviewModal.hidden) {
+      closeWheelPreview();
+      return;
+    }
     if (recordingAction) {
       stopRecording();
       return;

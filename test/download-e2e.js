@@ -267,17 +267,17 @@ async function waitForEvent(logFile, events, timeout = 120000) {
       assert(size > 0, `حجم الملف ${size} بايت`);
     }
 
-    console.log('— نافذة التقدّم شفافة للنقرات —');
+    console.log('— نافذة Dynamic-Island HUD شفافة للنقرات —');
     const logs1 = readLog(logFile);
+    const hudShowEv = logs1.find((e) => e.event === 'hud-show');
+    assert(
+      !!hudShowEv && hudShowEv.bounds && hudShowEv.bounds.width === 460 && hudShowEv.bounds.height === 112 && hudShowEv.bounds.y <= 30,
+      `نافذة الـ HUD ظهرت أعلى منتصف الشاشة (${JSON.stringify(hudShowEv && hudShowEv.bounds)})`
+    );
     const modeEv = logs1.find((e) => e.event === 'download-progress-mode');
     assert(
-      !!modeEv && modeEv.clickThrough === true && modeEv.focused === false,
-      `التقدّم شفاف للنقرات وما سحب التركيز (${JSON.stringify(modeEv || null)})`
-    );
-    const ctEvents = logs1.filter((e) => e.event === 'overlay-clickthrough');
-    assert(
-      ctEvents.some((e) => e.enabled === true) && ctEvents[ctEvents.length - 1].enabled === false,
-      `تفعيل/إلغاء شفافية النقرات (${ctEvents.map((e) => e.enabled).join(' → ')})`
+      !!modeEv && modeEv.hud === true && modeEv.clickThrough === true && modeEv.focused === false,
+      `الـ HUD شفاف للنقرات وما سحب التركيز (${JSON.stringify(modeEv || null)})`
     );
 
     /* --------------------- إلغاء التنزيل بـ Esc --------------------- */
@@ -321,23 +321,43 @@ async function waitForEvent(logFile, events, timeout = 120000) {
     assert(chips2.length === 6, `دولاب التنزيل فتح مرة تانية (${chips2.join(',')})`);
     await cdp2.eval(`document.querySelector('.chip[data-id="video1080"]').click(); true`);
     const progressMode = await waitForEvent(logFile2, ['download-progress-mode'], 30000);
-    assert(!!progressMode, 'التنزيل بدأ ووضع التقدّم انفعّل');
+    assert(!!progressMode && progressMode.hud === true, 'التنزيل بدأ ووضع الـ HUD انفعّل');
+    const hudTarget = await findTarget('/ui/hud/index.html', 15000);
+    assert(!!hudTarget, 'صفحة الـ Dynamic Island HUD موجودة');
+    const hudCdp = hudTarget ? connect(hudTarget.webSocketDebuggerUrl) : null;
+    if (hudCdp) await hudCdp.ready;
     await sleep(900);
-    await cdp2.eval(`(() => {
-      document.dispatchEvent(new KeyboardEvent('keydown', {
-        key: 'Escape', code: 'Escape', bubbles: true, cancelable: true,
-      }));
-      return true;
-    })()`);
+    const hudInfo = hudCdp
+      ? await hudCdp.eval(`(() => ({
+          visible: document.getElementById('island').classList.contains('is-visible'),
+          status: document.getElementById('island').dataset.status,
+          title: document.getElementById('hudTitle').textContent,
+        }))()`)
+      : null;
+    assert(
+      !!hudInfo && hudInfo.visible && (hudInfo.status === 'downloading' || hudInfo.status === 'preparing'),
+      `الـ HUD ظاهر بحالة التنزيل (${JSON.stringify(hudInfo)})`
+    );
+    if (hudCdp) {
+      await hudCdp.eval(`(() => { window.hud.cancel(); return true; })()`);
+      try { hudCdp.close(); } catch (_) {}
+    } else {
+      await cdp2.eval(`(() => {
+        document.dispatchEvent(new KeyboardEvent('keydown', {
+          key: 'Escape', code: 'Escape', bubbles: true, cancelable: true,
+        }));
+        return true;
+      })()`);
+    }
     const cancelDone = await waitForEvent(logFile2, ['download-cancelled', 'download-error'], 25000);
     assert(
       !!cancelDone && cancelDone.event === 'download-cancelled',
-      `Esc ألغى التنزيل (${cancelDone ? cancelDone.event : 'ما وصل شي'})`
+      `إلغاء التنزيل من الـ HUD اشتغل (${cancelDone ? cancelDone.event : 'ما وصل شي'})`
     );
     const logs2 = readLog(logFile2);
     assert(
-      logs2.some((e) => e.event === 'overlay-clickthrough' && e.enabled === false),
-      'الشفافية رجعت طبيعية بعد الإلغاء'
+      logs2.some((e) => e.event === 'hud-hide'),
+      'الـ HUD اختفى بعد الإلغاء'
     );
     const leftovers = fs.readdirSync(videosCancel).filter((n) => /^slow\./i.test(n));
     assert(

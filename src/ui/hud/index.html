@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:;" />
+  <title>تنزيل الفيديو — محوّل الملفات</title>
+  <link rel="stylesheet" href="hud.css" />
+</head>
+<body>
+  <div class="hud-stage">
+    <div class="island" id="island" data-status="idle" role="status" aria-live="polite">
+      <div class="island-sheen" aria-hidden="true"></div>
+      <div class="lead" id="lead" aria-hidden="true">
+        <span class="lead-brand" id="leadBrand">c²</span>
+        <span class="lead-spinner" id="leadSpinner"></span>
+        <svg class="lead-icon lead-check" id="leadCheck" viewBox="0 0 24 24"
+             fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M20 6 9 17l-5-5" />
+        </svg>
+        <svg class="lead-icon lead-alert" id="leadAlert" viewBox="0 0 24 24"
+             fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 8v5" /><circle cx="12" cy="17" r="0.7" /><circle cx="12" cy="12" r="9" />
+        </svg>
+      </div>
+
+      <div class="copy">
+        <div class="copy-top">
+          <span class="hud-title" id="hudTitle">تنزيل فيديو</span>
+          <span class="hud-sub" id="hudSub" hidden></span>
+        </div>
+        <div class="hud-meta" id="hudMeta" hidden>
+          <span class="hud-detail" id="hudDetail" dir="auto"></span>
+          <span class="hud-esc" id="hudEsc"><kbd>Esc</kbd> للإلغاء</span>
+        </div>
+      </div>
+
+      <span class="hud-percent" id="hudPercent" dir="ltr" hidden></span>
+
+      <div class="hud-actions" id="hudActions">
+        <button type="button" class="hud-act hud-act-cancel" id="btnCancel" data-hit="cancel"
+                aria-label="إلغاء التنزيل" title="إلغاء التنزيل (Esc)">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17" /></svg>
+        </button>
+        <button type="button" class="hud-act hud-act-open" id="btnOpen" data-hit="open" hidden>فتح المجلد</button>
+        <button type="button" class="hud-act hud-act-close" id="btnClose" data-hit="close"
+                aria-label="إغلاق" title="إغلاق" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17" /></svg>
+        </button>
+      </div>
+
+      <div class="hud-bar" id="hudBar" aria-hidden="true"><i id="hudFill"></i></div>
+    </div>
+  </div>
+  <script src="hud.js"></script>
+</body>
+</html>

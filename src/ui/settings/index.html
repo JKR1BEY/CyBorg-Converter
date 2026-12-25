@@ -39,19 +39,22 @@
           <span class="counter" id="counter">…</span>
           <button type="button" class="btn ghost order-reset" id="resetOrder"
                   title="إرجاع ترتيب الصيغ للترتيب الافتراضي">ترتيب افتراضي</button>
+          <button type="button" class="btn ghost eye-btn" id="previewWheelBtn"
+                  title="معاينة الدولاب الكامل" aria-label="معاينة الدولاب الكامل">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z" />
+              <circle cx="12" cy="12" r="3" />
+            </svg>
+          </button>
         </div>
       </div>
       <div class="formats-body">
         <div class="grid" id="grid"></div>
-        <aside class="mini-wheel-side" aria-label="معاينة ترتيب الدولاب">
-          <div class="mini-wheel" id="miniWheel" role="group" aria-label="ترتيب صيغ الدولاب بالسحب والإفلات"></div>
-          <div class="mini-wheel-hint" id="miniWheelHint">اسحب القرص أو البطاقة لترتيب ظهورها بالدولاب</div>
-        </aside>
       </div>
     </section>
 
     <p class="note">
-      علّم على الصيغة لإضافتها، وشيل العلامة لتحذفها من الدولاب، واسحب البطاقة أو قرص الدولاب المصغّر لترتيب ظهورها.
+      علّم على الصيغة لإضافتها، وشيل العلامة لتحذفها من الدولاب، واسحب البطاقة لترتيب ظهورها، أو افتح معاينة الدولاب الكامل من أيقونة العين.
       لازم تضل صيغة وحدة على الأقل.
     </p>
 
@@ -119,6 +122,24 @@
         <button type="button" class="btn primary" id="save">حفظ الإعدادات</button>
       </div>
     </footer>
+  </div>
+
+  <div class="wheel-modal" id="wheelPreviewModal" role="dialog" aria-modal="true" aria-labelledby="wheelModalTitle" hidden>
+    <div class="wheel-modal-card">
+      <div class="wheel-modal-head">
+        <div class="wheel-modal-title-wrap">
+          <h2 class="wheel-modal-title" id="wheelModalTitle">معاينة الدولاب الكامل</h2>
+          <span class="counter" id="wheelModalCount">…</span>
+        </div>
+        <button type="button" class="btn ghost wheel-modal-close" id="closeWheelModal" aria-label="إغلاق المعاينة" title="إغلاق">
+          <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.6 2.6l6.8 6.8M9.4 2.6L2.6 9.4" /></svg>
+        </button>
+      </div>
+      <div class="wheel-modal-stage">
+        <div class="full-wheel" id="fullWheel" role="group" aria-label="ترتيب صيغ الدولاب بالسحب والإفلات"></div>
+      </div>
+      <p class="wheel-modal-hint">اسحب الصيغ على الدولاب لإعادة ترتيب ظهورها · اضغط Esc للإغلاق</p>
+    </div>
   </div>
 
   <script src="settings.js"></script>

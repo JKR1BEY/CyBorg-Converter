@@ -19,6 +19,7 @@ const {
 const {
   DOWNLOAD_TARGETS, downloadTarget, extractUrl, hostOf, safeFileBase, fetchTitle, downloadVideo,
 } = require('./download');
+const { HUD_WINDOW, computeHudBounds, clampPercent } = require('./hud');
 const { pdfPageCount } = require('./engine/pdf');
 const { renderHtmlToPdf } = require('./print');
 const { FileProbe } = require('./fileprobe');
@@ -68,6 +69,11 @@ let keepOpen = false;
 let downloadAbort = null;
 let overlayClickThrough = false;
 let downloadEscapeRegistered = false;
+let hudWin = null;
+let hudState = { status: 'idle', hidden: true };
+let hudInteractive = false;
+let hudAutoHideTimer = null;
+let hudBoundsKey = '';
 let updateCheckResult = null;
 let updateDownloaded = null;
 let updateAbort = null;
@@ -423,6 +429,154 @@ function ensureOverlay() {
   });
 
   return overlayWin;
+}
+
+/** إخفاء نافذة الـ Dynamic Island وإعادة الشفافية الكاملة للنقرات */
+function setHudClickThrough(clickThrough) {
+  const nextClickThrough = !!clickThrough;
+  const nextInteractive = !nextClickThrough;
+  if (hudWin && !hudWin.isDestroyed()) {
+    try {
+      hudWin.setIgnoreMouseEvents(nextClickThrough, { forward: true });
+    } catch (_) {
+      /* تجاهل */
+    }
+  }
+  if (hudInteractive !== nextInteractive) {
+    hudInteractive = nextInteractive;
+    testLog('hud-clickthrough', { clickThrough: nextClickThrough });
+    diag('hud-clickthrough', { clickThrough: nextClickThrough });
+  }
+}
+
+function scheduleHudAutoHide(ms = 6000) {
+  clearTimeout(hudAutoHideTimer);
+  hudAutoHideTimer = setTimeout(() => {
+    if (hudInteractive) {
+      scheduleHudAutoHide(1500);
+      return;
+    }
+    hideHud();
+  }, ms);
+}
+
+function ensureHud() {
+  if (hudWin && !hudWin.isDestroyed()) return hudWin;
+  const display = screen.getPrimaryDisplay();
+  const bounds = computeHudBounds(display.workArea, HUD_WINDOW.width, HUD_WINDOW.height, HUD_WINDOW.gap);
+  hudBoundsKey = `${bounds.x},${bounds.y},${bounds.width},${bounds.height}`;
+
+  hudWin = new BrowserWindow({
+    width: bounds.width,
+    height: bounds.height,
+    x: bounds.x,
+    y: bounds.y,
+    frame: false,
+    transparent: true,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    skipTaskbar: true,
+    focusable: false,
+    alwaysOnTop: true,
+    hasShadow: false,
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload-hud.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+    },
+  });
+
+  hudWin.setAlwaysOnTop(true, 'screen-saver');
+  hudWin.setMenu(null);
+  hudWin.setIgnoreMouseEvents(true, { forward: true });
+  hudWin.loadFile(path.join(__dirname, 'ui', 'hud', 'index.html'));
+
+  hudWin.webContents.on('before-input-event', (event, input) => {
+    if (input.type === 'keyDown' && input.key === 'Escape') {
+      event.preventDefault();
+      abortCurrentDownload('hud-escape');
+    }
+  });
+
+  hudWin.on('closed', () => {
+    hudWin = null;
+    hudInteractive = false;
+    hudBoundsKey = '';
+  });
+
+  return hudWin;
+}
+
+function positionHud(point) {
+  const win = ensureHud();
+  const pt = point && isFinite(point.x) && isFinite(point.y) ? point : screen.getCursorScreenPoint();
+  const display = screen.getDisplayNearestPoint({ x: Math.round(pt.x), y: Math.round(pt.y) });
+  const bounds = computeHudBounds(display.workArea, HUD_WINDOW.width, HUD_WINDOW.height, HUD_WINDOW.gap);
+  const key = `${bounds.x},${bounds.y},${bounds.width},${bounds.height}`;
+  if (key !== hudBoundsKey) {
+    win.setBounds(bounds);
+    hudBoundsKey = key;
+  }
+}
+
+function sendHudState() {
+  if (hudWin && !hudWin.isDestroyed()) {
+    hudWin.webContents.send('hud:state', hudState);
+  }
+}
+
+function showHud(state, point) {
+  clearTimeout(hudAutoHideTimer);
+  const win = ensureHud();
+  positionHud(point);
+  hudState = { ...state, hidden: false };
+  setHudClickThrough(true);
+
+  const deliver = () => {
+    if (!hudWin || hudWin.isDestroyed()) return;
+    sendHudState();
+    try {
+      hudWin.setAlwaysOnTop(true, 'screen-saver');
+      hudWin.setIgnoreMouseEvents(!hudInteractive, { forward: true });
+      hudWin.showInactive();
+      if (typeof hudWin.moveTop === 'function') hudWin.moveTop();
+    } catch (_) {
+      /* تجاهل */
+    }
+    testLog('hud-show', { status: hudState.status, bounds: win.getBounds() });
+    diag('hud-show', { status: hudState.status });
+  };
+
+  if (win.webContents.isLoading()) {
+    win.webContents.once('did-finish-load', deliver);
+  } else {
+    deliver();
+  }
+}
+
+function updateHud(patch) {
+  hudState = { ...hudState, ...patch, hidden: false };
+  sendHudState();
+}
+
+function hideHud() {
+  clearTimeout(hudAutoHideTimer);
+  hudState = { status: 'idle', hidden: true };
+  setHudClickThrough(true);
+  sendHudState();
+  if (hudWin && !hudWin.isDestroyed()) {
+    try {
+      hudWin.hide();
+    } catch (_) {
+      /* تجاهل */
+    }
+  }
+  testLog('hud-hide', {});
+  diag('hud-hide', {});
 }
 
 /** وضع الإلغاء/الإلغاء الجزئي للتنزيل الحالي */
@@ -900,11 +1054,14 @@ async function askVideoDestination(url, targetId, signal) {
   const ext = target.ext || 'mp4';
   const dir = normalizePath(prefs.downloadDir || app.getPath('videos'));
 
-  sendToOverlay('job:progress', {
-    percent: 0,
+  updateHud({
+    status: 'preparing',
     title: 'جارٍ تجهيز الرابط…',
-    message: 'جارٍ قراءة اسم الفيديو…',
-    target: targetId,
+    sub: hostOf(url),
+    detail: 'جارٍ قراءة اسم الفيديو…',
+    percent: 0,
+    indeterminate: true,
+    canCancel: true,
   });
 
   const rawTitle = await fetchTitle(url, signal ? { signal } : undefined);
@@ -936,16 +1093,30 @@ async function askVideoDestination(url, targetId, signal) {
   return { outFile, dir: path.dirname(outFile) };
 }
 
-async function runDownloadJob(url, targetId) {
+async function runDownloadJob(url, targetId, point) {
   if (currentJob) return;
   currentJob = `download:${targetId}`;
-  keepOpen = true;
+  keepOpen = false;
   clearTimeout(hideTimer);
   const controller = new AbortController();
   downloadAbort = controller;
   registerDownloadEscape();
   testLog('download', { target: targetId, host: hostOf(url) });
   diag('download', { target: targetId, host: hostOf(url) });
+
+  const label = (DOWNLOAD_TARGETS.find((t) => t.id === targetId) || {}).label || '';
+  showHud(
+    {
+      status: 'preparing',
+      title: 'جارٍ تجهيز الرابط…',
+      sub: label || hostOf(url),
+      detail: 'جارٍ قراءة اسم الفيديو…',
+      percent: 0,
+      indeterminate: true,
+      canCancel: true,
+    },
+    point
+  );
 
   let dest = null;
   try {
@@ -954,33 +1125,32 @@ async function runDownloadJob(url, targetId) {
       diag('download-cancel', { source: controller.signal.aborted ? 'abort' : 'dialog' });
       testLog(controller.signal.aborted ? 'download-cancelled' : 'download-cancel', { target: targetId });
       currentJob = null;
-      keepOpen = false;
-      hideOverlay();
+      hideHud();
       return;
     }
 
     prefs.downloadDir = dest.dir;
     savePrefs();
 
-    // نافذة التقدّم غير معطّلة للنقرات وما بتسحب التركيز من المستخدم
-    setOverlayClickThrough(true);
-    if (overlayWin && !overlayWin.isDestroyed()) {
-      try {
-        overlayWin.setAlwaysOnTop(true, 'screen-saver');
-        // hide ثم showInactive: على ويندوز blur() لحاله ما بيحرّر التركيز من نافذة شفافة/فوق الكل
-        overlayWin.hide();
-        overlayWin.showInactive();
-        // نعيد تطبيق الشفافية بعد الإظهار
-        overlayWin.setIgnoreMouseEvents(true, { forward: true });
-      } catch (_) {
-        /* تجاهل */
-      }
-    }
-    // بعد showInactive/blur ممكن التركيز يتحرّر بشكل غير متزامن — نسجّل الحالة بعد مهلة قصيرة
+    const fileName = path.basename(dest.outFile);
+    showHud(
+      {
+        status: 'downloading',
+        title: 'جارٍ تنزيل الفيديو…',
+        sub: label || hostOf(url),
+        detail: fileName,
+        percent: 0,
+        indeterminate: true,
+        canCancel: true,
+      },
+      point
+    );
+
     setTimeout(() => {
       testLog('download-progress-mode', {
-        clickThrough: overlayClickThrough,
-        focused: overlayWin && !overlayWin.isDestroyed() ? overlayWin.isFocused() : false,
+        clickThrough: !hudInteractive,
+        focused: hudWin && !hudWin.isDestroyed() ? hudWin.isFocused() : false,
+        hud: true,
       });
     }, 80);
 
@@ -989,19 +1159,33 @@ async function runDownloadJob(url, targetId) {
       outFile: dest.outFile,
       targetId,
       signal: controller.signal,
-      onProgress: (p) => sendToOverlay('job:progress', { ...p, target: targetId }),
+      onProgress: (p) => {
+        const pct = clampPercent(p && p.percent);
+        const hasPct = Number.isFinite(Number(p && p.percent)) && Number(p.percent) > 0;
+        updateHud({
+          status: 'downloading',
+          title: (p && p.title) || 'جارٍ تنزيل الفيديو…',
+          sub: label || hostOf(url),
+          detail: (p && p.message) || fileName,
+          percent: pct,
+          indeterminate: !hasPct,
+          canCancel: true,
+        });
+      },
     });
 
-    // نرجّع التفاعل قبل إرسال بطاقة النهاية
-    setOverlayClickThrough(false);
-    const label = (DOWNLOAD_TARGETS.find((t) => t.id === targetId) || {}).label || '';
-    sendToOverlay('job:done', {
-      outputs: result.outputs,
-      errors: [],
-      target: targetId,
-      targetLabel: label,
+    const outFile = (result.outputs && result.outputs[0]) || dest.outFile;
+    updateHud({
+      status: 'done',
       title: 'تم تنزيل الفيديو',
+      sub: label || hostOf(url),
+      detail: path.basename(outFile),
+      filePath: outFile,
+      percent: 100,
+      indeterminate: false,
+      canCancel: false,
     });
+    scheduleHudAutoHide(6500);
     testLog('download-done', { target: targetId, outputs: result.outputs.length });
     diag('download-done', { target: targetId, outputs: result.outputs.length });
   } catch (err) {
@@ -1012,8 +1196,7 @@ async function runDownloadJob(url, targetId) {
       diag('download-cancelled', { target: targetId, source: src });
       testLog('download-cancelled', { target: targetId, source: src });
       currentJob = null;
-      keepOpen = false;
-      hideOverlay();
+      hideHud();
       return;
     }
     reportError('run-download', err, {
@@ -1022,14 +1205,21 @@ async function runDownloadJob(url, targetId) {
       exitCode: err && err.exitCode,
       tool: 'yt-dlp',
     });
-    setOverlayClickThrough(false);
-    sendToOverlay('job:error', { message });
+    updateHud({
+      status: 'error',
+      title: 'تعذّر تنزيل الفيديو',
+      sub: hostOf(url),
+      detail: message,
+      percent: 0,
+      indeterminate: false,
+      canCancel: false,
+    });
+    scheduleHudAutoHide(7500);
     testLog('download-error', { target: targetId, message });
     diag('download-error', { target: targetId, message });
   } finally {
     if (downloadAbort === controller) downloadAbort = null;
     unregisterDownloadEscape();
-    if (overlayClickThrough) setOverlayClickThrough(false);
     currentJob = null;
   }
 }
@@ -1814,7 +2004,10 @@ function registerIpc() {
   ipcMain.on('overlay:pick', (_e, targetId) => {
     if (!pending) return;
     if (pending.mode === 'download') {
-      if (pending.url) runDownloadJob(pending.url, targetId);
+      const url = pending.url;
+      const pt = screen.getCursorScreenPoint();
+      hideOverlay();
+      if (url) runDownloadJob(url, targetId, pt);
       return;
     }
     runJob(pending.files, targetId);
@@ -1853,6 +2046,35 @@ function registerIpc() {
       return;
     }
     hideOverlay();
+  });
+
+  ipcMain.handle('hud:ready', () => hudState);
+
+  ipcMain.on('hud:interactive', (_e, enabled) => {
+    setHudClickThrough(!enabled);
+    if (!enabled && (hudState.status === 'done' || hudState.status === 'error')) {
+      scheduleHudAutoHide(3500);
+    }
+  });
+
+  ipcMain.on('hud:cancel', () => {
+    abortCurrentDownload('hud-cancel');
+  });
+
+  ipcMain.on('hud:dismiss', () => {
+    hideHud();
+  });
+
+  ipcMain.on('hud:reveal', (_e, filePath) => {
+    const target = normalizePath(filePath);
+    if (target && fs.existsSync(target)) {
+      try {
+        shell.showItemInFolder(target);
+      } catch (_) {
+        /* تجاهل */
+      }
+    }
+    hideHud();
   });
 
   /* ----------------------------- الإعدادات ----------------------------- */
@@ -2262,6 +2484,7 @@ if (!app.requestSingleInstanceLock()) {
     registerIpc();
     createTray();
     ensureOverlay(); // نجهّز الطبقة مخفية عشان تطلع بسرعة أول مرة
+    ensureHud(); // نجهّز الـ Dynamic Island HUD مخفياً عشان يطلع فوراً وقت التنزيل
     fileProbe.start();
     startGestureWatcher();
     startClipboardWatcher();

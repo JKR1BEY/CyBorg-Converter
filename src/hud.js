@@ -1,0 +1,50 @@
+'use strict';
+
+/* حسابات نافذة الـ Dynamic Island لتنزيل الفيديو — بدون أي اعتماد على Electron
+   عشان تنختبر بسهولة بـ Node. */
+
+const HUD_WINDOW = {
+  width: 460,
+  height: 112,
+  gap: 8,
+};
+
+function toFinite(value, fallback = 0) {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+/**
+ * يحسب مكان نافذة الـ HUD بحيث تكون منتصفة أفقياً أعلى منطقة العمل (workArea)
+ * للشاشة، مع ترك هامش صغير من الأعلى (gap).
+ */
+function computeHudBounds(workArea, width = HUD_WINDOW.width, height = HUD_WINDOW.height, gap = HUD_WINDOW.gap) {
+  const area = workArea || {};
+  const wa = {
+    x: toFinite(area.x, 0),
+    y: toFinite(area.y, 0),
+    width: Math.max(1, toFinite(area.width, width)),
+    height: Math.max(1, toFinite(area.height, height)),
+  };
+  const w = Math.max(1, toFinite(width, HUD_WINDOW.width));
+  const h = Math.max(1, toFinite(height, HUD_WINDOW.height));
+  const topGap = Math.max(0, toFinite(gap, HUD_WINDOW.gap));
+  return {
+    x: Math.round(wa.x + (wa.width - w) / 2),
+    y: Math.round(wa.y + topGap),
+    width: w,
+    height: h,
+  };
+}
+
+function clampPercent(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 0;
+  return Math.max(0, Math.min(100, n));
+}
+
+module.exports = {
+  HUD_WINDOW,
+  computeHudBounds,
+  clampPercent,
+};

@@ -1,0 +1,349 @@
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  color: #f3f5ff;
+  font-family: "Segoe UI", "Tahoma", system-ui, sans-serif;
+  user-select: none;
+  -webkit-user-select: none;
+  pointer-events: none;
+}
+
+.hud-stage {
+  width: 100%;
+  height: 100%;
+  padding: 6px 14px 18px;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  pointer-events: none;
+}
+
+.island {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 284px;
+  max-width: 428px;
+  min-height: 48px;
+  padding: 8px 10px 10px 12px;
+  border-radius: 999px;
+  background:
+    radial-gradient(120% 140% at 50% 0%, rgba(124, 96, 255, 0.22), transparent 62%),
+    linear-gradient(170deg, rgba(22, 25, 39, 0.96), rgba(11, 13, 21, 0.97));
+  border: 1px solid rgba(164, 146, 255, 0.28);
+  box-shadow:
+    0 14px 34px rgba(0, 0, 0, 0.56),
+    0 0 0 1px rgba(255, 255, 255, 0.05) inset,
+    0 0 24px rgba(132, 92, 255, 0.16);
+  overflow: hidden;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(-10px) scale(0.94);
+  transition:
+    opacity 180ms cubic-bezier(0.2, 0.9, 0.3, 1),
+    transform 220ms cubic-bezier(0.2, 0.9, 0.3, 1.08),
+    border-color 180ms ease;
+}
+
+.island.is-visible {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+
+.island[data-status="done"] {
+  border-color: rgba(88, 224, 162, 0.42);
+  box-shadow:
+    0 14px 34px rgba(0, 0, 0, 0.56),
+    0 0 0 1px rgba(255, 255, 255, 0.05) inset,
+    0 0 24px rgba(72, 209, 148, 0.18);
+}
+
+.island[data-status="error"] {
+  border-color: rgba(255, 118, 132, 0.46);
+  box-shadow:
+    0 14px 34px rgba(0, 0, 0, 0.56),
+    0 0 0 1px rgba(255, 255, 255, 0.05) inset,
+    0 0 24px rgba(255, 102, 120, 0.18);
+}
+
+.island-sheen {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(105deg, transparent 20%, rgba(255, 255, 255, 0.06) 50%, transparent 80%);
+  pointer-events: none;
+}
+
+/* ------------------------- أيقونة الحالة ------------------------- */
+
+.lead {
+  position: relative;
+  width: 30px;
+  height: 30px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(135deg, rgba(97, 145, 255, 0.24), rgba(154, 92, 255, 0.28));
+  border: 1px solid rgba(176, 160, 255, 0.34);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+.lead-brand {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: -0.4px;
+  color: #f4f6ff;
+  direction: ltr;
+}
+
+.lead-spinner {
+  position: absolute;
+  inset: -2px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  border-top-color: #9a7bff;
+  border-left-color: #6191ff;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.island[data-status="preparing"] .lead-spinner,
+.island[data-status="downloading"] .lead-spinner {
+  opacity: 1;
+  animation: hudSpin 0.85s linear infinite;
+}
+
+.lead-icon {
+  width: 15px;
+  height: 15px;
+  display: none;
+}
+
+.island[data-status="done"] .lead {
+  background: rgba(66, 206, 142, 0.2);
+  border-color: rgba(88, 224, 162, 0.45);
+  color: #6ef0b4;
+}
+.island[data-status="done"] .lead-brand {
+  display: none;
+}
+.island[data-status="done"] .lead-check {
+  display: block;
+}
+
+.island[data-status="error"] .lead {
+  background: rgba(255, 98, 118, 0.2);
+  border-color: rgba(255, 118, 132, 0.45);
+  color: #ff8e9b;
+}
+.island[data-status="error"] .lead-brand {
+  display: none;
+}
+.island[data-status="error"] .lead-alert {
+  display: block;
+}
+
+@keyframes hudSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ------------------------- النصوص ------------------------- */
+
+.copy {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.copy-top {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.hud-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: #f4f6ff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hud-sub {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #b8bfff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 118px;
+}
+
+.hud-meta {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  font-size: 10px;
+  color: rgba(226, 231, 255, 0.62);
+}
+
+.hud-detail {
+  min-width: 0;
+  flex: 1 1 auto;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hud-esc {
+  flex: 0 0 auto;
+  font-size: 9.5px;
+  color: rgba(226, 231, 255, 0.48);
+  white-space: nowrap;
+}
+
+.hud-esc kbd {
+  display: inline-block;
+  padding: 0 4px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(240, 243, 255, 0.78);
+  font-family: inherit;
+  font-size: 9px;
+}
+
+.hud-percent {
+  flex: 0 0 auto;
+  min-width: 34px;
+  text-align: right;
+  font-size: 12px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: #d9d0ff;
+}
+
+/* ------------------------- أزرار الإجراء (قابلة للنقر فقط عند التحويم) ------------------------- */
+
+.hud-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+}
+
+.hud-act {
+  pointer-events: auto;
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.07);
+  color: rgba(240, 243, 255, 0.85);
+  height: 26px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 0 8px;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease, transform 100ms ease;
+}
+
+.hud-act-cancel,
+.hud-act-close {
+  width: 26px;
+  padding: 0;
+}
+
+.hud-act svg {
+  width: 12px;
+  height: 12px;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  fill: none;
+}
+
+.hud-act:hover {
+  background: rgba(154, 92, 255, 0.28);
+  border-color: rgba(182, 146, 255, 0.55);
+  color: #ffffff;
+}
+
+.hud-act-cancel:hover {
+  background: rgba(255, 92, 112, 0.28);
+  border-color: rgba(255, 128, 144, 0.65);
+}
+
+.hud-act:active {
+  transform: scale(0.95);
+}
+
+.hud-act[hidden] {
+  display: none;
+}
+
+/* ------------------------- شريط التقدّم السفلي ------------------------- */
+
+.hud-bar {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: 0;
+  height: 2.5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.hud-bar > i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #6191ff, #9a5cff, #c49dff);
+  transition: width 160ms ease;
+}
+
+.island[data-indeterminate="1"] .hud-bar > i {
+  width: 42% !important;
+  animation: hudSlide 1.15s ease-in-out infinite;
+}
+
+.island[data-status="done"] .hud-bar > i {
+  width: 100% !important;
+  background: linear-gradient(90deg, #43d194, #6ef0b4);
+}
+
+.island[data-status="error"] .hud-bar > i {
+  width: 100% !important;
+  background: linear-gradient(90deg, #ff5e73, #ff8f9d);
+}
+
+@keyframes hudSlide {
+  0% {
+    transform: translateX(130%);
+  }
+  100% {
+    transform: translateX(-160%);
+  }
+}
