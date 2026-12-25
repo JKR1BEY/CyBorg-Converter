@@ -1,0 +1,429 @@
+'use strict';
+
+/* اختبارات وحدة لمسار التحديث (فحص GitHub، التحميل والتحقق، تشغيل المساعد).
+   التشغيل: node test/updater.test.js                       */
+
+const assert = require('assert');
+const crypto = require('crypto');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { EventEmitter } = require('events');
+
+const U = require('../src/updater');
+
+let passed = 0;
+function test(name, fn) {
+  return Promise.resolve()
+    .then(fn)
+    .then(() => {
+      passed += 1;
+      console.log(`  OK  ${name}`);
+    }, (err) => {
+      console.error(`  FAIL ${name}: ${err && err.stack ? err.stack : err}`);
+      process.exitCode = 1;
+    });
+}
+
+function jsonResponse(body, status = 200) {
+  return { ok: status >= 200 && status < 300, status, json: async () => body };
+}
+
+function makeStreamResponse(chunks, { status = 200, headers = {} } = {}) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    headers: { get: (k) => headers[k] || headers[String(k).toLowerCase()] || null },
+    body: (async function* () {
+      for (const c of chunks) yield c;
+    })(),
+  };
+}
+
+function tempDir(prefix = 'converter-updater-test-') {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function removeDir(dir) {
+  try {
+    fs.rmSync(dir, { recursive: true, force: true });
+  } catch (_) {
+    /* ignore */
+  }
+}
+
+function sha512Hex(buf) {
+  return crypto.createHash('sha512').update(buf).digest('hex');
+}
+
+function sha256Hex(buf) {
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+(async () => {
+  console.log('— updater: الإصدارات والأصول —');
+
+  await test('normalizeVersion / isValidVersion / compareVersions', () => {
+    assert.strictEqual(U.normalizeVersion('  v0.3.6  '), '0.3.6');
+    assert.strictEqual(U.isValidVersion('0.3.6'), true);
+    assert.strictEqual(U.isValidVersion('v0.3.6-beta.1'), true);
+    assert.strictEqual(U.isValidVersion('latest'), false);
+    assert.strictEqual(U.isValidVersion(''), false);
+    assert.strictEqual(U.compareVersions('0.3.6', '0.3.5'), 1);
+    assert.strictEqual(U.compareVersions('v0.3.5', '0.3.6'), -1);
+    assert.strictEqual(U.compareVersions('0.3.6', 'V0.3.6'), 0);
+    assert.strictEqual(U.compareVersions('0.3.10', '0.3.9'), 1);
+    assert.strictEqual(U.compareVersions('0.3.6-beta.1', '0.3.6'), -1);
+    assert.strictEqual(U.compareVersions('0.3.6+build.5', '0.3.6'), 0);
+  });
+
+  await test('resolveUpdateMode / assetNameFor', () => {
+    assert.strictEqual(U.resolveUpdateMode({ PORTABLE_EXECUTABLE_FILE: 'C:\\a\\FileConverter.exe' }), 'portable');
+    assert.strictEqual(U.resolveUpdateMode({}), 'installed');
+    assert.strictEqual(U.assetNameFor('installed', 'v0.3.6'), 'FileConverter-Setup-0.3.6.exe');
+    assert.strictEqual(U.assetNameFor('portable', '0.3.6'), 'FileConverter-Portable-0.3.6.exe');
+  });
+
+  await test('parseDigest و parseLatestYml', () => {
+    const hex64 = 'a'.repeat(64);
+    const hex128 = 'b'.repeat(128);
+    assert.deepStrictEqual(U.parseDigest(`sha256:${hex64}`), { algorithm: 'sha256', hex: hex64 });
+    assert.deepStrictEqual(U.parseDigest(`SHA512:${hex128}`), { algorithm: 'sha512', hex: hex128 });
+    assert.strictEqual(U.parseDigest('sha256:short'), null);
+    assert.strictEqual(U.parseDigest(`sha512:${hex64}`), null);
+    assert.strictEqual(U.parseDigest(null), null);
+
+    const yml = [
+      'version: 0.3.6',
+      'path: FileConverter-Setup-0.3.6.exe',
+      'sha512: ' + Buffer.from(hex128, 'hex').toString('base64'),
+      'size: 123456',
+      'files:',
+      '  - url: FileConverter-Setup-0.3.6.exe',
+      '    sha512: ' + Buffer.from(hex128, 'hex').toString('base64'),
+      '    size: 123456',
+      '  - url: FileConverter-Portable-0.3.6.exe',
+      '    sha512: ' + Buffer.from('c'.repeat(128), 'hex').toString('base64'),
+      '    size: 654321',
+    ].join('\n');
+    const parsed = U.parseLatestYml(yml);
+    assert.strictEqual(parsed.version, '0.3.6');
+    assert.strictEqual(parsed.path, 'FileConverter-Setup-0.3.6.exe');
+    assert.strictEqual(parsed.sha512, Buffer.from(hex128, 'hex').toString('base64'));
+    assert.strictEqual(parsed.size, 123456);
+    assert.strictEqual(parsed.files.length, 2);
+    assert.strictEqual(parsed.files[1].size, 654321);
+  });
+
+  console.log('— updater: فحص إصدار GitHub —');
+
+  const payload = {
+    tag_name: 'v0.3.6',
+    name: 'محوّل الملفات v0.3.6',
+    html_url: 'https://github.com/JKR1BEY/CyBorg-Converter/releases/tag/v0.3.6',
+    body: 'تحديثات',
+    assets: [
+      {
+        name: 'FileConverter-Setup-0.3.6.exe',
+        browser_download_url: 'https://example.test/setup.exe',
+        size: 100,
+        digest: `sha256:${sha256Hex(Buffer.from('setup-bytes'))}`,
+      },
+      {
+        name: 'FileConverter-Setup-0.3.6.exe.blockmap',
+        browser_download_url: 'https://example.test/setup.blockmap',
+        size: 10,
+      },
+      { name: 'latest.yml', browser_download_url: 'https://example.test/latest.yml', size: 20 },
+    ],
+  };
+
+  await test('checkForUpdates يختار أصل التثبيت ويستخرج البصمة', async () => {
+    const res = await U.checkForUpdates({ currentVersion: '0.3.5', mode: 'installed', release: payload });
+    assert.strictEqual(res.available, true);
+    assert.strictEqual(res.latest, '0.3.6');
+    assert.strictEqual(res.asset.name, 'FileConverter-Setup-0.3.6.exe');
+    assert.strictEqual(res.asset.url, 'https://example.test/setup.exe');
+    assert.strictEqual(res.integrity.algorithm, 'sha256');
+    assert.strictEqual(res.integrity.hex, sha256Hex(Buffer.from('setup-bytes')));
+    assert.strictEqual(res.latestYmlUrl, 'https://example.test/latest.yml');
+  });
+
+  await test('checkForUpdates يستخدم latest.yml لاستكمال البصمة عند غيابها', async () => {
+    const ymlText = [
+      'version: 0.3.6',
+      'files:',
+      '  - url: FileConverter-Portable-0.3.6.exe',
+      '    sha512: ' + Buffer.from(sha512Hex(Buffer.from('portable')), 'hex').toString('base64'),
+      '    size: 8',
+    ].join('\n');
+    const release = {
+      tag_name: 'v0.3.6',
+      assets: [
+        { name: 'FileConverter-Portable-0.3.6.exe', browser_download_url: 'https://example.test/portable.exe', size: 8 },
+        { name: 'latest.yml', browser_download_url: 'https://example.test/latest.yml' },
+      ],
+    };
+    const fetchImpl = async (url) => {
+      if (String(url).endsWith('releases/latest')) return jsonResponse(release);
+      return { ok: true, status: 200, text: async () => ymlText };
+    };
+    const res = await U.checkForUpdates({ currentVersion: '0.3.5', mode: 'portable', fetchImpl });
+    assert.strictEqual(res.available, true);
+    assert.strictEqual(res.asset.name, 'FileConverter-Portable-0.3.6.exe');
+    const expected = await U.resolveExpectedIntegrity({ ...res, fetchImpl });
+    assert.strictEqual(expected.algorithm, 'sha512');
+    assert.strictEqual(expected.hex, sha512Hex(Buffer.from('portable')));
+    assert.strictEqual(expected.size, 8);
+  });
+
+  await test('checkForUpdates يرجع available=false بدون أصل عند تساوي الإصدارات', async () => {
+    const res = await U.checkForUpdates({ currentVersion: '0.3.6', mode: 'installed', release: { tag_name: 'v0.3.6', assets: [] } });
+    assert.strictEqual(res.available, false);
+    assert.strictEqual(res.asset, null);
+  });
+
+  await test('checkForUpdates يرفض إصداراً أحدث بلا أصل مناسب', async () => {
+    await assert.rejects(
+      () => U.checkForUpdates({ currentVersion: '0.3.5', mode: 'portable', release: payload }),
+      (err) => err instanceof U.UpdateError && err.code === 'ASSET_MISSING'
+    );
+  });
+
+  await test('fetchReleaseJson يعالج 404 و HTTP و JSON الفاسد', async () => {
+    await assert.rejects(
+      () => U.checkForUpdates({ currentVersion: '0.3.5', fetchImpl: async () => jsonResponse({}, 404) }),
+      (err) => err instanceof U.UpdateError && err.code === 'NO_RELEASE'
+    );
+    await assert.rejects(
+      () => U.checkForUpdates({ currentVersion: '0.3.5', fetchImpl: async () => ({ ok: false, status: 500 }) }),
+      (err) => err instanceof U.UpdateError && err.code === 'HTTP'
+    );
+    await assert.rejects(
+      () => U.checkForUpdates({ currentVersion: '0.3.5', fetchImpl: async () => ({ ok: true, status: 200, json: async () => { throw new Error('bad json'); } }) }),
+      (err) => err instanceof U.UpdateError && err.code === 'BAD_RELEASE'
+    );
+    await assert.rejects(
+      () => U.checkForUpdates({ currentVersion: 'nope', release: payload }),
+      (err) => err instanceof U.UpdateError && err.code === 'BAD_VERSION'
+    );
+  });
+
+  console.log('— updater: التحميل والتحقق —');
+
+  await test('downloadUpdate يتدفّق ويتحقق من الحجم والبصمة ثم يعيد التسمية الذرية', async () => {
+    const dir = tempDir();
+    try {
+      const bytes = Buffer.from('FileConverter setup payload — 0.3.6');
+      const hex = sha512Hex(bytes);
+      const checkResult = {
+        latest: '0.3.6',
+        asset: { name: 'FileConverter-Setup-0.3.6.exe', url: 'https://example.test/setup.exe', size: bytes.length },
+        integrity: { algorithm: 'sha512', hex },
+      };
+      const progress = [];
+      const fetchImpl = async () => makeStreamResponse([bytes.subarray(0, 10), bytes.subarray(10)], { headers: { 'content-length': String(bytes.length) } });
+      const result = await U.downloadUpdate({ checkResult, destDir: dir, fetchImpl, onProgress: (p) => progress.push(p) });
+      assert.strictEqual(result.ok, true);
+      assert.strictEqual(result.reused, false);
+      assert.strictEqual(result.size, bytes.length);
+      assert.strictEqual(result.filePath, path.join(dir, 'FileConverter-Setup-0.3.6.exe'));
+      assert.deepStrictEqual(fs.readFileSync(result.filePath), bytes);
+      assert(!fs.existsSync(`${result.filePath}.part`), 'ملف .part انحذف بعد التسمية');
+      assert(progress.length >= 1 && progress[progress.length - 1].percent === 100, 'تقدّم التحميل وصل 100%');
+    } finally {
+      removeDir(dir);
+    }
+  });
+
+  await test('downloadUpdate يعيد استخدام ملف متحقق منه بدون تنزيل', async () => {
+    const dir = tempDir();
+    try {
+      const bytes = Buffer.from('already-downloaded');
+      const hex = sha256Hex(bytes);
+      const dest = path.join(dir, 'FileConverter-Setup-0.3.6.exe');
+      fs.writeFileSync(dest, bytes);
+      const checkResult = {
+        latest: '0.3.6',
+        asset: { name: 'FileConverter-Setup-0.3.6.exe', url: 'https://example.test/setup.exe', size: bytes.length },
+        integrity: { algorithm: 'sha256', hex },
+      };
+      let calls = 0;
+      const result = await U.downloadUpdate({
+        checkResult,
+        destDir: dir,
+        fetchImpl: async () => { calls += 1; throw new Error('should not fetch'); },
+      });
+      assert.strictEqual(result.reused, true);
+      assert.strictEqual(calls, 0);
+    } finally {
+      removeDir(dir);
+    }
+  });
+
+  await test('downloadUpdate يرفض عدم تطابق الحجم وينظّف .part', async () => {
+    const dir = tempDir();
+    try {
+      const bytes = Buffer.from('short');
+      const checkResult = {
+        latest: '0.3.6',
+        asset: { name: 'FileConverter-Setup-0.3.6.exe', url: 'https://example.test/setup.exe', size: 999 },
+        integrity: { algorithm: 'sha512', hex: sha512Hex(bytes) },
+      };
+      await assert.rejects(
+        () => U.downloadUpdate({ checkResult, destDir: dir, fetchImpl: async () => makeStreamResponse([bytes]) }),
+        (err) => err instanceof U.UpdateError && err.code === 'SIZE'
+      );
+      const files = fs.readdirSync(dir);
+      assert.deepStrictEqual(files, [], `ما بقي ملفات ناقصة (${files.join(',')})`);
+    } finally {
+      removeDir(dir);
+    }
+  });
+
+  await test('downloadUpdate يرفض عدم تطابق البصمة ويحذف الملف الناقص', async () => {
+    const dir = tempDir();
+    try {
+      const bytes = Buffer.from('tampered');
+      const checkResult = {
+        latest: '0.3.6',
+        asset: { name: 'FileConverter-Setup-0.3.6.exe', url: 'https://example.test/setup.exe', size: bytes.length },
+        integrity: { algorithm: 'sha512', hex: '0'.repeat(128) },
+      };
+      await assert.rejects(
+        () => U.downloadUpdate({ checkResult, destDir: dir, fetchImpl: async () => makeStreamResponse([bytes]) }),
+        (err) => err instanceof U.UpdateError && err.code === 'INTEGRITY'
+      );
+      assert.deepStrictEqual(fs.readdirSync(dir), []);
+    } finally {
+      removeDir(dir);
+    }
+  });
+
+  await test('downloadUpdate ينظّف أصول قديمة ويتوقف عند الإلغاء', async () => {
+    const dir = tempDir();
+    try {
+      fs.writeFileSync(path.join(dir, 'FileConverter-Setup-0.3.5.exe'), 'stale');
+      fs.writeFileSync(path.join(dir, 'older.part'), 'stale');
+      const bytes = Buffer.from('cancel-me');
+      const checkResult = {
+        latest: '0.3.6',
+        asset: { name: 'FileConverter-Setup-0.3.6.exe', url: 'https://example.test/setup.exe', size: bytes.length },
+        integrity: { algorithm: 'sha256', hex: sha256Hex(bytes) },
+      };
+      const controller = new AbortController();
+      const fetchImpl = async () => {
+        controller.abort();
+        return makeStreamResponse([bytes]);
+      };
+      await assert.rejects(
+        () => U.downloadUpdate({ checkResult, destDir: dir, fetchImpl, signal: controller.signal }),
+        (err) => err instanceof U.UpdateError && err.code === 'ABORTED'
+      );
+      assert.deepStrictEqual(fs.readdirSync(dir), []);
+    } finally {
+      removeDir(dir);
+    }
+  });
+
+  await test('downloadUpdate يمرّر خطأ HTTP ويفشل بوضوح', async () => {
+    const dir = tempDir();
+    try {
+      const checkResult = {
+        latest: '0.3.6',
+        asset: { name: 'FileConverter-Setup-0.3.6.exe', url: 'https://example.test/setup.exe', size: 1 },
+        integrity: { algorithm: 'sha256', hex: sha256Hex(Buffer.from('x')) },
+      };
+      await assert.rejects(
+        () => U.downloadUpdate({ checkResult, destDir: dir, fetchImpl: async () => makeStreamResponse([], { status: 503 }) }),
+        (err) => err instanceof U.UpdateError && err.code === 'HTTP'
+      );
+    } finally {
+      removeDir(dir);
+    }
+  });
+
+  console.log('— updater: مساعد التثبيت المنفصل —');
+
+  await test('helperArgs يبني وسائط PowerShell الصحيحة', () => {
+    const args = U.helperArgs({
+      pid: 1234,
+      assetPath: 'C:\\data\\updates\\setup.exe',
+      mode: 'portable',
+      targetExe: 'C:\\apps\\FileConverter.exe',
+      version: 'v0.3.6',
+      resultFile: 'C:\\data\\updates\\result.json',
+      logFile: 'C:\\data\\updates\\update.log',
+      integrity: { algorithm: 'sha512', hex: 'f'.repeat(128) },
+      size: 42,
+      helperPath: 'C:\\app\\update-helper.ps1',
+      noRestart: true,
+      noUi: true,
+    });
+    assert.strictEqual(args[args.indexOf('-File') + 1], 'C:\\app\\update-helper.ps1');
+    assert.strictEqual(args[args.indexOf('-WaitPid') + 1], '1234');
+    assert.strictEqual(args[args.indexOf('-Mode') + 1], 'portable');
+    assert.strictEqual(args[args.indexOf('-Version') + 1], '0.3.6');
+    assert.strictEqual(args[args.indexOf('-IntegrityAlgorithm') + 1], 'sha512');
+    assert.strictEqual(args[args.indexOf('-IntegrityValue') + 1], 'f'.repeat(128));
+    assert.strictEqual(args[args.indexOf('-ExpectedSize') + 1], '42');
+    assert(args.includes('-NoRestart') && args.includes('-NoUi'));
+  });
+
+  await test('applyUpdate يشغّل المساعد منفصلاً ويمرّر الإعدادات', async () => {
+    const dir = tempDir();
+    try {
+      const assetPath = path.join(dir, 'FileConverter-Setup-0.3.6.exe');
+      fs.writeFileSync(assetPath, 'bytes');
+      const helperPath = path.join(__dirname, '..', 'src', 'update-helper.ps1');
+      let spawnOpts = null;
+      const fakeChild = new EventEmitter();
+      fakeChild.pid = 777;
+      fakeChild.unref = () => {};
+      const spawnImpl = (cmd, args, options) => {
+        spawnOpts = { cmd, args, options };
+        setImmediate(() => fakeChild.emit('spawn'));
+        return fakeChild;
+      };
+      const result = await U.applyUpdate({
+        version: '0.3.6',
+        assetPath,
+        mode: 'installed',
+        userDataDir: dir,
+        integrity: { algorithm: 'sha256', hex: sha256Hex(Buffer.from('bytes')) },
+        size: 5,
+        helperPath,
+        spawnImpl,
+      });
+      assert.strictEqual(result.ok, true);
+      assert.strictEqual(result.pid, 777);
+      assert.strictEqual(spawnOpts.options.detached, true);
+      assert.strictEqual(spawnOpts.options.windowsHide, true);
+      assert.strictEqual(spawnOpts.options.stdio, 'ignore');
+      assert(fs.existsSync(path.join(dir, 'updates')), 'مجلد التحديثات اتعمل');
+      assert.strictEqual(result.resultFile, path.join(dir, 'updates', 'update-result.json'));
+      assert.strictEqual(result.logFile, path.join(dir, 'updates', 'update.log'));
+      assert.strictEqual(result.args[result.args.indexOf('-IntegrityValue') + 1], sha256Hex(Buffer.from('bytes')));
+    } finally {
+      removeDir(dir);
+    }
+  });
+
+  await test('applyUpdate يرجع أخطاء منظمة عند غياب الملف أو المساعد أو المسار', async () => {
+    const dir = tempDir();
+    try {
+      const missing = await U.applyUpdate({ assetPath: path.join(dir, 'nope.exe'), userDataDir: dir });
+      assert.strictEqual(missing.errorCode, 'ASSET_MISSING');
+      const assetPath = path.join(dir, 'setup.exe');
+      fs.writeFileSync(assetPath, 'x');
+      const noHelper = await U.applyUpdate({ assetPath, userDataDir: dir, helperPath: path.join(dir, 'no.ps1') });
+      assert.strictEqual(noHelper.errorCode, 'HELPER_MISSING');
+      const noDir = await U.applyUpdate({ assetPath, helperPath: path.join(__dirname, '..', 'src', 'update-helper.ps1') });
+      assert.strictEqual(noDir.errorCode, 'BAD_PATH');
+    } finally {
+      removeDir(dir);
+    }
+  });
+
+  console.log(`\nUPDATER TESTS: ${passed} passed${process.exitCode ? ' (WITH FAILURES)' : ''}`);
+})();

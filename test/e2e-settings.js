@@ -230,15 +230,21 @@ function readPrefs() {
           drag: style.webkitAppRegion || style.getPropertyValue('-webkit-app-region'),
           direction: style.direction,
           bg: style.backgroundImage,
-          buttons: ['winMin', 'winMax', 'winClose'].filter((id) => !!document.getElementById(id)).length,
+          buttons: ['winMin', 'winClose'].filter((id) => !!document.getElementById(id)).length,
+          noMax: !document.getElementById('winMax'),
           btnNoDrag: btnStyle ? (btnStyle.webkitAppRegion || btnStyle.getPropertyValue('-webkit-app-region')) : '',
           closeInside: !!cr && cr.left >= tr.left && cr.right <= tr.right && cr.top >= tr.top && cr.bottom <= tr.bottom,
           closeRight: cr ? Math.round(innerWidth - cr.right) : -1,
-          btnOrder: ['winMin', 'winMax', 'winClose'].map((id) => {
+          btnOrder: ['winMin', 'winClose'].map((id) => {
             const el = document.getElementById(id);
             return el ? Math.round(el.getBoundingClientRect().left) : -1;
           }),
         } : null,
+        miniWheel: (() => {
+          const w = document.getElementById('miniWheel');
+          const ids = w ? [...w.querySelectorAll('.mini-slice')].map((el) => el.dataset.id) : [];
+          return { ids, allDraggable: ids.length > 0 && [...w.querySelectorAll('.mini-slice')].every((el) => el.draggable) };
+        })(),
       };
     })()`);
     assert(settingsUi.cards === 10, `نافذة الخيارات فيها 10 صيغ (${settingsUi.cards})`);
@@ -261,14 +267,14 @@ function readPrefs() {
       assert(tb.logo, 'شعار c² بشريط العنوان');
       assert(tb.drag === 'drag' && tb.btnNoDrag === 'no-drag', `السحب ${tb.drag} / الأزرار ${tb.btnNoDrag}`);
       assert(
-        tb.buttons === 3 &&
+        tb.buttons === 2 &&
+          tb.noMax &&
           tb.closeInside &&
           tb.direction === 'ltr' &&
           tb.closeRight >= 0 &&
           tb.closeRight <= 20 &&
-          tb.btnOrder[0] < tb.btnOrder[1] &&
-          tb.btnOrder[1] < tb.btnOrder[2],
-        `3 أزرار داخل الشريط بجهة اليمين وبترتيب قياسي (${tb.direction}، هامش ${tb.closeRight}، ${tb.btnOrder.join(' < ')})`
+          tb.btnOrder[0] < tb.btnOrder[1],
+        `زرّي تصغير/إغلاق فقط داخل الشريط بجهة اليمين وبترتيب قياسي (${tb.direction}، هامش ${tb.closeRight}، ${tb.btnOrder.join(' < ')})`
       );
       assert(/gradient/.test(tb.bg), 'الشريط بخلفية داكنة/بنفسجية متدرّجة');
       assert(
@@ -278,43 +284,15 @@ function readPrefs() {
     }
     assert(settingsUi.scrollWidth <= settingsUi.innerWidth + 1, `بدون تمرير أفقي (${settingsUi.scrollWidth} ≤ ${settingsUi.innerWidth})`);
 
-    // تكبير/استعادة حقيقيين من زر العنوان
-    const beforeMax = await scdp.eval(`({ w: outerWidth, h: outerHeight, max: document.body.classList.contains('is-maximized') })`);
-    await scdp.eval(`document.getElementById('winMax').click(); true`);
-    const maxed = await scdp.eval(`new Promise((resolve) => {
-      const t0 = Date.now();
-      const tick = () => {
-        if (document.body.classList.contains('is-maximized')) {
-          resolve({ ok: true, w: outerWidth, h: outerHeight, title: document.getElementById('winMax').title, scroll: document.documentElement.scrollHeight <= innerHeight + 1, foot: Math.round(document.querySelector('.foot').getBoundingClientRect().bottom) <= innerHeight });
-        } else if (Date.now() - t0 > 4000) resolve({ ok: false, w: outerWidth, h: outerHeight });
-        else setTimeout(tick, 100);
-      };
-      tick();
-    })`);
-    assert(maxed.ok, `زر التكبير كبّر النافذة (${maxed.w}×${maxed.h} من ${beforeMax.w}×${beforeMax.h})`);
-    assert(maxed.ok && maxed.w > beforeMax.w && maxed.title === 'استعادة', `النافذة اتكبّرت والزر صار استعادة (${maxed.title})`);
-    assert(maxed.ok && maxed.scroll && maxed.foot, 'وضع التكبير بدون تمرير والأزرار ظاهرة');
-
-    await scdp.eval(`document.getElementById('winMax').click(); true`);
-    const restored = await scdp.eval(`new Promise((resolve) => {
-      const t0 = Date.now();
-      const tick = () => {
-        if (!document.body.classList.contains('is-maximized')) {
-          resolve({ ok: true, w: outerWidth, h: outerHeight, title: document.getElementById('winMax').title });
-        } else if (Date.now() - t0 > 4000) resolve({ ok: false, w: outerWidth, h: outerHeight });
-        else setTimeout(tick, 100);
-      };
-      tick();
-    })`);
-    assert(restored.ok && Math.abs(restored.w - beforeMax.w) <= 2, `زر الاستعادة رجّع النافذة (${restored.w}×${restored.h})`);
-    assert(restored.ok && restored.title === 'تكبير', `عنوان الزر رجع تكبير (${restored.title})`);
-
-    // النقر المزدوج على الشريط يكبّر كذلك
+    // نافذة ثابتة الحجم: بلا زر تكبير وبلا dblclick maximize
+    const fixedBefore = await scdp.eval(`({ w: outerWidth, h: outerHeight, maxBtn: !!document.getElementById('winMax'), maxed: document.body.classList.contains('is-maximized') })`);
     await scdp.eval(`document.getElementById('titlebar').dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true })); true`);
-    const dblMax = await waitFor(async () => (await scdp.eval(`document.body.classList.contains('is-maximized')`)) === true, 4000, 100);
-    assert(!!dblMax, 'النقر المزدوج على شريط العنوان كبّر النافذة');
-    await scdp.eval(`document.getElementById('winMax').click(); true`);
-    await waitFor(async () => (await scdp.eval(`document.body.classList.contains('is-maximized')`)) === false, 4000, 100);
+    await sleep(350);
+    const fixedAfter = await scdp.eval(`({ w: outerWidth, h: outerHeight, maxed: document.body.classList.contains('is-maximized') })`);
+    assert(!fixedBefore.maxBtn, 'زر التكبير غير موجود (نافذة ثابتة)');
+    assert(!fixedBefore.maxed && !fixedAfter.maxed, 'النافذة ما بتتكبّر');
+    assert(Math.abs(fixedAfter.w - fixedBefore.w) <= 2 && Math.abs(fixedAfter.h - fixedBefore.h) <= 2, `الحجم ثابت بعد dblclick (${fixedAfter.w}×${fixedAfter.h})`);
+    assert(settingsUi.miniWheel && settingsUi.miniWheel.ids && settingsUi.miniWheel.ids.length === 2 && settingsUi.miniWheel.allDraggable, `الدولاب المصغّر ظاهر وبعرض المختار (${settingsUi.miniWheel && settingsUi.miniWheel.ids.join(',')})`);
 
     const picked = await scdp.eval(`(() => {
       const set = (id, on) => {
@@ -328,21 +306,41 @@ function readPrefs() {
     })()`);
     assert(picked.ok && picked.checked.join(',') === 'png,mp3', `التعديل من النافذة (${picked.checked.join(',')})`);
 
-    // رتّب MP3 لفوق (قبل PNG) من أزرار الأسهم
-    const reordered = await scdp.eval(`(() => {
-      const up = () => document.querySelector('.fmt[data-id="mp3"] [data-move="-1"]').click();
-      up(); up(); up(); up();
+    // رتّب MP3 قبل PNG بالسحب والإفلات ثم تحقق الحفظ الفوري
+    const reordered = await scdp.eval(`(async () => {
+      function dnd(sourceSelector, targetSelector) {
+        const src = document.querySelector(sourceSelector);
+        const dst = document.querySelector(targetSelector);
+        const dt = new DataTransfer();
+        dt.effectAllowed = 'move';
+        dt.dropEffect = 'move';
+        src.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }));
+        dst.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
+        dst.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+        src.dispatchEvent(new DragEvent('dragend', { bubbles: true, cancelable: true, dataTransfer: dt }));
+      }
+      dnd('.fmt[data-id="mp3"]', '.fmt[data-id="pdf"]');
+      dnd('.fmt[data-id="mp3"]', '.fmt[data-id="docx"]');
+      await new Promise((r) => setTimeout(r, 250));
       const order = [...document.querySelectorAll('.fmt')].map((el) => el.dataset.id);
       const checked = [...document.querySelectorAll('.fmt input:checked')].map((i) => i.dataset.id);
-      return { order, checked };
+      const wheel = [...document.querySelectorAll('.mini-slice')].map((el) => el.dataset.id);
+      const hasMoves = !!document.querySelector('[data-move]');
+      return { order, checked, wheel, hasMoves };
     })()`);
+    assert(!reordered.hasMoves, 'أزرار الأسهم القديمة غير موجودة');
     assert(
       reordered.order[2] === 'mp3' && reordered.order[3] === 'png',
-      `أزرار التقديم رتّبت MP3 قبل PNG (${reordered.order.slice(0, 5).join(',')})`
+      `السحب رتّب MP3 قبل PNG (${reordered.order.slice(0, 5).join(',')})`
     );
     assert(
-      reordered.checked.join(',') === 'mp3,png',
-      `ترتيب المختار من النافذة صار MP3 ثم PNG (${reordered.checked.join(',')})`
+      reordered.checked.join(',') === 'mp3,png' && reordered.wheel.join(',') === 'mp3,png',
+      `الدولاب المصغّر والاختيار تبعوا الترتيب فوراً (${reordered.checked.join(',')} / ${reordered.wheel.join(',')})`
+    );
+    const prefsDuringDrag = readPrefs();
+    assert(
+      prefsDuringDrag && Array.isArray(prefsDuringDrag.wheelOrder) && prefsDuringDrag.wheelOrder[2] === 'mp3',
+      `الترتيب انحفظ فوراً بـ prefs بدون زر حفظ (${prefsDuringDrag && prefsDuringDrag.wheelOrder && prefsDuringDrag.wheelOrder.slice(0,5).join(',')})`
     );
 
     await scdp.eval(`document.getElementById('save').click(); true`);

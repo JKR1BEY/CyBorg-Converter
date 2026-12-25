@@ -42,17 +42,12 @@ const {
   removeJobTemp,
   logError,
 } = require('./paths');
-const { autoUpdater } = require('electron-updater');
-
-autoUpdater.autoDownload = false;
-autoUpdater.autoInstallOnAppQuit = false;
-autoUpdater.allowPrerelease = false;
-autoUpdater.logger = {
-  info() {},
-  warn() {},
-  error() {},
-  debug() {},
-};
+const {
+  checkForUpdates,
+  downloadUpdate,
+  applyUpdate,
+  resolveUpdateMode,
+} = require('./updater');
 
 // مجلد إعدادات واضح بالإنكليزي بدل اسم عربي فيه مسافات
 // (الاختبارات تقدر تحدد مجلد مؤقت عن طريق CONVERTER_USER_DATA)
@@ -73,6 +68,9 @@ let keepOpen = false;
 let downloadAbort = null;
 let overlayClickThrough = false;
 let downloadEscapeRegistered = false;
+let updateCheckResult = null;
+let updateDownloaded = null;
+let updateAbort = null;
 
 /* سجل أحداث للاختبار الآلي فقط (CONVERTER_TEST_LOG) */
 const TEST_LOG = process.env.CONVERTER_TEST_LOG || null;
@@ -233,12 +231,31 @@ function sendToSettings(channel, data) {
 
 /** رسالة عربية مفهومة لأخطاء التحديث */
 function updateErrorMessage(err) {
+  const code = err && err.code ? String(err.code) : '';
   const msg = String((err && err.message) || err || 'خطأ غير معروف');
-  if (/404|latest\.yml|Cannot find|no published|not found/i.test(msg)) {
+  if (code === 'NO_RELEASE' || /404|latest\.yml|Cannot find|no published|not found/i.test(msg)) {
     return 'ما في تحديث منشور على GitHub بعد.';
   }
-  if (/ENOTFOUND|EAI_AGAIN|ETIMEDOUT|timed out|network|net::/i.test(msg)) {
+  if (code === 'NETWORK' || code === 'TIMEOUT' || /ENOTFOUND|EAI_AGAIN|ETIMEDOUT|timed out|network|net::/i.test(msg)) {
     return 'ما قدرنا نوصل لـ GitHub — تأكد من الإنترنت وجرّب مرة تانية.';
+  }
+  if (code === 'ASSET_MISSING') {
+    return 'ما في ملف تحديث مناسب لهذه النسخة (Setup أو Portable) بالإصدار الجديد.';
+  }
+  if (code === 'INTEGRITY' || code === 'SIZE') {
+    return 'ملف التحديث ما نجح فيه التحقق من السلامة — جرّب التنزيل مرة تانية.';
+  }
+  if (code === 'ABORTED') {
+    return 'تم إلغاء تنزيل التحديث.';
+  }
+  if (code === 'HELPER_MISSING') {
+    return 'ملف مساعد التحديث غير موجود بهذه النسخة.';
+  }
+  if (code === 'HELPER_SPAWN') {
+    return 'ما قدرنا نشغّل مساعد التحديث — جرّب مرة تانية.';
+  }
+  if (code === 'DISK' || code === 'ENOSPC' || code === 'EACCES' || code === 'EPERM') {
+    return 'ما قدرنا نكتب ملف التحديث — تأكد من المساحة والصلاحيات.';
   }
   if (/portable|not supported|app-update\.yml/i.test(msg)) {
     return 'التحديث التلقائي بدّه نسخة Setup مثبّتة على الجهاز.';
@@ -255,8 +272,7 @@ function openSettings() {
     return;
   }
 
-  // النافذة بتكبر حسب عدد الصيغ — بس ما تتجاوز مساحة الشاشة المتاحة
-  // (نختار شاشة المؤشر عشان الشاشات المتعددة)
+  // نافذة ثابتة الحجم: بلا تكبير/تحجيم أو Snap، وبتتوسط الشاشة الحالية
   let display;
   try {
     display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
@@ -272,17 +288,20 @@ function openSettings() {
   settingsWin = new BrowserWindow({
     width,
     height: settingsHeight,
+    minWidth: width,
+    maxWidth: width,
+    minHeight: settingsHeight,
+    maxHeight: settingsHeight,
     x: posX,
     y: posY,
-    minWidth: 560,
-    minHeight: 560,
     show: false,
     frame: false,
     roundedCorners: true,
-    thickFrame: true,
-    resizable: true,
+    thickFrame: false,
+    resizable: false,
+    movable: true,
     minimizable: true,
-    maximizable: true,
+    maximizable: false,
     fullscreenable: false,
     autoHideMenuBar: true,
     skipTaskbar: false,
@@ -298,26 +317,44 @@ function openSettings() {
     },
   });
 
+  // قفل إضافي ضد Win+Up/الحواف/التحجيم البرمجي
+  try {
+    settingsWin.setResizable(false);
+    settingsWin.setMaximizable(false);
+    settingsWin.setMinimizable(true);
+    settingsWin.setFullScreenable(false);
+    settingsWin.setMinimumSize(width, settingsHeight);
+    settingsWin.setMaximumSize(width, settingsHeight);
+  } catch (_) {
+    /* تجاهل */
+  }
+  settingsWin.on('will-resize', (e) => {
+    try {
+      e.preventDefault();
+    } catch (_) {
+      /* تجاهل */
+    }
+  });
+  settingsWin.on('maximize', () => {
+    try {
+      settingsWin.unmaximize();
+    } catch (_) {
+      /* تجاهل */
+    }
+  });
+  testLog('settings-window-created', {
+    width,
+    height: settingsHeight,
+    resizable: settingsWin.isResizable(),
+    maximizable: settingsWin.isMaximizable(),
+  });
+
   settingsWin.setMenu(null);
   settingsWin.loadFile(path.join(__dirname, 'ui', 'settings', 'index.html'));
 
   // حماية: ونافذة الإعدادات مفتوحة منوقف الالتقاط العام (اختصارات/خطاف الماوس)
   // عشان لو المستخدم ربط نقرة وحدة ما يقفل على نفسه أزرار الإعدادات.
   unregisterHotkeys();
-
-  const sendWindowState = () => {
-    if (!settingsWin || settingsWin.isDestroyed()) return;
-    try {
-      const maximized = settingsWin.isMaximized();
-      settingsWin.webContents.send('settings:window-state', { maximized });
-      testLog('settings-window-state', { maximized });
-    } catch (_) {
-      /* تجاهل */
-    }
-  };
-  settingsWin.on('maximize', sendWindowState);
-  settingsWin.on('unmaximize', sendWindowState);
-  settingsWin.webContents.on('did-finish-load', sendWindowState);
 
   settingsWin.once('ready-to-show', () => {
     if (!settingsWin || settingsWin.isDestroyed()) return;
@@ -1879,6 +1916,20 @@ function registerIpc() {
     return { ok: true, enabled: list, order: nextOrder, shortcuts: { ...prefs.shortcuts } };
   });
 
+  // حفظ الترتيب فوراً عند السحب والإفلات (قبل ما يضغط المستخدم «حفظ الإعدادات»)
+  ipcMain.handle('settings:reorder', (_e, order) => {
+    const nextOrder = normalizeWheelOrder(order);
+    if (!nextOrder.length) return { ok: false, error: 'ترتيب الصيغ غير صالح.' };
+    prefs.wheelOrder = nextOrder;
+    if (Array.isArray(prefs.wheelFormats)) {
+      prefs.wheelFormats = normalizeWheelFormats(prefs.wheelFormats, nextOrder);
+    }
+    savePrefs();
+    diag('settings-reorder', { order: nextOrder });
+    testLog('settings-reorder', { order: nextOrder });
+    return { ok: true, order: nextOrder, enabled: wheelFormatIds() };
+  });
+
   ipcMain.on('settings:recording', (_e, recording) => {
     settingsRecording = !!recording && !!settingsWin && !settingsWin.isDestroyed();
   });
@@ -1891,17 +1942,9 @@ function registerIpc() {
   ipcMain.on('settings:window', (_e, action) => {
     if (!settingsWin || settingsWin.isDestroyed()) return;
     try {
+      // النافذة ثابتة الحجم: بس تصغير أو إغلاق (لا تكبير ولا استعادة)
       if (action === 'minimize') settingsWin.minimize();
-      else if (action === 'maximize') settingsWin.maximize();
-      else if (action === 'unmaximize') settingsWin.unmaximize();
-      else if (action === 'toggle-maximize') {
-        if (settingsWin.isMaximized()) settingsWin.unmaximize();
-        else settingsWin.maximize();
-      } else if (action === 'close') settingsWin.close();
-      if (action !== 'close' && action !== 'minimize') {
-        const maximized = settingsWin.isMaximized();
-        settingsWin.webContents.send('settings:window-state', { maximized });
-      }
+      else if (action === 'close') settingsWin.close();
     } catch (err) {
       reportError('settings-window', err, { path: __dirname, drive: driveLabel(__dirname), action });
     }
@@ -1912,63 +1955,167 @@ function registerIpc() {
   ipcMain.handle('update:current', () => app.getVersion());
 
   ipcMain.handle('update:check', async () => {
+    const mode = resolveUpdateMode(process.env);
+    const apiBase = process.env.CONVERTER_UPDATE_API_BASE || undefined;
     try {
-      const result = await autoUpdater.checkForUpdates();
-      const info = (result && result.updateInfo) || null;
-      const latest = (info && info.version) || app.getVersion();
+      const result = await checkForUpdates({
+        currentVersion: app.getVersion(),
+        mode,
+        apiBase,
+        token: process.env.CONVERTER_UPDATE_TOKEN || undefined,
+      });
+      updateCheckResult = result;
+      updateDownloaded = null;
+      diag('update-check', {
+        current: result.current,
+        latest: result.latest,
+        available: result.available,
+        mode,
+        asset: result.asset && result.asset.name,
+      });
       return {
         ok: true,
-        current: app.getVersion(),
-        latest,
-        available: latest !== app.getVersion(),
-        notes: info && info.releaseNotes ? String(info.releaseNotes) : '',
+        current: result.current,
+        latest: result.latest,
+        available: result.available,
+        notes: result.notes || '',
+        mode,
+        assetName: result.asset ? result.asset.name : '',
+        releaseUrl: result.releaseUrl || '',
       };
     } catch (err) {
-      diag('update-check-error', { message: String((err && err.message) || err) });
+      updateCheckResult = null;
+      updateDownloaded = null;
+      diag('update-check-error', {
+        message: String((err && err.message) || err),
+        code: (err && err.code) || '',
+      });
       return { ok: false, error: updateErrorMessage(err) };
     }
   });
 
   ipcMain.handle('update:download', async () => {
+    if (!updateCheckResult || !updateCheckResult.available) {
+      return { ok: false, error: 'اعمل فحص للتحديثات أولاً.' };
+    }
+    const abort = new AbortController();
+    updateAbort = abort;
+    updateDownloaded = null;
+    const destDir = path.join(app.getPath('userData'), 'updates');
     try {
-      await autoUpdater.downloadUpdate();
-      return { ok: true };
+      const downloaded = await downloadUpdate({
+        checkResult: updateCheckResult,
+        destDir,
+        signal: abort.signal,
+        timeoutMs: 30000,
+        onProgress: (p) => {
+          sendToSettings('update:status', {
+            type: 'progress',
+            percent: p.percent,
+            transferred: p.transferred,
+            total: p.total,
+            bytesPerSecond: p.bytesPerSecond,
+          });
+        },
+      });
+      updateDownloaded = downloaded;
+      diag('update-downloaded', {
+        version: downloaded.version,
+        name: downloaded.name,
+        size: downloaded.size,
+      });
+      testLog('update-downloaded', {
+        version: downloaded.version,
+        name: downloaded.name,
+        size: downloaded.size,
+      });
+      return {
+        ok: true,
+        version: downloaded.version,
+        name: downloaded.name,
+        size: downloaded.size,
+      };
     } catch (err) {
-      diag('update-download-error', { message: String((err && err.message) || err) });
+      updateDownloaded = null;
+      diag('update-download-error', {
+        message: String((err && err.message) || err),
+        code: (err && err.code) || '',
+      });
       return { ok: false, error: updateErrorMessage(err) };
+    } finally {
+      if (updateAbort === abort) updateAbort = null;
     }
   });
 
   ipcMain.on('update:install', () => {
-    diag('update-install', {});
-    setImmediate(() => {
+    if (!updateDownloaded || !updateDownloaded.filePath) {
+      sendToSettings('update:status', {
+        type: 'error',
+        message: 'ما في تحديث جاهز للتثبيت — نزّل التحديث أولاً.',
+      });
+      return;
+    }
+    const mode = resolveUpdateMode(process.env);
+    const targetExe = normalizePath(process.env.PORTABLE_EXECUTABLE_FILE || process.execPath);
+    const version = updateDownloaded.version;
+    diag('update-install', { version, mode, targetExe });
+    sendToSettings('update:status', { type: 'installing', version });
+    setImmediate(async () => {
       try {
-        autoUpdater.quitAndInstall(true, true);
+        const res = await applyUpdate({
+          version,
+          assetPath: updateDownloaded.filePath,
+          mode,
+          targetExe,
+          pid: process.pid,
+          userDataDir: app.getPath('userData'),
+          integrity: updateDownloaded.integrity,
+          size: updateDownloaded.size,
+          helperPath: path.join(__dirname, 'update-helper.ps1'),
+          env: process.env,
+        });
+        if (!res || !res.ok) {
+          const message = (res && res.error) || 'ما قدرنا نشغّل مساعد التحديث.';
+          diag('update-install-failed', { error: message, code: (res && res.errorCode) || '' });
+          sendToSettings('update:status', { type: 'error', message });
+          return;
+        }
+        diag('update-install-spawned', {
+          version,
+          mode,
+          helperPid: res.pid || 0,
+          resultFile: res.resultFile || '',
+          logFile: res.logFile || '',
+        });
+        testLog('update-install-spawned', { version, mode, helperPid: res.pid || 0 });
+        sendToSettings('update:status', { type: 'installing', version });
+        setTimeout(() => {
+          try {
+            app.quit();
+          } catch (_) {
+            app.exit(0);
+          }
+        }, 250);
+        const force = setTimeout(() => {
+          try {
+            app.exit(0);
+          } catch (_) {
+            /* تجاهل */
+          }
+        }, 1800);
+        if (force.unref) force.unref();
       } catch (err) {
-        diag('update-install-error', { message: String((err && err.message) || err) });
+        const info = reportError('update-install', err, {
+          path: updateDownloaded && updateDownloaded.filePath,
+          drive: driveLabel(updateDownloaded && updateDownloaded.filePath),
+          exitCode: '',
+        });
+        sendToSettings('update:status', {
+          type: 'error',
+          message: updateErrorMessage(err) || info.message,
+        });
       }
     });
-  });
-
-  autoUpdater.on('download-progress', (p) => {
-    sendToSettings('update:status', {
-      type: 'progress',
-      percent: p.percent,
-      transferred: p.transferred,
-      total: p.total,
-      bytesPerSecond: p.bytesPerSecond,
-    });
-  });
-
-  autoUpdater.on('update-downloaded', (info) => {
-    sendToSettings('update:status', {
-      type: 'downloaded',
-      version: (info && info.version) || '',
-    });
-  });
-
-  autoUpdater.on('error', (err) => {
-    sendToSettings('update:status', { type: 'error', message: updateErrorMessage(err) });
   });
 
   ipcMain.on('app:reveal', (_e, filePath) => {
@@ -2158,6 +2305,11 @@ if (!app.requestSingleInstanceLock()) {
     diag('quit', {});
     try {
       if (downloadAbort) downloadAbort.abort();
+    } catch (_) {
+      /* تجاهل */
+    }
+    try {
+      if (updateAbort) updateAbort.abort();
     } catch (_) {
       /* تجاهل */
     }

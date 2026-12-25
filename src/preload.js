@@ -58,6 +58,9 @@ contextBridge.exposeInMainWorld('api', {
   saveSettings(payload) {
     return ipcRenderer.invoke('settings:save', payload);
   },
+  reorderFormats(order) {
+    return ipcRenderer.invoke('settings:reorder', order);
+  },
   shortcutDefaults() {
     return { ...shortcuts.DEFAULT_SHORTCUTS };
   },
@@ -69,9 +72,6 @@ contextBridge.exposeInMainWorld('api', {
   },
   windowControl(action) {
     ipcRenderer.send('settings:window', action);
-  },
-  onWindowState(cb) {
-    ipcRenderer.on('settings:window-state', (_e, d) => cb(d));
   },
   setShortcutRecording(recording) {
     ipcRenderer.send('settings:recording', !!recording);

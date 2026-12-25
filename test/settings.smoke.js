@@ -37,6 +37,7 @@ function assert(cond, label) {
   let saved = null;
   let closed = 0;
   let failNext = false;
+  let reordered = null;
   const windowActions = [];
 
   ipcMain.handle('settings:get', () => ({
@@ -53,6 +54,10 @@ function assert(cond, label) {
           shortcuts: payload.shortcuts || null,
         };
     return { ok: true, enabled: saved.formats, order: saved.order, shortcuts: saved.shortcuts };
+  });
+  ipcMain.handle('settings:reorder', (_e, order) => {
+    reordered = Array.isArray(order) ? order.slice() : null;
+    return { ok: true, order: reordered };
   });
   ipcMain.on('settings:close', () => { closed += 1; });
   ipcMain.on('settings:window', (_e, action) => { windowActions.push(action); });
@@ -117,16 +122,25 @@ function assert(cond, label) {
           c2: tb.querySelector('.titlebar-c2') ? tb.querySelector('.titlebar-c2').textContent : '',
           logo: tb.querySelector('.titlebar-logo') ? getComputedStyle(tb.querySelector('.titlebar-logo')).backgroundImage.indexOf('logo.png') >= 0 : false,
           drag: getComputedStyle(tb).webkitAppRegion || getComputedStyle(tb).getPropertyValue('-webkit-app-region'),
-          buttons: ['winMin', 'winMax', 'winClose'].filter((id) => !!document.getElementById(id)).length,
+          buttons: ['winMin', 'winClose'].filter((id) => !!document.getElementById(id)).length,
+          noMax: !document.getElementById('winMax'),
           btnNoDrag: btn ? (getComputedStyle(btn).webkitAppRegion || getComputedStyle(btn).getPropertyValue('-webkit-app-region')) : '',
           btnInside: !!br && br.left >= r.left && br.right <= r.right && br.top >= r.top && br.bottom <= r.bottom,
           rtl: getComputedStyle(tb).direction,
           closeGap: br ? Math.round(r.right - br.right) : -1,
-          btnOrder: ['winMin', 'winMax', 'winClose'].map((id) => {
+          btnOrder: ['winMin', 'winClose'].map((id) => {
             const el = document.getElementById(id);
             return el ? Math.round(el.getBoundingClientRect().left) : -1;
           }),
         };
+      })(),
+      miniWheel: (() => {
+        const w = document.getElementById('miniWheel');
+        const slices = w ? [...w.querySelectorAll('.mini-slice')].map((el) => ({
+          id: el.dataset.id,
+          draggable: el.draggable,
+        })) : [];
+        return { count: slices.length, ids: slices.map((s) => s.id), allDraggable: slices.length > 0 && slices.every((s) => s.draggable) };
       })(),
     };
   })()`);
@@ -152,14 +166,18 @@ function assert(cond, label) {
   );
   assert(
     initial.titlebar &&
-      initial.titlebar.buttons === 3 &&
+      initial.titlebar.buttons === 2 &&
+      initial.titlebar.noMax &&
       initial.titlebar.btnInside &&
       initial.titlebar.rtl === 'ltr' &&
       initial.titlebar.closeGap >= 0 &&
       initial.titlebar.closeGap <= 14 &&
-      initial.titlebar.btnOrder[0] < initial.titlebar.btnOrder[1] &&
-      initial.titlebar.btnOrder[1] < initial.titlebar.btnOrder[2],
-    `أزرار تصغير/تكبير/إغلاق بجهة اليمين وبترتيب صحيح (${initial.titlebar && initial.titlebar.btnOrder.join(' < ')}، هامش ${initial.titlebar && initial.titlebar.closeGap})`
+      initial.titlebar.btnOrder[0] < initial.titlebar.btnOrder[1],
+    `زرّي تصغير/إغلاق فقط بجهة اليمين وبترتيب صحيح (${initial.titlebar && initial.titlebar.btnOrder.join(' < ')}، هامش ${initial.titlebar && initial.titlebar.closeGap})`
+  );
+  assert(
+    initial.miniWheel && initial.miniWheel.count === 4 && initial.miniWheel.allDraggable,
+    `الدولاب المصغّر فيه الصيغ المختارة وقابلة للسحب (${initial.miniWheel && initial.miniWheel.ids.join(',')})`
   );
   assert(initial.subtitle === '', 'ما في كلام تحت كلمة الإعدادات');
   assert(initial.descCount === 10, `كل صيغة إلها وصف (${initial.descCount})`);
@@ -196,21 +214,16 @@ function assert(cond, label) {
   /* --------------------------- أزرار شريط العنوان --------------------------- */
   await win.webContents.executeJavaScript(`(() => {
     document.getElementById('winMin').click();
-    document.getElementById('winMax').click();
-    document.getElementById('winClose').click();
     document.getElementById('titlebar').dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
-    return true;
+    return { hadMax: !!document.getElementById('winMax') };
   })()`);
   await sleep(120);
   assert(
-    windowActions.join(',') === 'minimize,toggle-maximize,close,toggle-maximize',
-    `أزرار النافذة وصلت للـ IPC (${windowActions.join(',')})`
+    windowActions.join(',') === 'minimize',
+    `أزرار النافذة وصلت للـ IPC بدون تكبير (${windowActions.join(',')})`
   );
-  const maxState = await win.webContents.executeJavaScript(`(() => {
-    if (!window.api.onWindowState) return null;
-    return true;
-  })()`);
-  assert(maxState === true, 'قناة حالة التكبير متاحة بالـ preload');
+  const hasStateApi = await win.webContents.executeJavaScript(`(() => typeof (window.api && window.api.onWindowState) === 'function')()`);
+  assert(hasStateApi === false, 'قناة حالة التكبير ما عاد متاحة (نافذة ثابتة)');
 
   /* --------------------- نافذة قصيرة (560px) بدون تمرير --------------------- */
   win.setSize(640, 560);
@@ -373,41 +386,66 @@ function assert(cond, label) {
     `تسجيل X1 + Shift من الخطّاف: ${x1Shift.text}`
   );
 
-  /* ------------------------- ترتيب صيغ الدولاب ------------------------- */
-  const orderUi = await win.webContents.executeJavaScript(`(() => {
+  /* ------------------------- ترتيب صيغ الدولاب (سحب وإفلات) ------------------------- */
+  const orderUi = await win.webContents.executeJavaScript(`(async () => {
     const ids = () => [...document.querySelectorAll('.fmt')].map((el) => el.dataset.id);
+    const wheelIds = () => [...document.querySelectorAll('.mini-slice')].map((el) => el.dataset.id);
+    const hasMoves = !!document.querySelector('[data-move]');
     const initial = ids();
-    document.querySelector('.fmt[data-id="pdf"] [data-move="1"]').click();
-    const afterMoveDown = ids();
-    const moveUp = (id) => document.querySelector('.fmt[data-id="' + id + '"] [data-move="-1"]').click();
-    moveUp('zip'); moveUp('zip'); moveUp('zip'); moveUp('zip');
-    const afterMoveUp = ids();
-    moveUp('wav');
-    const afterWav = ids();
+    const initialWheel = wheelIds();
+
+    function dnd(sourceSelector, targetSelector, dataId) {
+      const src = document.querySelector(sourceSelector);
+      const dst = document.querySelector(targetSelector);
+      if (!src || !dst) return false;
+      const dt = new DataTransfer();
+      dt.effectAllowed = 'move';
+      dt.dropEffect = 'move';
+      src.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }));
+      dst.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
+      dst.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+      src.dispatchEvent(new DragEvent('dragend', { bubbles: true, cancelable: true, dataTransfer: dt }));
+      return true;
+    }
+
+    const movedByCard = dnd('.fmt[data-id="mp3"]', '.fmt[data-id="pdf"]', 'mp3');
+    await new Promise((r) => setTimeout(r, 120));
+    const afterCardDrag = ids();
+    const afterCardWheel = wheelIds();
+
+    // سحب من الدولاب المصغّر: ZIP قبل MP3 (الدولاب بيعرض المختارة بس)
+    const movedByWheel = dnd('.mini-slice[data-id="zip"]', '.mini-slice[data-id="mp3"]', 'zip');
+    await new Promise((r) => setTimeout(r, 120));
+    const afterWheelDrag = ids();
+    const afterWheelWheel = wheelIds();
+
+    // إسقاط بطاقة على شريحة مصغّرة: PDF قبل ZIP
+    const movedToSlice = dnd('.fmt[data-id="pdf"]', '.mini-slice[data-id="zip"]', 'pdf');
+    await new Promise((r) => setTimeout(r, 120));
+    const afterMixed = ids();
+
     document.getElementById('resetOrder').click();
+    await new Promise((r) => setTimeout(r, 120));
     const afterResetOrder = ids();
-    return { initial, afterMoveDown, afterMoveUp, afterWav, afterResetOrder };
+    const afterResetWheel = wheelIds();
+    return { initial, initialWheel, hasMoves, movedByCard, movedByWheel, movedToSlice, afterCardDrag, afterCardWheel, afterWheelDrag, afterWheelWheel, afterMixed, afterResetOrder, afterResetWheel };
   })()`);
   assert(
     orderUi.initial.join(',') === 'pdf,docx,png,jpg,heic,dng,zip,rar,mp3,wav',
     `الترتيب الابتدائي للصيغ (${orderUi.initial.join(',')})`
   );
-  assert(
-    orderUi.afterMoveDown[0] === 'docx' && orderUi.afterMoveDown[1] === 'pdf',
-    `زر التأخير نزّل PDF (${orderUi.afterMoveDown.slice(0, 3).join(',')})`
-  );
-  assert(
-    orderUi.afterMoveUp[1] === 'pdf' && orderUi.afterMoveUp[2] === 'zip' && orderUi.afterMoveUp[3] === 'png',
-    `زر التقديم طلّع ZIP (${orderUi.afterMoveUp.slice(0, 4).join(',')})`
-  );
-  assert(
-    orderUi.afterWav[8] === 'wav' && orderUi.afterWav[9] === 'mp3',
-    `زر التقديم قدّم WAV كمان (${orderUi.afterWav.slice(-4).join(',')})`
-  );
+  assert(!orderUi.hasMoves, 'أزرار الأسهم القديمة انشالت');
+  assert(orderUi.movedByCard && orderUi.afterCardDrag[0] === 'mp3', `سحب البطاقة غيّر الترتيب (${orderUi.afterCardDrag.slice(0,4).join(',')})`);
+  assert(orderUi.afterCardWheel[0] === 'mp3', `الدولاب المصغّر تبع ترتيب البطاقات (${orderUi.afterCardWheel.join(',')})`);
+  assert(orderUi.movedByWheel && orderUi.afterWheelDrag[0] === 'zip' && orderUi.afterWheelDrag[1] === 'mp3', `سحب شريحة الدولاب غيّر الترتيب (${orderUi.afterWheelDrag.slice(0,5).join(',')})`);
+  assert(orderUi.afterWheelWheel.join(',') === 'zip,mp3,pdf,png', `الدولاب المصغّر تحدّث بعد سحبه (${orderUi.afterWheelWheel.join(',')})`);
+  assert(orderUi.movedToSlice, 'سحب بطاقة على شريحة الدولاب اشتغل');
+  assert(orderUi.afterMixed.indexOf('pdf') < orderUi.afterMixed.indexOf('zip'), `السحب المختلط رتّب PDF قبل ZIP (${orderUi.afterMixed.slice(0,6).join(',')})`);
   assert(
     orderUi.afterResetOrder.join(',') === orderUi.initial.join(','),
     `زر «ترتيب افتراضي» رجّع الترتيب الأصلي (${orderUi.afterResetOrder.join(',')})`
   );
+  assert(orderUi.afterResetWheel.join(',') === 'pdf,png,zip,mp3', `بعد الريست الدولاب المصغّر بيعرض المختار بالترتيب الافتراضي (${orderUi.afterResetWheel.join(',')})`);
 
   // ننتظر انتهاء كتم نقرة التسجيل قبل التفاعل مع الواجهة من جديد
   await sleep(60);
@@ -514,10 +552,22 @@ function assert(cond, label) {
 
   // نرتّب صيغة MP3 لفوق قبل الحفظ عشان نتأكد إن الترتيب بينحفظ مع الصيغ
   const finalOrder = await win.webContents.executeJavaScript(`(() => {
-    const up = () => document.querySelector('.fmt[data-id="mp3"] [data-move="-1"]').click();
-    up(); up(); up(); up();
+    function dnd(sourceSelector, targetSelector) {
+      const src = document.querySelector(sourceSelector);
+      const dst = document.querySelector(targetSelector);
+      const dt = new DataTransfer();
+      dt.effectAllowed = 'move';
+      dt.dropEffect = 'move';
+      src.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }));
+      dst.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
+      dst.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+      src.dispatchEvent(new DragEvent('dragend', { bubbles: true, cancelable: true, dataTransfer: dt }));
+    }
+    dnd('.fmt[data-id="mp3"]', '.fmt[data-id="pdf"]');
     return [...document.querySelectorAll('.fmt')].map((el) => el.dataset.id);
   })()`);
+  await sleep(250);
+  assert(Array.isArray(reordered) && reordered[0] === 'mp3', `السحب حفظ الترتيب فوراً عبر IPC (${reordered && reordered.slice(0, 4).join(',')})`);
 
   await win.webContents.executeJavaScript(`document.getElementById('save').click(); true`);
   await sleep(300);

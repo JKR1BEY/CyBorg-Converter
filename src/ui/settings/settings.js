@@ -21,9 +21,9 @@ const downloadChangeBtn = document.getElementById('downloadChange');
 const shortcutTipEl = document.getElementById('shortcutTip');
 const resetShortcutsBtn = document.getElementById('resetShortcuts');
 const resetOrderBtn = document.getElementById('resetOrder');
+const miniWheelEl = document.getElementById('miniWheel');
 const titlebarEl = document.getElementById('titlebar');
 const winMinBtn = document.getElementById('winMin');
-const winMaxBtn = document.getElementById('winMax');
 const winCloseBtn = document.getElementById('winClose');
 
 const CAT_LABEL = { docs: 'مستند', images: 'صورة', archive: 'ضغط', audio: 'صوت' };
@@ -89,8 +89,10 @@ const heldModifiers = new Set();
 let suppressClick = false;
 let saving = false;
 let refreshing = false;
-let updatePhase = 'idle'; // idle | checking | available | downloading | ready
+let updatePhase = 'idle'; // idle | checking | available | downloading | ready | installing
 let latestVersion = '';
+let draggingId = '';
+let orderSave = Promise.resolve();
 
 function esc(s) {
   return String(s).replace(/[&<>"']/g, (c) => (
@@ -120,33 +122,14 @@ function windowAction(action) {
   }
 }
 
-function applyWindowState(state) {
-  const maximized = !!(state && state.maximized);
-  document.body.classList.toggle('is-maximized', maximized);
-  if (winMaxBtn) {
-    const label = maximized ? 'استعادة' : 'تكبير';
-    winMaxBtn.title = label;
-    winMaxBtn.setAttribute('aria-label', label);
-  }
-}
-
 if (winMinBtn) winMinBtn.addEventListener('click', () => windowAction('minimize'));
-if (winMaxBtn) winMaxBtn.addEventListener('click', () => windowAction('toggle-maximize'));
 if (winCloseBtn) {
   winCloseBtn.addEventListener('click', () => {
     if (saving) return;
     windowAction('close');
   });
 }
-if (titlebarEl) {
-  titlebarEl.addEventListener('dblclick', (e) => {
-    if (e.target && e.target.closest && e.target.closest('.titlebar-controls')) return;
-    windowAction('toggle-maximize');
-  });
-}
-if (window.api && typeof window.api.onWindowState === 'function') {
-  window.api.onWindowState((state) => applyWindowState(state));
-}
+// شريط العنوان للتحريك فقط — النافذة ثابتة الحجم (لا تكبير/استعادة/نقر مزدوج)
 
 /* ------------------------------- التحديثات ------------------------------- */
 
@@ -161,7 +144,7 @@ function setUpdateButton(label, phase, primary = false) {
   updatePhase = phase;
   updateBtn.textContent = label;
   updateBtn.classList.toggle('primary', !!primary);
-  updateBtn.disabled = phase === 'checking' || phase === 'downloading';
+  updateBtn.disabled = phase === 'checking' || phase === 'downloading' || phase === 'installing';
 }
 
 async function loadVersion() {
@@ -239,11 +222,21 @@ if (window.api.onUpdateStatus) {
         'ok'
       );
       setUpdateButton('إعادة التشغيل والتثبيت', 'ready', true);
+    } else if (s.type === 'installing') {
+      updateBar.hidden = true;
+      setUpdateStatus(
+        `عم نثبّت التحديث${s.version ? ` ${s.version}` : ''}… البرنامج رح يعيد التشغيل.`,
+        'ok'
+      );
+      updateBtn.textContent = 'عم نثبّت…';
+      updateBtn.disabled = true;
+      updateBtn.classList.add('primary');
+      updatePhase = 'installing';
     } else if (s.type === 'error') {
       updateBar.hidden = true;
       setUpdateStatus(s.message || 'تعذّر التحديث.', 'err');
-      if (updatePhase === 'downloading') {
-        setUpdateButton('إعادة المحاولة', 'available', true);
+      if (updatePhase === 'downloading' || updatePhase === 'installing') {
+        setUpdateButton('إعادة المحاولة', latestVersion ? 'available' : 'idle', !!latestVersion);
       }
     }
   });
@@ -593,6 +586,127 @@ if (resetShortcutsBtn) {
 
 /* --------------------------------- الصيغ --------------------------------- */
 
+function clearDragMarks() {
+  document.querySelectorAll('.is-dragging, .is-drop-target').forEach((el) => {
+    el.classList.remove('is-dragging', 'is-drop-target');
+  });
+}
+
+function attachDragSource(el, id) {
+  el.draggable = true;
+  el.setAttribute('draggable', 'true');
+  el.addEventListener('dragstart', (e) => {
+    if (saving || refreshing || recordingAction) {
+      e.preventDefault();
+      return;
+    }
+    draggingId = id;
+    try {
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', id);
+    } catch (_) {
+      /* تجاهل */
+    }
+    el.classList.add('is-dragging');
+  });
+  el.addEventListener('dragend', () => {
+    draggingId = '';
+    clearDragMarks();
+  });
+}
+
+function attachDropTarget(el, id) {
+  el.addEventListener('dragover', (e) => {
+    if (!draggingId) return;
+    e.preventDefault();
+    try {
+      e.dataTransfer.dropEffect = 'move';
+    } catch (_) {
+      /* تجاهل */
+    }
+    if (id !== draggingId) el.classList.add('is-drop-target');
+  });
+  el.addEventListener('dragleave', (e) => {
+    if (!e.relatedTarget || !el.contains(e.relatedTarget)) {
+      el.classList.remove('is-drop-target');
+    }
+  });
+  el.addEventListener('drop', (e) => {
+    if (!draggingId) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const fromId = draggingId;
+    draggingId = '';
+    clearDragMarks();
+    moveFormat(fromId, id);
+  });
+}
+
+function moveFormat(fromId, toId) {
+  if (saving || refreshing || recordingAction || !fromId || !toId || fromId === toId) return false;
+  const from = formats.findIndex((f) => f.id === fromId);
+  const to = formats.findIndex((f) => f.id === toId);
+  if (from < 0 || to < 0) return false;
+  const [moved] = formats.splice(from, 1);
+  formats.splice(to, 0, moved);
+  showError('');
+  render(formats);
+  persistOrder();
+  return true;
+}
+
+function persistOrder() {
+  const order = formats.map((f) => f.id);
+  if (!window.api || typeof window.api.reorderFormats !== 'function') return orderSave;
+  orderSave = orderSave.then(async () => {
+    try {
+      const res = await window.api.reorderFormats(order);
+      if (res && res.ok === false) {
+        showError(res.error || 'ما قدرنا نحفظ ترتيب الصيغ.');
+      }
+    } catch (_) {
+      showError('ما قدرنا نحفظ ترتيب الصيغ.');
+    }
+  });
+  return orderSave;
+}
+
+function renderMiniWheel() {
+  if (!miniWheelEl) return;
+  const live = formats.filter((f) => enabled.has(f.id));
+  const size = miniWheelEl.clientWidth || (window.innerWidth <= 600 ? 140 : 152);
+  const radius = Math.round(size * 0.355);
+  const n = live.length;
+  let html = `<div class="mini-wheel-hub"><span class="mini-wheel-count">${n}</span><span class="mini-wheel-unit">${n === 1 ? 'صيغة' : 'صيغ'}</span></div>`;
+  live.forEach((f, i) => {
+    const angle = ((-90 + (360 * i) / Math.max(1, n)) * Math.PI) / 180;
+    const x = Math.round(Math.cos(angle) * radius);
+    const y = Math.round(Math.sin(angle) * radius);
+    html += `<button type="button" class="mini-slice" draggable="true" data-id="${esc(f.id)}" style="--x:${x}px;--y:${y}px" title="اسحب لترتيب ${esc(f.label)}">${esc(f.label)}</button>`;
+  });
+  miniWheelEl.innerHTML = html;
+  miniWheelEl.querySelectorAll('.mini-slice').forEach((el) => {
+    attachDragSource(el, el.dataset.id);
+    attachDropTarget(el, el.dataset.id);
+  });
+}
+
+if (miniWheelEl && typeof ResizeObserver === 'function') {
+  let lastWheelSize = 0;
+  try {
+    const ro = new ResizeObserver(() => {
+      const w = miniWheelEl.clientWidth;
+      if (w && w !== lastWheelSize) {
+        lastWheelSize = w;
+        renderMiniWheel();
+      }
+    });
+    ro.observe(miniWheelEl);
+  } catch (_) {
+    /* تجاهل */
+  }
+}
+
 function refresh() {
   const n = enabled.size;
   if (n === 0) counter.textContent = 'ما في صيغ مختارة';
@@ -604,6 +718,7 @@ function refresh() {
   selectAllBtn.disabled = saving || refreshing;
   cancelBtn.disabled = saving || refreshing;
   refreshBtn.disabled = saving || refreshing;
+  renderMiniWheel();
   refreshShortcutsUI();
 }
 
@@ -617,7 +732,7 @@ function setEnabled(ids) {
 
 function render(items) {
   grid.innerHTML = '';
-  items.forEach((item, index) => {
+  items.forEach((item) => {
     const label = document.createElement('label');
     label.className = 'fmt';
     label.dataset.id = item.id;
@@ -631,16 +746,7 @@ function render(items) {
         </span>
         ${item.desc ? `<span class="fmt-desc">${esc(item.desc)}</span>` : ''}
       </span>
-      <span class="fmt-moves">
-        <button type="button" class="fmt-move" data-move="-1" title="تقديم"
-                aria-label="تقديم ${esc(item.label)}"${index === 0 ? ' disabled' : ''}>
-          <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 7.5 6 4l3.5 3.5"/></svg>
-        </button>
-        <button type="button" class="fmt-move" data-move="1" title="تأخير"
-                aria-label="تأخير ${esc(item.label)}"${index === items.length - 1 ? ' disabled' : ''}>
-          <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5"/></svg>
-        </button>
-      </span>`;
+      <span class="fmt-grip" aria-hidden="true"></span>`;
 
     const input = label.querySelector('input');
     input.addEventListener('change', () => {
@@ -650,27 +756,8 @@ function render(items) {
       refresh();
     });
 
-    label.querySelectorAll('.fmt-move').forEach((btn) => {
-      btn.addEventListener('mousedown', (e) => {
-        // ما نخلي الضغط على السهم يقلب اختيار الصيغة
-        e.preventDefault();
-        e.stopPropagation();
-      });
-      btn.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        if (saving || refreshing) return;
-        const delta = Number(btn.dataset.move);
-        const from = formats.findIndex((f) => f.id === item.id);
-        const to = from + delta;
-        if (from < 0 || to < 0 || to >= formats.length) return;
-        const [moved] = formats.splice(from, 1);
-        formats.splice(to, 0, moved);
-        showError('');
-        render(formats);
-      });
-    });
-
+    attachDragSource(label, item.id);
+    attachDropTarget(label, item.id);
     grid.appendChild(label);
   });
   refresh();
@@ -688,6 +775,7 @@ if (resetOrderBtn) {
     });
     showError('');
     render(formats);
+    persistOrder();
   });
 }
 
