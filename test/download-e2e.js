@@ -320,6 +320,14 @@ async function waitForEvent(logFile, events, timeout = 120000) {
     }
     assert(chips2.length === 6, `دولاب التنزيل فتح مرة تانية (${chips2.join(',')})`);
     await cdp2.eval(`document.querySelector('.chip[data-id="video1080"]').click(); true`);
+    const lowerUiState = await cdp2.eval(`(() => ({
+      cardHidden: document.getElementById('card').hidden,
+      hintHidden: document.getElementById('hint').hidden,
+    }))()`);
+    assert(
+      !!lowerUiState && lowerUiState.cardHidden === true && lowerUiState.hintHidden === true,
+      `لا توجد بطاقة تنزيل وسطية ولا شريط إلغاء سفلي (${JSON.stringify(lowerUiState)})`
+    );
     const progressMode = await waitForEvent(logFile2, ['download-progress-mode'], 30000);
     assert(!!progressMode && progressMode.hud === true, 'التنزيل بدأ ووضع الـ HUD انفعّل');
     const hudTarget = await findTarget('/ui/hud/index.html', 15000);
@@ -332,6 +340,9 @@ async function waitForEvent(logFile, events, timeout = 120000) {
           visible: document.getElementById('island').classList.contains('is-visible'),
           status: document.getElementById('island').dataset.status,
           title: document.getElementById('hudTitle').textContent,
+          fillWidth: document.getElementById('hudFill').style.width,
+          percent: document.getElementById('hudPercent').textContent,
+          detail: document.getElementById('hudDetail').textContent,
         }))()`)
       : null;
     assert(

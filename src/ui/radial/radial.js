@@ -228,11 +228,25 @@ function choose(targetId) {
   state = 'working';
   menu.hidden = true;
   hint.hidden = true;
+  if (mode === 'download') {
+    // التنزيل يستخدم الـ Dynamic Island العلوي فقط — لا بطاقة وسطية ولا شريط إلغاء سفلي
+    card.hidden = true;
+    hint.hidden = true;
+    hint.innerHTML = '';
+    window.api.pick(targetId);
+    return;
+  }
   showProgressCard(targetId);
   window.api.pick(targetId);
 }
 
 function showProgressCard(targetId) {
+  if (mode === 'download') {
+    card.hidden = true;
+    hint.hidden = true;
+    hint.innerHTML = '';
+    return;
+  }
   const item = payload.items.find((i) => i.id === targetId) || {};
   const label = item.label || '';
   const archiveDrop =
@@ -242,18 +256,13 @@ function showProgressCard(targetId) {
   card.hidden = false;
   mark.className = 'mark';
   mark.innerHTML = '<div class="spin"></div>';
-  cardTitle.textContent =
-    mode === 'download'
-      ? 'جارٍ التنزيل…'
-      : archiveDrop
-        ? 'جارٍ فك الضغط…'
-        : `جارٍ التحويل إلى ${label}…`;
+  cardTitle.textContent = archiveDrop
+    ? 'جارٍ فك الضغط…'
+    : `جارٍ التحويل إلى ${label}…`;
   cardFile.textContent =
-    mode === 'download'
-      ? (payload.host ? `من ${payload.host}` : '')
-      : payload.files && payload.files.length === 1
-        ? baseName(payload.files[0])
-        : '';
+    payload.files && payload.files.length === 1
+      ? baseName(payload.files[0])
+      : '';
   bar.hidden = false;
   barFill.style.width = '8%';
   cardMeta.hidden = true;
@@ -261,12 +270,7 @@ function showProgressCard(targetId) {
   list.hidden = true;
   list.innerHTML = '';
   cardActions.innerHTML = '';
-  if (mode === 'download') {
-    hint.hidden = false;
-    hint.innerHTML = '<kbd>Esc</kbd> لإلغاء التنزيل';
-  } else {
-    hint.hidden = true;
-  }
+  hint.hidden = true;
 }
 
 /* ------------------------------- أحداث السحب ------------------------------ */
@@ -385,15 +389,11 @@ window.api.onWheelMouseUp(() => {
 /* ------------------------------ بطاقة النتيجة ----------------------------- */
 
 window.api.onProgress((p) => {
-  if (state !== 'working') return;
+  if (state !== 'working' || mode === 'download') return;
   const total = p.total || 1;
 
   if (typeof p.percent === 'number' && p.percent >= 0) {
     barFill.style.width = `${Math.max(4, Math.min(100, Math.round(p.percent)))}%`;
-    if (mode === 'download') {
-      cardTitle.textContent =
-        p.percent > 0 ? `جارٍ التنزيل… ${Math.round(p.percent)}%` : 'جارٍ التنزيل…';
-    }
   } else {
     const frac = Math.min(1, (p.done + (p.done < total ? 0.35 : 0)) / total);
     barFill.style.width = `${Math.max(8, Math.round(frac * 100))}%`;
@@ -418,6 +418,11 @@ window.api.onProgress((p) => {
 });
 
 window.api.onDone((res) => {
+  if (mode === 'download') {
+    card.hidden = true;
+    hint.hidden = true;
+    return;
+  }
   state = 'done';
   clearTimeout(autoCloseTimer);
 
@@ -459,6 +464,11 @@ window.api.onDone((res) => {
 });
 
 window.api.onError((e) => {
+  if (mode === 'download') {
+    card.hidden = true;
+    hint.hidden = true;
+    return;
+  }
   state = 'done';
   clearTimeout(autoCloseTimer);
   mark.className = 'mark err';

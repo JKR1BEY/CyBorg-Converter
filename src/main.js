@@ -19,7 +19,7 @@ const {
 const {
   DOWNLOAD_TARGETS, downloadTarget, extractUrl, hostOf, safeFileBase, fetchTitle, downloadVideo,
 } = require('./download');
-const { HUD_WINDOW, computeHudBounds, clampPercent } = require('./hud');
+const { HUD_WINDOW, computeHudBounds, clampPercent, formatDownloadDetail } = require('./hud');
 const { pdfPageCount } = require('./engine/pdf');
 const { renderHtmlToPdf } = require('./print');
 const { FileProbe } = require('./fileprobe');
@@ -487,9 +487,15 @@ function ensureHud() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
+      backgroundThrottling: false,
     },
   });
 
+  try {
+    hudWin.setFocusable(false);
+  } catch (_) {
+    /* تجاهل */
+  }
   hudWin.setAlwaysOnTop(true, 'screen-saver');
   hudWin.setMenu(null);
   hudWin.setIgnoreMouseEvents(true, { forward: true });
@@ -616,9 +622,11 @@ function setOverlayClickThrough(enabled) {
   }
 }
 
-/** Esc عالمي وقت التنزيل بس — حتى لو النافذة شفافة للنقرات وما عليها تركيز */
+/** Esc عالمي وقت التنزيل بس — احتياط فقط لو خطاف الماوس/الكيبورد غير جاهز */
 function registerDownloadEscape() {
   if (downloadEscapeRegistered) return;
+  // إذا uIOhook شغّال، هو بيسمع Esc بدون ما يبتلعه من البرامج والألعاب الأخرى
+  if (hookInfo && hookInfo.ready) return;
   try {
     const ok = globalShortcut.register('Escape', () => abortCurrentDownload('escape-global'));
     downloadEscapeRegistered = !!ok;
@@ -1098,6 +1106,8 @@ async function runDownloadJob(url, targetId, point) {
   currentJob = `download:${targetId}`;
   keepOpen = false;
   clearTimeout(hideTimer);
+  // نتأكد إنه طبقة الدولاب السفلية مخفية تماماً — الـ Dynamic Island العلوي فقط يظهر أثناء التنزيل
+  hideOverlay();
   const controller = new AbortController();
   downloadAbort = controller;
   registerDownloadEscape();
@@ -1133,8 +1143,8 @@ async function runDownloadJob(url, targetId, point) {
     savePrefs();
 
     const fileName = path.basename(dest.outFile);
-    showHud(
-      {
+    if (hudWin && !hudWin.isDestroyed() && hudWin.isVisible()) {
+      updateHud({
         status: 'downloading',
         title: 'جارٍ تنزيل الفيديو…',
         sub: label || hostOf(url),
@@ -1142,9 +1152,21 @@ async function runDownloadJob(url, targetId, point) {
         percent: 0,
         indeterminate: true,
         canCancel: true,
-      },
-      point
-    );
+      });
+    } else {
+      showHud(
+        {
+          status: 'downloading',
+          title: 'جارٍ تنزيل الفيديو…',
+          sub: label || hostOf(url),
+          detail: fileName,
+          percent: 0,
+          indeterminate: true,
+          canCancel: true,
+        },
+        point
+      );
+    }
 
     setTimeout(() => {
       testLog('download-progress-mode', {
@@ -1154,19 +1176,46 @@ async function runDownloadJob(url, targetId, point) {
       });
     }, 80);
 
+    let lastSentAt = 0;
+    let lastSentPct = -1;
+    let lastSentStage = '';
+    let lastSentNote = '';
+
     const result = await downloadVideo({
       url,
       outFile: dest.outFile,
       targetId,
       signal: controller.signal,
       onProgress: (p) => {
-        const pct = clampPercent(p && p.percent);
-        const hasPct = Number.isFinite(Number(p && p.percent)) && Number(p.percent) > 0;
+        if (!p) return;
+        const pct = clampPercent(p.percent);
+        const hasPct = !!p.hasProgress || (Number.isFinite(Number(p.percent)) && Number(p.percent) > 0);
+        const stage = p.stage || 'downloading';
+        const note = p.note || '';
+        const now = Date.now();
+        const important =
+          stage !== lastSentStage ||
+          note !== lastSentNote ||
+          pct >= 99.9 ||
+          Math.abs(pct - lastSentPct) >= 0.5 ||
+          now - lastSentAt >= 80;
+        if (!important) return;
+        lastSentAt = now;
+        lastSentPct = pct;
+        lastSentStage = stage;
+        lastSentNote = note;
+
+        const detail = formatDownloadDetail({
+          note,
+          speed: p.speed,
+          eta: p.eta,
+          fileName: p.file ? path.basename(p.file) : fileName,
+        });
         updateHud({
           status: 'downloading',
-          title: (p && p.title) || 'جارٍ تنزيل الفيديو…',
+          title: p.title || 'جارٍ تنزيل الفيديو…',
           sub: label || hostOf(url),
-          detail: (p && p.message) || fileName,
+          detail: detail || fileName,
           percent: pct,
           indeterminate: !hasPct,
           canCancel: true,

@@ -43,8 +43,24 @@ function clampPercent(value) {
   return Math.max(0, Math.min(100, n));
 }
 
+/**
+ * يبني سطر التفاصيل داخل الـ Dynamic Island من بيانات التنزيل الفعلية
+ * (المرحلة/الدمج، السرعة، الوقت المتبقي، أو اسم الملف).
+ */
+function formatDownloadDetail({ note = '', speed = '', eta = '', fileName = '' } = {}) {
+  const cleanNote = String(note || '').trim();
+  if (cleanNote) return cleanNote;
+  const cleanSpeed = String(speed || '').trim();
+  const cleanEta = String(eta || '').trim();
+  if (cleanSpeed && cleanEta) return `${cleanSpeed} · باقي ${cleanEta}`;
+  if (cleanSpeed) return cleanSpeed;
+  if (cleanEta) return `باقي ${cleanEta}`;
+  return String(fileName || '').trim();
+}
+
 module.exports = {
   HUD_WINDOW,
   computeHudBounds,
   clampPercent,
+  formatDownloadDetail,
 };

@@ -58,21 +58,35 @@ function render(state) {
     hudMeta.hidden = true;
   }
 
-  const pct = Math.max(0, Math.min(100, Math.round(Number(state.percent) || 0)));
-  if (status === 'downloading' && !state.indeterminate) {
-    hudPercent.textContent = `${pct}%`;
+  const pctRaw = Math.max(0, Math.min(100, Number(state.percent) || 0));
+  const pct = Math.round(pctRaw);
+  const showPct =
+    (status === 'downloading' && !state.indeterminate) ||
+    status === 'done';
+  if (showPct) {
+    hudPercent.textContent = `${status === 'done' ? 100 : pct}%`;
     hudPercent.hidden = false;
   } else {
     hudPercent.textContent = '';
     hudPercent.hidden = true;
   }
 
-  hudFill.style.width = `${status === 'done' || status === 'error' ? 100 : pct}%`;
+  hudFill.style.width = `${status === 'done' || status === 'error' ? 100 : pctRaw.toFixed(1)}%`;
 
   currentFilePath = state.filePath || '';
-  btnCancel.hidden = !(status === 'preparing' || status === 'downloading');
-  btnOpen.hidden = !(status === 'done' && currentFilePath);
-  btnClose.hidden = !(status === 'done' || status === 'error');
+  const showCancel = status === 'preparing' || status === 'downloading';
+  const showOpen = status === 'done' && !!currentFilePath;
+  const showClose = status === 'done' || status === 'error';
+  const actionsChanged =
+    btnCancel.hidden !== !showCancel ||
+    btnOpen.hidden !== !showOpen ||
+    btnClose.hidden !== !showClose;
+  btnCancel.hidden = !showCancel;
+  btnOpen.hidden = !showOpen;
+  btnClose.hidden = !showClose;
+  if (actionsChanged) {
+    setInteractive(false);
+  }
 }
 
 /* نفعّل استقبال النقر فقط لما المؤشر يكون فوق زر ظاهر من أزرار الإجراء */

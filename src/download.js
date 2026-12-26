@@ -450,6 +450,8 @@ function downloadVideo({ url, outFile: outFileInput, outDir: outDirInput, target
     let speed = '';
     let eta = '';
     let note = '';
+    let stage = 'downloading';
+    let hasProgress = false;
     let aborted = false;
     let abortListener = null;
     let settled = false;
@@ -458,7 +460,7 @@ function downloadVideo({ url, outFile: outFileInput, outDir: outDirInput, target
     const emit = () => {
       if (typeof onProgress !== 'function') return;
       try {
-        onProgress({ percent, title, file: outFileDone, speed, eta, note });
+        onProgress({ percent, title, file: outFileDone, speed, eta, note, stage, hasProgress });
       } catch (_) {
         /* تجاهل */
       }
@@ -475,6 +477,8 @@ function downloadVideo({ url, outFile: outFileInput, outDir: outDirInput, target
       if (fcOut) {
         outFileDone = normalizePath(fcOut[1].trim());
         percent = 100;
+        hasProgress = true;
+        stage = 'done';
         note = '';
         speed = '';
         eta = '';
@@ -484,7 +488,10 @@ function downloadVideo({ url, outFile: outFileInput, outDir: outDirInput, target
       const dl = /^\[download\]\s+(\d{1,3}(?:\.\d+)?)%/.exec(line);
       if (dl) {
         percent = Math.min(99.9, parseFloat(dl[1]));
-        const sp = /\bat\s+([0-9.]+\s*[KMG]iB\/s)/i.exec(line);
+        hasProgress = true;
+        stage = 'downloading';
+        note = '';
+        const sp = /\bat\s+([0-9.]+\s*[KMG]?i?B\/s)/i.exec(line);
         if (sp) speed = sp[1].replace(/\s+/g, ' ');
         const et = /\bETA\s+([0-9:]+)/i.exec(line);
         if (et) eta = et[1];
@@ -494,7 +501,9 @@ function downloadVideo({ url, outFile: outFileInput, outDir: outDirInput, target
       const merge = /^\[Merger\]\s+Merging formats into\s+"?([^"]+)"?/.exec(line);
       if (merge) {
         outFileDone = normalizePath(merge[1].trim());
-        percent = 100;
+        percent = 99;
+        hasProgress = true;
+        stage = 'merging';
         speed = '';
         eta = '';
         note = 'جارٍ دمج الفيديو والصوت…';
@@ -505,8 +514,14 @@ function downloadVideo({ url, outFile: outFileInput, outDir: outDirInput, target
       if (destLine) {
         outFileDone = normalizePath(destLine[1].trim());
         if (/^\[ExtractAudio\]/.test(line)) {
+          stage = 'converting';
+          percent = 99;
+          hasProgress = true;
           note = 'جارٍ تحويل الصوت إلى MP3…';
+          speed = '';
+          eta = '';
         } else {
+          stage = 'downloading';
           note = '';
           speed = '';
           eta = '';
