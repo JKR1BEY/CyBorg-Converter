@@ -203,6 +203,12 @@ function readPrefs() {
     const scdp = connect(st.webSocketDebuggerUrl);
     await scdp.ready;
     await sleep(400);
+    // ننتظر ما تخلص قراءة الإعدادات وترسم الصيغ (القراءة عبر IPC غير متزامنة)
+    for (let i = 0; i < 40; i += 1) {
+      const n = await scdp.eval(`document.querySelectorAll('.fmt').length`);
+      if (n === 10) break;
+      await sleep(150);
+    }
     const settingsUi = await scdp.eval(`(() => {
       const tb = document.getElementById('titlebar');
       const tr = tb ? tb.getBoundingClientRect() : null;
@@ -240,10 +246,16 @@ function readPrefs() {
             return el ? Math.round(el.getBoundingClientRect().left) : -1;
           }),
         } : null,
-        miniWheel: (() => {
-          const w = document.getElementById('miniWheel');
-          const ids = w ? [...w.querySelectorAll('.mini-slice')].map((el) => el.dataset.id) : [];
-          return { ids, allDraggable: ids.length > 0 && [...w.querySelectorAll('.mini-slice')].every((el) => el.draggable) };
+        wheelPreview: (() => {
+          const eye = document.getElementById('previewWheelBtn');
+          const modal = document.getElementById('wheelPreviewModal');
+          const er = eye ? eye.getBoundingClientRect() : null;
+          return {
+            hasEye: !!eye,
+            eyeVisible: !!er && er.width > 0 && er.height > 0,
+            noMiniWheel: !document.getElementById('miniWheel'),
+            modalHidden: !!(modal && modal.hidden),
+          };
         })(),
       };
     })()`);
@@ -292,7 +304,26 @@ function readPrefs() {
     assert(!fixedBefore.maxBtn, 'زر التكبير غير موجود (نافذة ثابتة)');
     assert(!fixedBefore.maxed && !fixedAfter.maxed, 'النافذة ما بتتكبّر');
     assert(Math.abs(fixedAfter.w - fixedBefore.w) <= 2 && Math.abs(fixedAfter.h - fixedBefore.h) <= 2, `الحجم ثابت بعد dblclick (${fixedAfter.w}×${fixedAfter.h})`);
-    assert(settingsUi.miniWheel && settingsUi.miniWheel.ids && settingsUi.miniWheel.ids.length === 2 && settingsUi.miniWheel.allDraggable, `الدولاب المصغّر ظاهر وبعرض المختار (${settingsUi.miniWheel && settingsUi.miniWheel.ids.join(',')})`);
+    assert(
+      settingsUi.wheelPreview && settingsUi.wheelPreview.hasEye && settingsUi.wheelPreview.eyeVisible &&
+        settingsUi.wheelPreview.noMiniWheel && settingsUi.wheelPreview.modalHidden,
+      `أيقونة معاينة الدولاب ظاهرة والمعاينة مغلقة ابتدائياً (${JSON.stringify(settingsUi.wheelPreview)})`
+    );
+    const previewUi = await scdp.eval(`(() => {
+      const modal = document.getElementById('wheelPreviewModal');
+      document.getElementById('previewWheelBtn').click();
+      const open = !!(modal && !modal.hidden);
+      const slices = [...document.querySelectorAll('.full-slice')];
+      const ids = slices.map((el) => el.dataset.id);
+      const allDraggable = ids.length > 0 && slices.every((el) => el.draggable);
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      const closed = !!(modal && modal.hidden);
+      return { open, ids, allDraggable, closed };
+    })()`);
+    assert(
+      previewUi.open && previewUi.ids.join(',') === 'pdf,zip' && previewUi.allDraggable && previewUi.closed,
+      `معاينة الدولاب الكامل تعرض المختار وتنسكّر بـ Esc (${JSON.stringify(previewUi)})`
+    );
 
     const picked = await scdp.eval(`(() => {
       const set = (id, on) => {
@@ -324,7 +355,12 @@ function readPrefs() {
       await new Promise((r) => setTimeout(r, 250));
       const order = [...document.querySelectorAll('.fmt')].map((el) => el.dataset.id);
       const checked = [...document.querySelectorAll('.fmt input:checked')].map((i) => i.dataset.id);
-      const wheel = [...document.querySelectorAll('.mini-slice')].map((el) => el.dataset.id);
+      const wheel = (() => {
+        document.getElementById('previewWheelBtn').click();
+        const ids = [...document.querySelectorAll('.full-slice')].map((el) => el.dataset.id);
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        return ids;
+      })();
       const hasMoves = !!document.querySelector('[data-move]');
       return { order, checked, wheel, hasMoves };
     })()`);
@@ -335,7 +371,7 @@ function readPrefs() {
     );
     assert(
       reordered.checked.join(',') === 'mp3,png' && reordered.wheel.join(',') === 'mp3,png',
-      `الدولاب المصغّر والاختيار تبعوا الترتيب فوراً (${reordered.checked.join(',')} / ${reordered.wheel.join(',')})`
+      `الدولاب الكامل والاختيار تبعوا الترتيب فوراً (${reordered.checked.join(',')} / ${reordered.wheel.join(',')})`
     );
     const prefsDuringDrag = readPrefs();
     assert(

@@ -23,6 +23,9 @@ contextBridge.exposeInMainWorld('api', {
   onShow(cb) {
     ipcRenderer.on('overlay:show', (_e, d) => cb(d));
   },
+  onHide(cb) {
+    ipcRenderer.on('overlay:hide', () => cb());
+  },
   pick(targetId) {
     ipcRenderer.send('overlay:pick', targetId);
   },

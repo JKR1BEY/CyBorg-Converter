@@ -71,7 +71,6 @@ let overlayClickThrough = false;
 let downloadEscapeRegistered = false;
 let hudWin = null;
 let hudState = { status: 'idle', hidden: true };
-let hudInteractive = false;
 let hudAutoHideTimer = null;
 let hudBoundsKey = '';
 let updateCheckResult = null;
@@ -94,26 +93,71 @@ function testLog(event, data = {}) {
    ليش الدولاب ما فتح إذا صارت مشكلة على جهاز المستخدم. */
 
 const diagFilePath = () => path.join(app.getPath('userData'), 'diagnostics.log');
+const fsp = fs.promises;
 let diagWrites = 0;
+let diagQueue = [];
+let diagWriting = false;
+let diagTrimming = false;
+let diagNextTrim = 100;
 
-function trimDiag() {
+/** قص سجل التشخيص بدون أي قراءة/كتابة متزامنة على خيط الواجهة */
+async function trimDiagAsync() {
+  diagTrimming = true;
   try {
-    const st = fs.statSync(diagFilePath());
+    const file = diagFilePath();
+    const st = await fsp.stat(file);
     if (st.size > 512 * 1024) {
-      const buf = fs.readFileSync(diagFilePath());
-      fs.writeFileSync(diagFilePath(), buf.subarray(buf.length - 256 * 1024));
+      const buf = await fsp.readFile(file);
+      await fsp.writeFile(file, buf.subarray(buf.length - 256 * 1024));
     }
+  } catch (_) {
+    /* تجاهل */
+  } finally {
+    diagTrimming = false;
+  }
+}
+
+function flushDiagQueue() {
+  if (diagWriting || diagTrimming || !diagQueue.length) return;
+  diagWriting = true;
+  const batch = diagQueue.join('');
+  diagQueue = [];
+  const file = diagFilePath();
+  // mkdir + append غير متزامنين حتى ما نعلّق خيط الواجهة أو خطاف الإدخال
+  fs.mkdir(path.dirname(file), { recursive: true }, () => {
+    fs.appendFile(file, batch, () => {
+      diagWriting = false;
+      if (diagWrites >= diagNextTrim) {
+        diagNextTrim = diagWrites + 100;
+        trimDiagAsync().finally(() => {
+          if (diagQueue.length) setImmediate(flushDiagQueue);
+        });
+      } else if (diagQueue.length) {
+        setImmediate(flushDiagQueue);
+      }
+    });
+  });
+}
+
+function diag(event, data = {}) {
+  try {
+    diagQueue.push(`${JSON.stringify({ t: new Date().toISOString(), event, ...data })}\n`);
+    diagWrites += 1;
+    if (diagQueue.length > 400) diagQueue.splice(0, diagQueue.length - 400);
+    if (!diagWriting && !diagTrimming) setImmediate(flushDiagQueue);
   } catch (_) {
     /* تجاهل */
   }
 }
 
-function diag(event, data = {}) {
+/** تفريغ آخر أسطر السجل عند الخروج فقط */
+function flushDiagSync() {
   try {
-    fs.mkdirSync(path.dirname(diagFilePath()), { recursive: true });
-    fs.appendFileSync(diagFilePath(), `${JSON.stringify({ t: new Date().toISOString(), event, ...data })}\n`);
-    diagWrites += 1;
-    if (diagWrites % 100 === 0) trimDiag();
+    if (!diagQueue.length) return;
+    const file = diagFilePath();
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.appendFileSync(file, diagQueue.join(''));
+    diagQueue = [];
   } catch (_) {
     /* تجاهل */
   }
@@ -426,36 +470,34 @@ function ensureOverlay() {
   overlayWin.on('closed', () => {
     overlayWin = null;
     overlayMode = null;
+    overlayClickThrough = false;
   });
 
   return overlayWin;
 }
 
-/** إخفاء نافذة الـ Dynamic Island وإعادة الشفافية الكاملة للنقرات */
-function setHudClickThrough(clickThrough) {
-  const nextClickThrough = !!clickThrough;
-  const nextInteractive = !nextClickThrough;
-  if (hudWin && !hudWin.isDestroyed()) {
-    try {
-      hudWin.setIgnoreMouseEvents(nextClickThrough, { forward: true });
-    } catch (_) {
-      /* تجاهل */
-    }
+/**
+ * الـ Dynamic Island للعرض فقط: نضمن دايماً إنه غير قابل للتركيز وشفاف لكل النقرات
+ * (WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_LAYERED) حتى
+ * ما يحجب أي نقرة أو يسحب التركيز من أي برنامج تاني أثناء تنزيل الفيديو.
+ */
+function enforceHudClickThrough() {
+  if (!hudWin || hudWin.isDestroyed()) return;
+  try {
+    hudWin.setFocusable(false);
+  } catch (_) {
+    /* تجاهل */
   }
-  if (hudInteractive !== nextInteractive) {
-    hudInteractive = nextInteractive;
-    testLog('hud-clickthrough', { clickThrough: nextClickThrough });
-    diag('hud-clickthrough', { clickThrough: nextClickThrough });
+  try {
+    hudWin.setIgnoreMouseEvents(true, { forward: true });
+  } catch (_) {
+    /* تجاهل */
   }
 }
 
 function scheduleHudAutoHide(ms = 6000) {
   clearTimeout(hudAutoHideTimer);
   hudAutoHideTimer = setTimeout(() => {
-    if (hudInteractive) {
-      scheduleHudAutoHide(1500);
-      return;
-    }
     hideHud();
   }, ms);
 }
@@ -510,7 +552,6 @@ function ensureHud() {
 
   hudWin.on('closed', () => {
     hudWin = null;
-    hudInteractive = false;
     hudBoundsKey = '';
   });
 
@@ -540,20 +581,28 @@ function showHud(state, point) {
   const win = ensureHud();
   positionHud(point);
   hudState = { ...state, hidden: false };
-  setHudClickThrough(true);
+  enforceHudClickThrough();
 
   const deliver = () => {
     if (!hudWin || hudWin.isDestroyed()) return;
     sendHudState();
     try {
+      hudWin.setFocusable(false);
+      hudWin.setIgnoreMouseEvents(true, { forward: true });
       hudWin.setAlwaysOnTop(true, 'screen-saver');
-      hudWin.setIgnoreMouseEvents(!hudInteractive, { forward: true });
       hudWin.showInactive();
+      hudWin.setIgnoreMouseEvents(true, { forward: true });
       if (typeof hudWin.moveTop === 'function') hudWin.moveTop();
     } catch (_) {
       /* تجاهل */
     }
-    testLog('hud-show', { status: hudState.status, bounds: win.getBounds() });
+    testLog('hud-show', {
+      status: hudState.status,
+      bounds: win.getBounds(),
+      focused: win.isFocused(),
+      clickThrough: true,
+    });
+    testLog('hud-clickthrough', { clickThrough: true });
     diag('hud-show', { status: hudState.status });
   };
 
@@ -572,7 +621,7 @@ function updateHud(patch) {
 function hideHud() {
   clearTimeout(hudAutoHideTimer);
   hudState = { status: 'idle', hidden: true };
-  setHudClickThrough(true);
+  enforceHudClickThrough();
   sendHudState();
   if (hudWin && !hudWin.isDestroyed()) {
     try {
@@ -588,10 +637,11 @@ function hideHud() {
 /** وضع الإلغاء/الإلغاء الجزئي للتنزيل الحالي */
 function abortCurrentDownload(source) {
   if (!currentJob || !String(currentJob).startsWith('download:')) return false;
+  if (!downloadAbort || downloadAbort.signal.aborted) return false;
   diag('download-abort-request', { source, job: currentJob });
   testLog('download-abort-request', { source });
   try {
-    if (downloadAbort) downloadAbort.abort();
+    downloadAbort.abort();
   } catch (_) {
     /* تجاهل */
   }
@@ -649,8 +699,36 @@ function unregisterDownloadEscape() {
 
 function hideOverlay() {
   clearTimeout(hideTimer);
-  if (overlayWin && !overlayWin.isDestroyed()) overlayWin.hide();
-  if (overlayClickThrough) setOverlayClickThrough(false);
+  if (overlayWin && !overlayWin.isDestroyed()) {
+    try {
+      overlayWin.webContents.send('overlay:hide');
+    } catch (_) {
+      /* تجاهل */
+    }
+    // نمنع بقاء الطبقة الشفافة فوق النوافذ أو اعتراض النقرات/التركيز وهي مخفية
+    try {
+      overlayWin.setIgnoreMouseEvents(true, { forward: true });
+    } catch (_) {
+      /* تجاهل */
+    }
+    try {
+      overlayWin.setFocusable(false);
+      overlayWin.blur();
+    } catch (_) {
+      /* تجاهل */
+    }
+    try {
+      overlayWin.setAlwaysOnTop(false);
+    } catch (_) {
+      /* تجاهل */
+    }
+    try {
+      overlayWin.hide();
+    } catch (_) {
+      /* تجاهل */
+    }
+  }
+  overlayClickThrough = false;
   unregisterDownloadEscape();
   diag('hide', { mode: overlayMode, job: currentJob || null });
   testLog('hide', { mode: overlayMode });
@@ -710,8 +788,10 @@ function showOverlay(mode, files, point, extra = {}) {
   const send = () => {
     if (!overlayWin || overlayWin.isDestroyed()) return;
     overlayWin.webContents.send('overlay:show', pending);
-    // نأكّد إنه الطبقة فوق كل النوافذ كل مرة (ممكن الويندوز ينزّلها بعد الإخفاء)
+    // نرجّع استقبال النقرات والتركيز لما الدولاب يفتح فعلاً
     try {
+      overlayWin.setIgnoreMouseEvents(false);
+      overlayWin.setFocusable(true);
       overlayWin.setAlwaysOnTop(true, 'screen-saver');
     } catch (_) {
       /* تجاهل */
@@ -819,9 +899,16 @@ async function countPlannedOutputs(files, targetId) {
   return files.length;
 }
 
-/** نعرض نافذة النظام بدون ما تختفي ورا طبقة الدولاب */
-async function showNativeDialog(kind, options) {
-  const win = overlayWin && !overlayWin.isDestroyed() ? overlayWin : null;
+/** نعرض نافذة النظام بدون ما تختفي ورا طبقة الدولاب — وما نربطها بنافذة مخفية أو أثناء التنزيل */
+async function showNativeDialog(kind, options, opts = {}) {
+  const allowParent = opts.useOverlayParent !== false;
+  const canUseOverlayParent =
+    allowParent &&
+    !String(currentJob || '').startsWith('download:') &&
+    overlayWin &&
+    !overlayWin.isDestroyed() &&
+    overlayWin.isVisible();
+  const win = canUseOverlayParent ? overlayWin : null;
   let wasOnTop = false;
   if (win) {
     try {
@@ -839,7 +926,14 @@ async function showNativeDialog(kind, options) {
     }
     return kind === 'save' ? await dialog.showSaveDialog(options) : await dialog.showOpenDialog(options);
   } finally {
-    if (win && !win.isDestroyed() && wasOnTop) {
+    if (
+      win &&
+      !win.isDestroyed() &&
+      wasOnTop &&
+      win.isVisible() &&
+      overlayMode !== null &&
+      !String(currentJob || '').startsWith('download:')
+    ) {
       try {
         win.setAlwaysOnTop(true, 'screen-saver');
         if (typeof win.moveTop === 'function') win.moveTop();
@@ -1081,15 +1175,19 @@ async function askVideoDestination(url, targetId, signal) {
     return { outFile: defaultPath, dir };
   }
 
-  const res = await showNativeDialog('save', {
-    title: 'حفظ الفيديو — غيّر الاسم أو المجلد',
-    buttonLabel: 'تنزيل',
-    defaultPath,
-    filters:
-      ext === 'mp3'
-        ? [{ name: 'صوت MP3', extensions: ['mp3'] }]
-        : [{ name: 'فيديو MP4', extensions: ['mp4'] }],
-  });
+  const res = await showNativeDialog(
+    'save',
+    {
+      title: 'حفظ الفيديو — غيّر الاسم أو المجلد',
+      buttonLabel: 'تنزيل',
+      defaultPath,
+      filters:
+        ext === 'mp3'
+          ? [{ name: 'صوت MP3', extensions: ['mp3'] }]
+          : [{ name: 'فيديو MP4', extensions: ['mp4'] }],
+    },
+    { useOverlayParent: false }
+  );
 
   if (res.canceled || !res.filePath) {
     diag('download-cancel', {});
@@ -1169,9 +1267,21 @@ async function runDownloadJob(url, targetId, point) {
     }
 
     setTimeout(() => {
+      let focused = false;
+      let focusable = false;
+      try {
+        focused = hudWin && !hudWin.isDestroyed() ? hudWin.isFocused() : false;
+        focusable =
+          hudWin && !hudWin.isDestroyed() && typeof hudWin.isFocusable === 'function'
+            ? hudWin.isFocusable()
+            : false;
+      } catch (_) {
+        /* تجاهل */
+      }
       testLog('download-progress-mode', {
-        clickThrough: !hudInteractive,
-        focused: hudWin && !hudWin.isDestroyed() ? hudWin.isFocused() : false,
+        clickThrough: true,
+        focused,
+        focusable,
         hud: true,
       });
     }, 80);
@@ -1756,9 +1866,10 @@ function startGestureWatcher() {
     });
 
     hook.on('keydown', (e) => {
-      // Esc وقت تنزيل الفيديو = إلغاء فوري (حتى لو الطبقة مو عليها تركيز)
-      if (e.keycode === 1) {
-        if (abortCurrentDownload('hook-escape')) return;
+      // Esc وقت تنزيل الفيديو = إلغاء فوري بدون ما نعلّق خيط الخطاف
+      if (e.keycode === 1 && currentJob && String(currentJob).startsWith('download:')) {
+        setImmediate(() => abortCurrentDownload('hook-escape'));
+        return;
       }
       if (capturePaused()) return;
       const mod = modifierFromKeycode(e.keycode);
@@ -2099,13 +2210,6 @@ function registerIpc() {
 
   ipcMain.handle('hud:ready', () => hudState);
 
-  ipcMain.on('hud:interactive', (_e, enabled) => {
-    setHudClickThrough(!enabled);
-    if (!enabled && (hudState.status === 'done' || hudState.status === 'error')) {
-      scheduleHudAutoHide(3500);
-    }
-  });
-
   ipcMain.on('hud:cancel', () => {
     abortCurrentDownload('hud-cancel');
   });
@@ -2116,14 +2220,21 @@ function registerIpc() {
 
   ipcMain.on('hud:reveal', (_e, filePath) => {
     const target = normalizePath(filePath);
-    if (target && fs.existsSync(target)) {
-      try {
-        shell.showItemInFolder(target);
-      } catch (_) {
-        /* تجاهل */
-      }
+    if (!target) {
+      hideHud();
+      return;
     }
-    hideHud();
+    fsp
+      .access(target)
+      .then(() => {
+        try {
+          shell.showItemInFolder(target);
+        } catch (_) {
+          /* تجاهل */
+        }
+      })
+      .catch(() => {})
+      .finally(() => hideHud());
   });
 
   /* ----------------------------- الإعدادات ----------------------------- */
@@ -2392,19 +2503,30 @@ function registerIpc() {
   ipcMain.on('app:reveal', (_e, filePath) => {
     const target = normalizePath(filePath);
     if (!target) return;
-    try {
-      // إذا الناتج مجلد (فك أرشيف) منفتحه مباشرة، وإلا منبرز الملف
-      if (fs.statSync(target).isDirectory()) {
-        Promise.resolve(shell.openPath(target)).catch((err) =>
-          reportError('app-reveal', err, { path: target, drive: driveLabel(target) })
-        );
-      } else {
-        shell.showItemInFolder(target);
-      }
-    } catch (err) {
-      diag('reveal-fallback', { path: target, drive: driveLabel(target), message: String(err && err.message) });
-      shell.showItemInFolder(target);
-    }
+    // إذا الناتج مجلد (فك أرشيف) منفتحه مباشرة، وإلا منبرز الملف — بدون فحص متزامن
+    fsp
+      .stat(target)
+      .then((st) => {
+        if (st.isDirectory()) {
+          Promise.resolve(shell.openPath(target)).catch((err) =>
+            reportError('app-reveal', err, { path: target, drive: driveLabel(target) })
+          );
+        } else {
+          shell.showItemInFolder(target);
+        }
+      })
+      .catch((err) => {
+        diag('reveal-fallback', {
+          path: target,
+          drive: driveLabel(target),
+          message: String((err && err.message) || err),
+        });
+        try {
+          shell.showItemInFolder(target);
+        } catch (_) {
+          /* تجاهل */
+        }
+      });
   });
 
   ipcMain.on('app:open', (_e, filePath) => {
@@ -2575,6 +2697,8 @@ if (!app.requestSingleInstanceLock()) {
 
   app.on('will-quit', () => {
     diag('quit', {});
+    clearTimeout(hudAutoHideTimer);
+    clearTimeout(hideTimer);
     try {
       if (downloadAbort) downloadAbort.abort();
     } catch (_) {
@@ -2589,6 +2713,7 @@ if (!app.requestSingleInstanceLock()) {
     globalShortcut.unregisterAll();
     stopGestureWatcher();
     fileProbe.stop();
+    flushDiagSync();
   });
 }
 

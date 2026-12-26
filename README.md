@@ -15,9 +15,9 @@
 
 | الملف | الاستعمال |
 |---|---|
-| `FileConverter-Setup-0.3.6.exe` | **موصى به** — بيثبّت البرنامج مرة وحدة على الجهاز، وبيفتح بسرعة لأن الملفات بتكون جاهزة على القرص. بيعمل اختصار على سطح المكتب وقائمة ابدأ. |
-| `FileConverter-Portable-0.3.6.exe` | للفلاشة/التنقل. بيفك نفسه بمجلد مؤقت **كل مرة** بتشغّله، فبدء التشغيل أبطأ. |
-| `FileConverter-NoInstall-0.3.6.zip` | **بدون تثبيت وبدون صلاحيات مسؤول** — فك الضغط مرة وحدة وشغّل `محوّل المفات.exe` من المجلد. |
+| `FileConverter-Setup-0.3.9.exe` | **موصى به** — بيثبّت البرنامج مرة وحدة على الجهاز، وبيفتح بسرعة لأن الملفات بتكون جاهزة على القرص. بيعمل اختصار على سطح المكتب وقائمة ابدأ. |
+| `FileConverter-Portable-0.3.9.exe` | للفلاشة/التنقل. بيفك نفسه بمجلد مؤقت **كل مرة** بتشغّله، فبدء التشغيل أبطأ. |
+| `FileConverter-NoInstall-0.3.9.zip` | **بدون تثبيت وبدون صلاحيات مسؤول** — فك الضغط مرة وحدة وشغّل `محوّل المفات.exe` من المجلد. |
 
 إذا ظهر خطأ NSIS أو طلب منك البرنامج صلاحيات مسؤول، استعمل نسخة **NoInstall** — هي ما بتفك ضغط ولا بتثبّت شي، فما بتحتاج مسؤول.
 
@@ -125,14 +125,14 @@
 
 ### نشر تحديث جديد
 
-1. غيّر `version` بملف `package.json` و `package-lock.json` (مثلاً `0.3.6`).
+1. غيّر `version` بملف `package.json` و `package-lock.json` (مثلاً `0.3.9`).
 2. شغّل `npm run dist`.
-3. اعمل **Release** جديد على GitHub بوسم `v0.3.6` ولازم يكون **Latest** (مش Draft ولا Pre-release).
+3. اعمل **Release** جديد على GitHub بوسم `v0.3.9` ولازم يكون **Latest** (مش Draft ولا Pre-release).
 4. ارفع من مجلد `dist` هالملفات:
-   - `FileConverter-Setup-0.3.6.exe`
-   - `FileConverter-Setup-0.3.6.exe.blockmap`
+   - `FileConverter-Setup-0.3.9.exe`
+   - `FileConverter-Setup-0.3.9.exe.blockmap`
    - `latest.yml`
-   - ويفضّل كمان رفع `FileConverter-Portable-0.3.6.exe` عشان نسخة Portable تقدر تتحدّث من داخل التطبيق.
+   - ويفضّل كمان رفع `FileConverter-Portable-0.3.9.exe` عشان نسخة Portable تقدر تتحدّث من داخل التطبيق.
 5. بعدها كل مستخدم مثبّت أو محمول بيشوف التحديث ويضغط زر واحد.
 
 > أول مرة بس: المستخدمين على 0.2.1 أو أقدم ما عندهم نظام التحديث، فلازم يثبّتوا 0.3.0 مرة وحدة.
@@ -202,8 +202,8 @@ node test/e2e-drive.js         # اختصارات التحويل على ملفا
 node test/e2e-explorer.js      # سحب حقيقي من مستكشف الملفات + رفض الفراغ (لازم جهاز فاضي)
 node test/e2e-settings.js      # الإعدادات محفوظة وبتنطبق بعد إعادة التشغيل
 node test/download-e2e.js      # دولاب التنزيل → تنزيل فيديو فعلي على التطبيق
-$env:APP_EXE='dist\FileConverter-Portable-0.3.6.exe'; node test/download-e2e.js   # النسخة المغلّفة
-$env:APP_EXE='dist\FileConverter-Portable-0.3.6.exe'; node test/e2e-drop.js   # النسخة المغلّفة
+$env:APP_EXE='dist\FileConverter-Portable-0.3.9.exe'; node test/download-e2e.js   # النسخة المغلّفة
+$env:APP_EXE='dist\FileConverter-Portable-0.3.9.exe'; node test/e2e-drop.js   # النسخة المغلّفة
 ```
 
 > اختبارات `e2e` بتحرّك الماوس فعلياً على الشاشة، فسكّر أي شي مهم وما تلمس الماوس/الكيبورد قبل ما تشغّلها.

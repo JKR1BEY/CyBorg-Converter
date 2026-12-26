@@ -117,6 +117,7 @@ function show(p) {
   card.style.top = `${y}px`;
 
   card.hidden = true;
+  veil.hidden = false;
   menu.hidden = false;
   hint.hidden = false;
   chipsEl.innerHTML = '';
@@ -229,7 +230,8 @@ function choose(targetId) {
   menu.hidden = true;
   hint.hidden = true;
   if (mode === 'download') {
-    // التنزيل يستخدم الـ Dynamic Island العلوي فقط — لا بطاقة وسطية ولا شريط إلغاء سفلي
+    // التنزيل يستخدم الـ Dynamic Island العلوي فقط — لا خلفية معتمة ولا بطاقة وسطية ولا شريط إلغاء سفلي
+    veil.hidden = true;
     card.hidden = true;
     hint.hidden = true;
     hint.innerHTML = '';
@@ -544,6 +546,24 @@ window.addEventListener('dragover', (e) => e.preventDefault());
 /* --------------------------------- التشغيل ------------------------------- */
 
 window.api.onShow((p) => show(p));
+if (window.api.onHide) {
+  window.api.onHide(() => {
+    clearTimeout(autoCloseTimer);
+    clearTimeout(noFilesTimer);
+    clearTimeout(wheelUpTimer);
+    noFilesTimer = null;
+    wheelUpTimer = null;
+    state = 'idle';
+    hovered = null;
+    sawFiles = false;
+    veil.hidden = true;
+    menu.hidden = true;
+    hint.hidden = true;
+    card.hidden = true;
+    hint.innerHTML = '';
+    document.body.classList.remove('drop-mode');
+  });
+}
 window.api.overlayReady().then((p) => {
   if (p) show(p);
 });

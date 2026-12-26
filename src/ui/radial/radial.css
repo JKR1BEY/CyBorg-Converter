@@ -1,5 +1,10 @@
 * { box-sizing: border-box; }
 
+/* لازم مهم حتى عناصر CSS-ها display:flex مثل .hint و.card ما تتجاهل خاصية hidden */
+[hidden] {
+  display: none !important;
+}
+
 html,
 body {
   margin: 0;

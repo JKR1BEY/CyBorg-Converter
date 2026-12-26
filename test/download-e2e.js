@@ -133,6 +133,109 @@ async function waitForEvent(logFile, events, timeout = 120000) {
   return null;
 }
 
+async function waitForHudEval(hudCdp, expression, predicate, timeout = 12000) {
+  const t0 = Date.now();
+  let value = null;
+  while (Date.now() - t0 < timeout) {
+    value = await hudCdp.eval(expression);
+    if (predicate(value)) return value;
+    await sleep(250);
+  }
+  return value;
+}
+
+function runPowerShell(script) {
+  const full = "$ProgressPreference = 'SilentlyContinue'\n" + script;
+  const encoded = Buffer.from(full, 'utf16le').toString('base64');
+  return execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
+    encoding: 'utf8',
+    windowsHide: true,
+    timeout: 30000,
+  });
+}
+
+/** كل نوافذ ويندوز العلوية الظاهرة: hwnd + الأنماط الموسّعة + العنوان (base64) */
+function visibleTopWindows() {
+  const script = `
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+Add-Type @"
+using System;
+using System.Text;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+public class FcWinProbe {
+  public delegate bool EnumProc(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr l);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] public static extern IntPtr GetWindowLongPtr(IntPtr h, int i);
+  public static List<string> All() {
+    var res = new List<string>();
+    EnumWindows((h, l) => {
+      if (!IsWindowVisible(h)) return true;
+      var sb = new StringBuilder(512);
+      GetWindowText(h, sb, 512);
+      string t = sb.ToString();
+      if (!string.IsNullOrEmpty(t)) {
+        long ex = GetWindowLongPtr(h, -20).ToInt64();
+        res.Add(h.ToInt64() + "|" + ex + "|" + Convert.ToBase64String(Encoding.UTF8.GetBytes(t)));
+      }
+      return true;
+    }, IntPtr.Zero);
+    return res;
+  }
+}
+"@
+[FcWinProbe]::All() | ForEach-Object { Write-Output $_ }
+`;
+  const out = runPowerShell(script);
+  return out
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .map((line) => {
+      const [hwnd, ex, titleB64] = line.split('|');
+      let title = '';
+      try {
+        title = Buffer.from(titleB64 || '', 'base64').toString('utf8');
+      } catch (_) {
+        title = '';
+      }
+      return { hwnd: Number(hwnd), ex: Number(ex), title };
+    });
+}
+
+function countDownloadProcesses(dirPart) {
+  const script = `
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$list = Get-CimInstance Win32_Process -Filter "Name='yt-dlp.exe' OR Name='ffmpeg.exe' OR Name='ffprobe.exe'" |
+  Where-Object { $_.CommandLine -and $_.CommandLine.Contains('${dirPart}') }
+Write-Output ("COUNT=" + @($list).Count)
+`;
+  const out = runPowerShell(script);
+  const m = /COUNT=(\d+)/.exec(out);
+  return m ? Number(m[1]) : -1;
+}
+
+/** ضغطة Esc حقيقية على مستوى النظام حتى يشوفها الخطاف العام (uiohook) */
+function sendSystemEscape() {
+  const script = `
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class FcKey {
+  [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+}
+"@
+[FcKey]::keybd_event(0x1B, 0, 0, [UIntPtr]::Zero)
+Start-Sleep -Milliseconds 60
+[FcKey]::keybd_event(0x1B, 0, 2, [UIntPtr]::Zero)
+Write-Output 'ESC_SENT'
+`;
+  const out = runPowerShell(script);
+  return /ESC_SENT/.test(out);
+}
+
 (async () => {
   fs.rmSync(OUT, { recursive: true, force: true });
   fs.mkdirSync(USER_DATA, { recursive: true });
@@ -276,8 +379,8 @@ async function waitForEvent(logFile, events, timeout = 120000) {
     );
     const modeEv = logs1.find((e) => e.event === 'download-progress-mode');
     assert(
-      !!modeEv && modeEv.hud === true && modeEv.clickThrough === true && modeEv.focused === false,
-      `الـ HUD شفاف للنقرات وما سحب التركيز (${JSON.stringify(modeEv || null)})`
+      !!modeEv && modeEv.hud === true && modeEv.clickThrough === true && modeEv.focused === false && modeEv.focusable === false,
+      `الـ HUD شفاف للنقرات وغير قابل للتركيز وما سحب التركيز (${JSON.stringify(modeEv || null)})`
     );
 
     /* --------------------- إلغاء التنزيل بـ Esc --------------------- */
@@ -320,13 +423,37 @@ async function waitForEvent(logFile, events, timeout = 120000) {
     }
     assert(chips2.length === 6, `دولاب التنزيل فتح مرة تانية (${chips2.join(',')})`);
     await cdp2.eval(`document.querySelector('.chip[data-id="video1080"]').click(); true`);
-    const lowerUiState = await cdp2.eval(`(() => ({
-      cardHidden: document.getElementById('card').hidden,
-      hintHidden: document.getElementById('hint').hidden,
-    }))()`);
+    const lowerUiState = await cdp2.eval(`(() => {
+      const veil = document.getElementById('veil');
+      const hint = document.getElementById('hint');
+      const card = document.getElementById('card');
+      const vr = veil.getBoundingClientRect();
+      const cs = (el) => getComputedStyle(el);
+      return {
+        cardHidden: card.hidden,
+        cardDisplay: cs(card).display,
+        hintHidden: hint.hidden,
+        hintDisplay: cs(hint).display,
+        veilHidden: veil.hidden,
+        veilDisplay: cs(veil).display,
+        veilVisibility: cs(veil).visibility,
+        veilOpacity: cs(veil).opacity,
+        veilRect: { w: vr.width, h: vr.height },
+        bodyBg: cs(document.body).backgroundColor,
+      };
+    })()`);
     assert(
-      !!lowerUiState && lowerUiState.cardHidden === true && lowerUiState.hintHidden === true,
-      `لا توجد بطاقة تنزيل وسطية ولا شريط إلغاء سفلي (${JSON.stringify(lowerUiState)})`
+      !!lowerUiState &&
+        lowerUiState.cardHidden === true &&
+        lowerUiState.cardDisplay === 'none' &&
+        lowerUiState.hintHidden === true &&
+        lowerUiState.hintDisplay === 'none' &&
+        lowerUiState.veilHidden === true &&
+        lowerUiState.veilDisplay === 'none' &&
+        lowerUiState.veilRect.w === 0 &&
+        lowerUiState.veilRect.h === 0 &&
+        /rgba\(0, 0, 0, 0\)|transparent/.test(lowerUiState.bodyBg),
+      `لا توجد خلفية معتمة/تمويه ولا بطاقة ولا شريط سفلي أثناء التنزيل (${JSON.stringify(lowerUiState)})`
     );
     const progressMode = await waitForEvent(logFile2, ['download-progress-mode'], 30000);
     assert(!!progressMode && progressMode.hud === true, 'التنزيل بدأ ووضع الـ HUD انفعّل');
@@ -350,31 +477,88 @@ async function waitForEvent(logFile, events, timeout = 120000) {
       `الـ HUD ظاهر بحالة التنزيل (${JSON.stringify(hudInfo)})`
     );
     if (hudCdp) {
-      await hudCdp.eval(`(() => { window.hud.cancel(); return true; })()`);
+      const livePercent = await waitForHudEval(
+        hudCdp,
+        `(() => ({
+          percent: document.getElementById('hudPercent').textContent,
+          fill: document.getElementById('hudFill').style.width,
+          detail: document.getElementById('hudDetail').textContent,
+        }))()`,
+        (v) => v && /^[1-9]\d*%$/.test(String(v.percent || '')) && Number.parseFloat(v.fill) > 0,
+        12000
+      );
+      assert(
+        !!livePercent && /^[1-9]\d*%$/.test(String(livePercent.percent || '')),
+        `نسبة التقدّم الحقيقية ظهرت على الـ HUD (${JSON.stringify(livePercent || null)})`
+      );
+    }
+
+    /* ------------- أنماط نافذة الـ HUD على ويندوز + اختفاء الطبقة السفلية ------------- */
+    const topWindows = visibleTopWindows();
+    const hudWindows = topWindows.filter((w) => w.title.includes('تنزيل الفيديو'));
+    const hudWin = hudWindows[0] || null;
+    const ex = hudWin ? hudWin.ex : 0;
+    const hudFlags = {
+      noActivate: !!(ex & 0x08000000),
+      transparent: !!(ex & 0x00000020),
+      topmost: !!(ex & 0x00000008),
+      layered: !!(ex & 0x00080000),
+    };
+    assert(
+      !!hudWin && hudFlags.noActivate && hudFlags.transparent && hudFlags.topmost && hudFlags.layered,
+      `نمط نافذة الـ HUD: NOACTIVATE + TRANSPARENT + TOPMOST + LAYERED (ex=0x${(ex >>> 0).toString(16).padStart(8, '0')} ${JSON.stringify(hudFlags)})`
+    );
+    assert(
+      !topWindows.some((w) => w.title.includes('اختر الصيغة')),
+      'نافذة الدولاب السفلية مخفية بالكامل وما ظلت فوق سطح المكتب'
+    );
+    const lowerAgain = await cdp2.eval(`(() => {
+      const veil = document.getElementById('veil');
+      const hint = document.getElementById('hint');
+      const card = document.getElementById('card');
+      return {
+        veil: getComputedStyle(veil).display,
+        hint: getComputedStyle(hint).display,
+        card: getComputedStyle(card).display,
+      };
+    })()`);
+    assert(
+      !!lowerAgain && lowerAgain.veil === 'none' && lowerAgain.hint === 'none' && lowerAgain.card === 'none',
+      `الخلفية والبطانة السفلية ضلّوا مخفيين خلال التنزيل (${JSON.stringify(lowerAgain)})`
+    );
+
+    /* --------------------- إلغاء التنزيل بـ Esc عبر الخطاف العام --------------------- */
+    const cancelStarted = Date.now();
+    const escSent = sendSystemEscape();
+    assert(escSent, 'إرسال ضغطة Esc نظامية');
+    const cancelAbort = await waitForEvent(logFile2, ['download-abort-request'], 10000);
+    assert(
+      !!cancelAbort && cancelAbort.source === 'hook-escape',
+      `الخطاف العام التقط Esc وطلب الإلغاء (${JSON.stringify(cancelAbort || null)})`
+    );
+    if (hudCdp) {
       try { hudCdp.close(); } catch (_) {}
-    } else {
-      await cdp2.eval(`(() => {
-        document.dispatchEvent(new KeyboardEvent('keydown', {
-          key: 'Escape', code: 'Escape', bubbles: true, cancelable: true,
-        }));
-        return true;
-      })()`);
     }
     const cancelDone = await waitForEvent(logFile2, ['download-cancelled', 'download-error'], 25000);
+    const cancelElapsed = Date.now() - cancelStarted;
     assert(
       !!cancelDone && cancelDone.event === 'download-cancelled',
-      `إلغاء التنزيل من الـ HUD اشتغل (${cancelDone ? cancelDone.event : 'ما وصل شي'})`
+      `إلغاء التنزيل بـ Esc اشتغل (${cancelDone ? cancelDone.event : 'ما وصل شي'})`
     );
+    assert(cancelElapsed < 10000, `الإلغاء كان سريع بدون تعليق (${cancelElapsed}ms)`);
     const logs2 = readLog(logFile2);
     assert(
       logs2.some((e) => e.event === 'hud-hide'),
       'الـ HUD اختفى بعد الإلغاء'
     );
+    await sleep(500);
     const leftovers = fs.readdirSync(videosCancel).filter((n) => /^slow\./i.test(n));
     assert(
       leftovers.length === 0,
       `ما في ملفات ناقصة بعد الإلغاء (${leftovers.join(', ') || 'نظيف'})`
     );
+    const stray = countDownloadProcesses('videos-cancel');
+    assert(stray === 0, `ما في عمليات yt-dlp/ffmpeg معلّقة بعد الإلغاء (${stray})`);
   } catch (err) {
     assert(false, `الاختبار فشل: ${(err && err.message) || err}`);
   } finally {

@@ -272,55 +272,56 @@ function assert(cond, label) {
   await win5.webContents.executeJavaScript(`document.querySelector('.chip[data-id="video1080"]').click(); true`);
   await sleep(200);
   assert(picked === 'video1080', `اختيار التنزيل وصل (${picked})`);
-  const dlProgress = await win5.webContents.executeJavaScript(`(() => ({
-    title: document.getElementById('cardTitle').textContent,
-  }))()`);
-  assert(/تنزيل/.test(dlProgress.title), `بطاقة التنزيل: ${dlProgress.title}`);
+  const readDownloadUi = () =>
+    win5.webContents.executeJavaScript(`(() => {
+      const card = document.getElementById('card');
+      const hint = document.getElementById('hint');
+      const veil = document.getElementById('veil');
+      const cs = (el) => getComputedStyle(el);
+      return {
+        cardHidden: card.hidden,
+        cardDisplay: cs(card).display,
+        hintHidden: hint.hidden,
+        hintDisplay: cs(hint).display,
+        hintText: hint.textContent,
+        veilHidden: veil.hidden,
+        veilDisplay: cs(veil).display,
+      };
+    })()`);
+  const dlAfterPick = await readDownloadUi();
+  assert(
+    dlAfterPick.cardHidden && dlAfterPick.cardDisplay === 'none' &&
+      dlAfterPick.hintHidden && dlAfterPick.hintDisplay === 'none' &&
+      dlAfterPick.veilHidden && dlAfterPick.veilDisplay === 'none',
+    `بعد اختيار التنزيل: لا خلفية معتمة ولا بطاقة ولا تلميح سفلي (${JSON.stringify(dlAfterPick)})`
+  );
 
   win5.webContents.send('job:progress', { percent: 42, title: 'فيديو تجريبي', file: '' });
   await sleep(180);
-  const dlPct = await win5.webContents.executeJavaScript(`(() => ({
-    title: document.getElementById('cardTitle').textContent,
-    file: document.getElementById('cardFile').textContent,
-    width: document.getElementById('barFill').style.width,
-  }))()`);
-  assert(dlPct.title.indexOf('42%') >= 0, `نسبة التنزيل ظاهرة: ${dlPct.title}`);
-  assert(dlPct.file === 'فيديو تجريبي', `اسم الفيديو ظاهر: ${dlPct.file}`);
-  assert(dlPct.width === '42%', `شريط التنزيل: ${dlPct.width}`);
-
-  win5.webContents.send('job:progress', {
-    percent: 55, title: 'فيديو تجريبي', speed: '1.5MiB/s', eta: '00:10',
-  });
-  await sleep(180);
-  const dlSpeed = await win5.webContents.executeJavaScript(
-    `document.getElementById('cardMeta').textContent`
+  const dlProgress = await readDownloadUi();
+  assert(
+    dlProgress.cardHidden && dlProgress.cardDisplay === 'none' &&
+      dlProgress.hintDisplay === 'none' && dlProgress.veilDisplay === 'none',
+    `تقدّم التنزيل ما يرجّع البطاقة السفلية (${JSON.stringify(dlProgress)})`
   );
-  assert(/1\.5MiB\/s/.test(dlSpeed) && /00:10/.test(dlSpeed), `سرعة التنزيل: ${dlSpeed}`);
-
-  win5.webContents.send('job:progress', { percent: 100, note: 'جارٍ دمج الفيديو والصوت…' });
-  await sleep(180);
-  const dlMerge = await win5.webContents.executeJavaScript(
-    `document.getElementById('cardTitle').textContent`
-  );
-  assert(/دمج/.test(dlMerge), `مرحلة الدمج: ${dlMerge}`);
 
   win5.webContents.send('job:done', {
     outputs: ['C:/Videos/فيديو تجريبي [abc123].mp4'], errors: [], title: 'تم تنزيل الفيديو', targetLabel: 'MP4',
   });
   await sleep(250);
-  const dlDone = await win5.webContents.executeJavaScript(`(() => ({
-    title: document.getElementById('cardTitle').textContent,
-    file: document.getElementById('cardFile').textContent,
-  }))()`);
-  assert(dlDone.title === 'تم تنزيل الفيديو', `نجاح التنزيل: ${dlDone.title}`);
-  assert(dlDone.file.indexOf('.mp4') >= 0, `اسم الملف الناتج: ${dlDone.file}`);
+  const dlDone = await readDownloadUi();
+  assert(
+    dlDone.cardHidden && dlDone.cardDisplay === 'none' && dlDone.hintDisplay === 'none',
+    `نجاح التنزيل ما يفتح بطاقة سفلية (${JSON.stringify(dlDone)})`
+  );
 
   win5.webContents.send('job:error', { message: 'ما قدرنا نوصل للإنترنت' });
   await sleep(200);
-  const dlErr = await win5.webContents.executeJavaScript(
-    `document.getElementById('cardTitle').textContent`
+  const dlErr = await readDownloadUi();
+  assert(
+    dlErr.cardHidden && dlErr.cardDisplay === 'none' && dlErr.hintDisplay === 'none',
+    `خطأ التنزيل ما يفتح بطاقة سفلية (${JSON.stringify(dlErr)})`
   );
-  assert(/ما قدرنا ننزّل/.test(dlErr), `خطأ التنزيل واضح: ${dlErr}`);
 
   console.log('LOGS', JSON.stringify(logs));
   console.log(failures === 0 ? '\nالواجهة سليمة' : `\n${failures} مشكلة`);

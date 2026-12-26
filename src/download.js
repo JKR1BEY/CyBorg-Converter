@@ -9,6 +9,7 @@
 
 const path = require('path');
 const fs = require('fs');
+const fsp = fs.promises;
 const { spawn } = require('child_process');
 const { normalizePath, driveLabel, logError } = require('./paths');
 
@@ -159,6 +160,8 @@ function buildArgs(targetId, outFile, opts = {}) {
   const args = [
     '--no-playlist',
     '--newline',
+    // --print بيضمّن --quiet، فهذا بيرجّع سطور التقدّم الحقيقية للـ Dynamic Island
+    '--progress',
     '--windows-filenames',
     '--no-mtime',
     // سرعة أعلى: أجزاء متوازية أكتر + مخزن مؤقت أكبر + إعادة محاولة أوسع
@@ -235,32 +238,35 @@ function friendlyError(text) {
   return last ? `تعذّر التنزيل: ${last}` : 'تعذّر التنزيل — جرّب مرة تانية.';
 }
 
-/** نقتل العملية وكل الأبناء (ffmpeg/ffprobe) على ويندوز */
+/** نقتل العملية وكل الأبناء (ffmpeg/ffprobe) على ويندوز — بدون أي انتظار متزامن */
 function killProcessTree(child) {
-  if (!child) return;
+  if (!child || !child.pid) return;
+  const fallback = () => {
+    try {
+      child.kill();
+    } catch (_) {
+      /* تجاهل */
+    }
+  };
   try {
-    if (process.platform === 'win32' && child.pid) {
+    if (process.platform === 'win32') {
+      let killedByTaskkill = false;
       const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
         windowsHide: true,
         stdio: 'ignore',
       });
-      killer.on('error', () => {
-        try {
-          child.kill();
-        } catch (_) {
-          /* تجاهل */
-        }
+      killer.on('error', fallback);
+      killer.on('exit', (code) => {
+        if (code === 0) killedByTaskkill = true;
+        else if (!killedByTaskkill) fallback();
       });
+      if (killer.unref) killer.unref();
       return;
     }
   } catch (_) {
     /* نكمّل بالطريقة العادية */
   }
-  try {
-    child.kill();
-  } catch (_) {
-    /* تجاهل */
-  }
+  fallback();
 }
 
 /** مفتاح مسار موحّد للمقارنة على ويندوز (حروف كبيرة/صغيرة) */
@@ -280,49 +286,58 @@ function fetchTitle(url, { timeout = 45000, signal } = {}) {
       return;
     }
     const bin = ytdlpPath();
-    if (!fs.existsSync(bin)) {
-      resolve('');
-      return;
-    }
-    let child;
-    try {
-      child = spawn(
-        bin,
-        ['--no-playlist', '--no-warnings', '--skip-download', '--no-check-formats', '--print', '%(title)s', '--', url],
-        { windowsHide: true, cwd: path.dirname(bin), env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUNBUFFERED: '1' } }
-      );
-    } catch (_) {
-      resolve('');
-      return;
-    }
-
+    let child = null;
     let out = '';
     let done = false;
+    let timer = null;
+
     const onAbort = () => finish('');
     const finish = (value) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
       if (signal) signal.removeEventListener('abort', onAbort);
-      killProcessTree(child);
+      if (child && child.exitCode === null && child.signalCode === null) {
+        try {
+          killProcessTree(child);
+        } catch (_) {
+          /* تجاهل */
+        }
+      }
       resolve(value);
     };
-    const timer = setTimeout(() => finish(''), timeout);
+
+    timer = setTimeout(() => finish(''), timeout);
+    if (timer.unref) timer.unref();
     if (signal) signal.addEventListener('abort', onAbort, { once: true });
 
-    child.stdout.on('data', (c) => {
-      out += c.toString('utf8');
-      if (out.length > 8000) out = out.slice(-8000);
-    });
-    child.on('error', () => finish(''));
-    child.on('close', () => {
-      const line = out
-        .split(/\r?\n/)
-        .map((l) => l.trim())
-        .filter((l) => l && !l.startsWith('[') && !/^WARNING/i.test(l))
-        .pop();
-      finish(line || '');
-    });
+    // فحص وجود الأداة بشكل غير متزامن حتى ما نعلّق خيط الواجهة
+    fsp.access(bin).then(() => {
+      if (done) return;
+      try {
+        child = spawn(
+          bin,
+          ['--no-playlist', '--no-warnings', '--skip-download', '--no-check-formats', '--print', '%(title)s', '--', url],
+          { windowsHide: true, cwd: path.dirname(bin), env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUNBUFFERED: '1' } }
+        );
+      } catch (_) {
+        finish('');
+        return;
+      }
+      child.stdout.on('data', (c) => {
+        out += c.toString('utf8');
+        if (out.length > 8000) out = out.slice(-8000);
+      });
+      child.on('error', () => finish(''));
+      child.on('close', () => {
+        const line = out
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter((l) => l && !l.startsWith('[') && !/^WARNING/i.test(l))
+          .pop();
+        finish(line || '');
+      });
+    }).catch(() => finish(''));
   });
 }
 
@@ -334,11 +349,6 @@ function fetchTitle(url, { timeout = 45000, signal } = {}) {
 function downloadVideo({ url, outFile: outFileInput, outDir: outDirInput, targetId, onProgress, signal }) {
   return new Promise((resolve, reject) => {
     const bin = ytdlpPath();
-    if (!fs.existsSync(bin)) {
-      reject(new Error('أداة التنزيل (yt-dlp) مش موجودة — أعد تثبيت البرنامج.'));
-      return;
-    }
-
     const outFile = outFileInput ? normalizePath(outFileInput) : '';
     const outDir = outDirInput ? normalizePath(outDirInput) : '';
 
@@ -353,17 +363,6 @@ function downloadVideo({ url, outFile: outFileInput, outDir: outDirInput, target
       reject(new Error('ما اخترت وين ينحفظ الفيديو.'));
       return;
     }
-    try {
-      fs.mkdirSync(destDir, { recursive: true });
-    } catch (err) {
-      logError('yt-dlp-mkdir', err, {
-        tool: bin,
-        path: destDir,
-        drive: driveLabel(destDir),
-      });
-      reject(err);
-      return;
-    }
 
     const cancelError = () => {
       const err = new Error('تم إلغاء التنزيل.');
@@ -375,73 +374,9 @@ function downloadVideo({ url, outFile: outFileInput, outDir: outDirInput, target
       return;
     }
 
-    // ناخد لقطة بالأسماء الموجودة قبل البدء عشان التنظيف ما يمسّ ملفات المستخدم القديمة
     const baseStem = outFile ? path.basename(outFile, path.extname(outFile)) : '';
     const preexisting = new Set();
-    if (baseStem) {
-      try {
-        for (const name of fs.readdirSync(destDir)) {
-          if (name.startsWith(baseStem + '.')) preexisting.add(name);
-        }
-      } catch (_) {
-        /* تجاهل */
-      }
-    }
-    const cleanupArtifacts = (keep) => {
-      if (!baseStem) return;
-      const keepKeys = new Set();
-      if (keep) for (const p of keep) keepKeys.add(pathKey(p));
-      let names = [];
-      try {
-        names = fs.readdirSync(destDir);
-      } catch (_) {
-        return;
-      }
-      for (const name of names) {
-        if (!name.startsWith(baseStem + '.') || preexisting.has(name)) continue;
-        const full = path.join(destDir, name);
-        if (keepKeys.has(pathKey(full))) continue;
-        try {
-          if (!fs.statSync(full).isFile()) continue;
-          for (let attempt = 0; attempt < 6; attempt += 1) {
-            try {
-              fs.unlinkSync(full);
-              break;
-            } catch (_) {
-              if (attempt === 5) break;
-              // العملية المقبولة ممكن تظل ماسكة الملف لحظة — نستنى شوي ونجرّب
-              try {
-                Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
-              } catch (__) {
-                /* تجاهل */
-              }
-            }
-          }
-        } catch (_) {
-          /* تجاهل */
-        }
-      }
-    };
-
-    const args = buildArgs(targetId, outFile, { pattern }).concat(['--', url]);
-    let child;
-    try {
-      child = spawn(bin, args, {
-        windowsHide: true,
-        cwd: destDir,
-        env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUNBUFFERED: '1' },
-      });
-    } catch (err) {
-      logError('yt-dlp-spawn', err, {
-        tool: bin,
-        path: outFile || destDir,
-        drive: driveLabel(outFile || destDir),
-        cwd: destDir,
-      });
-      reject(err);
-      return;
-    }
-
+    let child = null;
     let stdout = '';
     let stderr = '';
     let outFileDone = '';
@@ -456,6 +391,52 @@ function downloadVideo({ url, outFile: outFileInput, outDir: outDirInput, target
     let abortListener = null;
     let settled = false;
     let abortTimers = [];
+
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+    // إعادة محاولة الحذف بشكل غير متزامن — قتل العملية ممكن يخلي الملف مقفول لحظة
+    const unlinkWithRetry = async (full) => {
+      for (let attempt = 0; attempt <= 8; attempt += 1) {
+        try {
+          await fsp.unlink(full);
+          return true;
+        } catch (err) {
+          if (err && err.code === 'ENOENT') return true;
+          if (attempt >= 8) return false;
+          await wait(60 + attempt * 20);
+        }
+      }
+      return false;
+    };
+
+    const cleanupArtifacts = async (keep) => {
+      if (!baseStem) return;
+      const keepKeys = new Set();
+      if (keep) for (const p of keep) keepKeys.add(pathKey(p));
+      let names = [];
+      try {
+        names = await fsp.readdir(destDir);
+      } catch (_) {
+        return;
+      }
+      const targets = [];
+      for (const name of names) {
+        if (!name.startsWith(baseStem + '.') || preexisting.has(name)) continue;
+        const full = path.join(destDir, name);
+        if (keepKeys.has(pathKey(full))) continue;
+        targets.push(full);
+      }
+      await Promise.all(
+        targets.map(async (full) => {
+          try {
+            const st = await fsp.stat(full);
+            if (st.isFile()) await unlinkWithRetry(full);
+          } catch (_) {
+            /* تجاهل */
+          }
+        })
+      );
+    };
 
     const emit = () => {
       if (typeof onProgress !== 'function') return;
@@ -544,9 +525,6 @@ function downloadVideo({ url, outFile: outFileInput, outDir: outDirInput, target
       for (const line of parts) handleLine(line);
     };
 
-    child.stdout.on('data', (c) => feed(c, false));
-    child.stderr.on('data', (c) => feed(c, true));
-
     const detachAbort = () => {
       if (signal && abortListener) {
         signal.removeEventListener('abort', abortListener);
@@ -559,111 +537,219 @@ function downloadVideo({ url, outFile: outFileInput, outDir: outDirInput, target
       abortTimers = [];
     };
 
-    if (signal) {
-      abortListener = () => {
-        if (aborted) return;
-        aborted = true;
-        // نقطع شجرة العمليات (yt-dlp + ffmpeg)؛ التنظيف بيصير لما تخلص العملية
-        killProcessTree(child);
-        const force = setTimeout(() => {
+    // أي إنهاء (نجاح/فشل/إلغاء) يمر من هنا مرة وحدة: نفصل المستمعين وبعدها ننضّف بدون تعليق الخيط
+    const finalize = (fn) => {
+      if (settled) return;
+      settled = true;
+      clearAbortTimers();
+      detachAbort();
+      Promise.resolve()
+        .then(fn)
+        .catch((err) => {
+          try {
+            reject(err);
+          } catch (_) {
+            /* تجاهل */
+          }
+        });
+    };
+
+    const isAborted = () => aborted || !!(signal && signal.aborted);
+
+    const abortNow = () => {
+      if (aborted || settled) return;
+      aborted = true;
+      // نقطع شجرة العمليات (yt-dlp + ffmpeg)؛ التنظيف بيصير لما تخلص العملية
+      if (child) killProcessTree(child);
+      const force = setTimeout(() => {
+        if (child) {
           try {
             child.kill();
           } catch (_) {
             /* تجاهل */
           }
-        }, 2500);
-        // أمان: لو العملية ما سكّرت خلال 8 ثواني، ننضّف ونرجّع إلغاء بدل ما نعلق
-        const bail = setTimeout(() => {
-          if (settled) return;
-          settled = true;
-          clearAbortTimers();
-          cleanupArtifacts();
-          reject(cancelError());
-        }, 8000);
-        abortTimers.push(force, bail);
-        if (force.unref) force.unref();
-        if (bail.unref) bail.unref();
-      };
-      if (signal.aborted) abortListener();
-      else signal.addEventListener('abort', abortListener, { once: true });
-    }
+        }
+      }, 2000);
+      // أمان: لو العملية ما سكّرت خلال 7 ثواني، ننضّف (غير متزامن) ونرجّع إلغاء بدل ما نعلق
+      const bail = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        clearAbortTimers();
+        detachAbort();
+        if (child) killProcessTree(child);
+        cleanupArtifacts().then(
+          () => reject(cancelError()),
+          () => reject(cancelError())
+        );
+      }, 7000);
+      abortTimers.push(force, bail);
+      if (force.unref) force.unref();
+      if (bail.unref) bail.unref();
+    };
 
-    child.on('error', (err) => {
-      settled = true;
-      clearAbortTimers();
-      detachAbort();
-      cleanupArtifacts();
-      if (aborted || (signal && signal.aborted)) {
+    // كل خطوات التحضير والتنظيف غير متزامنة — ما في أي انتظار/شبكة على خيط الواجهة
+    (async () => {
+      try {
+        await fsp.access(bin);
+      } catch (_) {
+        reject(new Error('أداة التنزيل (yt-dlp) مش موجودة — أعد تثبيت البرنامج.'));
+        return;
+      }
+      if (isAborted()) {
         reject(cancelError());
         return;
       }
-      const outErr = new Error(`ما قدرنا نشغّل أداة التنزيل: ${(err && err.message) || err}`);
-      logError('yt-dlp-error', err, {
-        tool: bin,
-        path: outFile || destDir,
-        drive: driveLabel(outFile || destDir),
-        cwd: destDir,
-      });
-      reject(outErr);
-    });
-
-    child.on('close', (code) => {
-      settled = true;
-      clearAbortTimers();
-      detachAbort();
-      if (aborted || (signal && signal.aborted)) {
-        cleanupArtifacts();
-        reject(cancelError());
-        return;
-      }
-      if (code !== 0) {
-        cleanupArtifacts();
-        const message = friendlyError(stderr || stdout);
-        const outErr = new Error(message);
-        outErr.exitCode = typeof code === 'number' ? code : -1;
-        logError('yt-dlp-failed', outErr, {
+      try {
+        await fsp.mkdir(destDir, { recursive: true });
+      } catch (err) {
+        logError('yt-dlp-mkdir', err, {
           tool: bin,
-          path: outFile || destDir,
-          drive: driveLabel(outFile || destDir),
-          cwd: destDir,
-          exitCode: typeof code === 'number' ? code : -1,
-          stderr: (stderr || stdout || '').slice(-1200),
+          path: destDir,
+          drive: driveLabel(destDir),
         });
-        reject(outErr);
+        reject(err);
         return;
       }
 
-      if (!outFileDone || !fs.existsSync(outFileDone)) {
-        // احتياط: نلاقي أحدث ملف بمجلد الحفظ
+      // ناخد لقطة بالأسماء الموجودة قبل البدء عشان التنظيف ما يمسّ ملفات المستخدم القديمة
+      if (baseStem) {
         try {
-          const files = fs
-            .readdirSync(destDir)
-            .map((name) => path.join(destDir, name))
-            .filter((p) => fs.statSync(p).isFile() && !/\.(part|ytdl|temp)$/i.test(p))
-            .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
-          if (files.length) outFileDone = files[0];
+          for (const name of await fsp.readdir(destDir)) {
+            if (name.startsWith(baseStem + '.')) preexisting.add(name);
+          }
         } catch (_) {
           /* تجاهل */
         }
       }
+      if (isAborted()) {
+        reject(cancelError());
+        return;
+      }
 
-      if (!outFileDone) {
-        cleanupArtifacts();
-        const outErr = new Error('التنزيل خلص بس ما لقينا الملف — جرّب مجلد ثاني.');
-        logError('yt-dlp-no-output', outErr, {
+      const args = buildArgs(targetId, outFile, { pattern }).concat(['--', url]);
+      try {
+        child = spawn(bin, args, {
+          windowsHide: true,
+          cwd: destDir,
+          env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUNBUFFERED: '1' },
+        });
+      } catch (err) {
+        logError('yt-dlp-spawn', err, {
           tool: bin,
           path: outFile || destDir,
           drive: driveLabel(outFile || destDir),
           cwd: destDir,
-          exitCode: code,
-          stderr: (stderr || stdout || '').slice(-800),
         });
-        reject(outErr);
+        reject(err);
         return;
       }
-      // ننضّف بقايا الأجزاء المؤقتة بس نترك الناتج النهائي
-      cleanupArtifacts([outFileDone]);
-      resolve({ outputs: [outFileDone], title: title || path.basename(outFileDone) });
+
+      child.stdout.on('data', (c) => feed(c, false));
+      child.stderr.on('data', (c) => feed(c, true));
+
+      if (signal) {
+        abortListener = abortNow;
+        if (signal.aborted) abortNow();
+        else signal.addEventListener('abort', abortListener, { once: true });
+      }
+
+      child.on('error', (err) => {
+        finalize(async () => {
+          await cleanupArtifacts();
+          if (isAborted()) {
+            reject(cancelError());
+            return;
+          }
+          const outErr = new Error(`ما قدرنا نشغّل أداة التنزيل: ${(err && err.message) || err}`);
+          logError('yt-dlp-error', err, {
+            tool: bin,
+            path: outFile || destDir,
+            drive: driveLabel(outFile || destDir),
+            cwd: destDir,
+          });
+          reject(outErr);
+        });
+      });
+
+      child.on('close', (code) => {
+        finalize(async () => {
+          if (isAborted()) {
+            await cleanupArtifacts();
+            reject(cancelError());
+            return;
+          }
+          if (code !== 0) {
+            await cleanupArtifacts();
+            const message = friendlyError(stderr || stdout);
+            const outErr = new Error(message);
+            outErr.exitCode = typeof code === 'number' ? code : -1;
+            logError('yt-dlp-failed', outErr, {
+              tool: bin,
+              path: outFile || destDir,
+              drive: driveLabel(outFile || destDir),
+              cwd: destDir,
+              exitCode: typeof code === 'number' ? code : -1,
+              stderr: (stderr || stdout || '').slice(-1200),
+            });
+            reject(outErr);
+            return;
+          }
+
+          if (outFileDone) {
+            try {
+              await fsp.access(outFileDone);
+            } catch (_) {
+              outFileDone = '';
+            }
+          }
+          if (!outFileDone) {
+            // احتياط: نلاقي أحدث ملف بمجلد الحفظ
+            try {
+              const names = await fsp.readdir(destDir);
+              const candidates = [];
+              for (const name of names) {
+                if (/\.(part|ytdl|temp)$/i.test(name)) continue;
+                const p = path.join(destDir, name);
+                try {
+                  const st = await fsp.stat(p);
+                  if (st.isFile()) candidates.push({ p, m: st.mtimeMs });
+                } catch (_) {
+                  /* تجاهل */
+                }
+              }
+              candidates.sort((a, b) => b.m - a.m);
+              if (candidates.length) outFileDone = candidates[0].p;
+            } catch (_) {
+              /* تجاهل */
+            }
+          }
+
+          if (!outFileDone) {
+            await cleanupArtifacts();
+            const outErr = new Error('التنزيل خلص بس ما لقينا الملف — جرّب مجلد ثاني.');
+            logError('yt-dlp-no-output', outErr, {
+              tool: bin,
+              path: outFile || destDir,
+              drive: driveLabel(outFile || destDir),
+              cwd: destDir,
+              exitCode: code,
+              stderr: (stderr || stdout || '').slice(-800),
+            });
+            reject(outErr);
+            return;
+          }
+
+          // ننضّف بقايا الأجزاء المؤقتة بس نترك الناتج النهائي
+          await cleanupArtifacts([outFileDone]);
+          resolve({ outputs: [outFileDone], title: title || path.basename(outFileDone) });
+        });
+      });
+    })().catch((err) => {
+      try {
+        reject(err);
+      } catch (_) {
+        /* تجاهل */
+      }
     });
   });
 }
