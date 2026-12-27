@@ -1,0 +1,62 @@
+/* الخط الأساسي الموحّد — خط ثمانية (Thmanyah Sans) من ملفات محلية داخل assets/fonts.
+   أي تعديل على العائلة/الملفات يصير من assets/fonts/fonts.json أو متغيّرات البيئة
+   (CONVERTER_FONT_DIR / CONVERTER_FONT_FILE / CONVERTER_FONT_MANIFEST). */
+
+@font-face {
+  font-family: "Thmanyah Sans";
+  src: url("../../assets/fonts/thmanyahsans-Light.otf") format("opentype");
+  font-weight: 300;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Thmanyah Sans";
+  src: url("../../assets/fonts/thmanyahsans-Regular.otf") format("opentype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Thmanyah Sans";
+  src: url("../../assets/fonts/thmanyahsans-Medium.otf") format("opentype");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Thmanyah Sans";
+  src: url("../../assets/fonts/thmanyahsans-Bold.otf") format("opentype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Thmanyah Sans";
+  src: url("../../assets/fonts/thmanyahsans-Black.otf") format("opentype");
+  font-weight: 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --app-font: "Thmanyah Sans", "Segoe UI", "Tahoma", "Arial", sans-serif;
+  --font-family: var(--app-font);
+}
+
+html,
+body {
+  font-family: var(--app-font);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+}

@@ -3,9 +3,11 @@
 <head>
   <meta charset="utf-8" />
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:;" />
+        content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' file: data:;" />
   <title>الإعدادات — محوّل الملفات</title>
+  <link rel="stylesheet" href="../fonts.css" />
   <link rel="stylesheet" href="settings.css" />
+  <script src="../font-loader.js"></script>
 </head>
 <body>
   <header class="titlebar" id="titlebar">
@@ -96,17 +98,18 @@
     </section>
 
     <section class="panel update-panel" aria-label="تحديث البرنامج">
-      <div class="update-body">
-        <div class="update-text">
-          <div class="update-status" id="updateStatus">اضغط «فحص التحديثات» للتأكد إنك على آخر إصدار.</div>
-          <div class="update-notes" id="updateNotes" hidden></div>
-        </div>
+      <div class="panel-top">
+        <span class="panel-title">تحديث البرنامج</span>
         <div class="update-actions">
           <span class="counter version-badge" id="appVersion">…</span>
-          <button type="button" class="btn" id="updateBtn">فحص التحديثات</button>
+          <button type="button" class="btn update-btn" id="updateBtn">فحص التحديثات</button>
         </div>
       </div>
-      <div class="update-bar" id="updateBar" hidden><i id="updateFill"></i></div>
+      <div class="update-body">
+        <div class="update-status" id="updateStatus" role="status" aria-live="polite">جارٍ التحقق من آخر إصدار…</div>
+        <div class="update-notes" id="updateNotes" hidden></div>
+        <div class="update-bar" id="updateBar" hidden><i id="updateFill"></i></div>
+      </div>
     </section>
 
     <div class="error" id="error" role="alert" hidden></div>

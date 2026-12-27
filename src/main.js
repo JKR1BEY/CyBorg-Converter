@@ -49,6 +49,10 @@ const {
   applyUpdate,
   resolveUpdateMode,
 } = require('./updater');
+const { loadFontConfig, registerFontsWindows } = require('./fonts');
+
+/* إعداد الخط الموحّد (ثمانية) من assets/fonts/fonts.json — يُقرأ مرة وحدة */
+const fontConfig = loadFontConfig({ appRoot: path.join(__dirname, '..') });
 
 // مجلد إعدادات واضح بالإنكليزي بدل اسم عربي فيه مسافات
 // (الاختبارات تقدر تحدد مجلد مؤقت عن طريق CONVERTER_USER_DATA)
@@ -319,6 +323,12 @@ function openSettings() {
     if (settingsWin.isMinimized()) settingsWin.restore();
     settingsWin.show();
     settingsWin.focus();
+    // إعادة فتح النافذة الموجودة: نبلّغ الواجهة عشان تعيد فحص التحديثات بهدوء
+    try {
+      settingsWin.webContents.send('settings:shown');
+    } catch (_) {
+      /* تجاهل */
+    }
     return;
   }
 
@@ -2334,6 +2344,14 @@ function registerIpc() {
 
   /* ------------------------------ التحديثات ------------------------------ */
 
+  ipcMain.handle('app:font-config', () => {
+    try {
+      return JSON.parse(JSON.stringify(fontConfig));
+    } catch (_) {
+      return null;
+    }
+  });
+
   ipcMain.handle('update:current', () => app.getVersion());
 
   ipcMain.handle('update:check', async () => {
@@ -2345,6 +2363,7 @@ function registerIpc() {
         mode,
         apiBase,
         token: process.env.CONVERTER_UPDATE_TOKEN || undefined,
+        timeoutMs: 12000,
       });
       updateCheckResult = result;
       updateDownloaded = null;
@@ -2638,6 +2657,21 @@ if (!app.requestSingleInstanceLock()) {
 
   app.whenReady().then(() => {
     app.setAppUserModelId('com.muaz.fileconverter');
+    // تسجيل خط ثمانية على ويندوز في الخلفية (بدون نافذة أو حجب للواجهة)
+    registerFontsWindows(fontConfig)
+      .then((res) => {
+        diag('fonts-register', {
+          ok: !!(res && res.ok),
+          skipped: !!(res && res.skipped),
+          reason: (res && (res.reason || res.error)) || '',
+          family: fontConfig.family,
+          files: fontConfig.files.length,
+          source: fontConfig.source,
+        });
+      })
+      .catch((err) => {
+        diag('fonts-register-error', { message: String((err && err.message) || err) });
+      });
     // LocalAppData مش من أسماء app.getPath المعيارية — نقرأها من البيئة مع بديل آمن
     const localAppData =
       process.env.LOCALAPPDATA || path.join(app.getPath('home'), 'AppData', 'Local');

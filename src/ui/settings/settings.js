@@ -93,8 +93,12 @@ const heldModifiers = new Set();
 let suppressClick = false;
 let saving = false;
 let refreshing = false;
-let updatePhase = 'idle'; // idle | checking | available | downloading | ready | installing
+let updatePhase = 'idle'; // idle | checking | available | downloading | installing | ready
 let latestVersion = '';
+let installRequested = false;
+let autoCheckTimer = null;
+let lastAutoCheckAt = 0;
+let updateTimeoutTimer = null;
 let draggingId = '';
 let orderSave = Promise.resolve();
 
@@ -137,6 +141,40 @@ if (winCloseBtn) {
 
 /* ------------------------------- التحديثات ------------------------------- */
 
+const CHECK_TIMEOUT_MS = 15000;
+const DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000;
+const AUTO_CHECK_DEBOUNCE_MS = 15000;
+const AUTO_CHECK_DELAY_MS = 450;
+
+function withTimeout(promise, ms, message) {
+  clearTimeout(updateTimeoutTimer);
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    updateTimeoutTimer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      updateTimeoutTimer = null;
+      reject(new Error(message || 'انتهت مهلة الانتظار'));
+    }, ms);
+    Promise.resolve(promise).then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(updateTimeoutTimer);
+        updateTimeoutTimer = null;
+        resolve(value);
+      },
+      (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(updateTimeoutTimer);
+        updateTimeoutTimer = null;
+        reject(err);
+      }
+    );
+  });
+}
+
 function setUpdateStatus(text, kind = '', notes = '') {
   updateStatusEl.textContent = text;
   updateStatusEl.className = `update-status ${kind}`.trim();
@@ -148,7 +186,15 @@ function setUpdateButton(label, phase, primary = false) {
   updatePhase = phase;
   updateBtn.textContent = label;
   updateBtn.classList.toggle('primary', !!primary);
-  updateBtn.disabled = phase === 'checking' || phase === 'downloading' || phase === 'installing';
+  updateBtn.classList.toggle('ghost', !primary && phase === 'idle');
+  const busy = phase === 'checking' || phase === 'downloading' || phase === 'installing';
+  updateBtn.disabled = busy;
+  updateBtn.setAttribute('aria-busy', busy ? 'true' : 'false');
+}
+
+function resetUpdateBar() {
+  updateBar.hidden = true;
+  updateFill.style.width = '0%';
 }
 
 async function loadVersion() {
@@ -160,14 +206,44 @@ async function loadVersion() {
   }
 }
 
-async function checkUpdates() {
-  if (updatePhase === 'checking' || updatePhase === 'downloading') return;
-  setUpdateButton('عم نفحص…', 'checking');
-  updateBar.hidden = true;
-  updateFill.style.width = '0%';
-  setUpdateStatus('عم نفحص GitHub…', '');
+/* تنزيل ناجح → نبدأ التثبيت وإعادة التشغيل تلقائياً بنقرة وحدة على «تحديث» */
+function autoInstallFromReady() {
+  if (installRequested) return;
+  installRequested = true;
+  clearTimeout(autoCheckTimer);
+  autoCheckTimer = null;
+  resetUpdateBar();
+  updatePhase = 'installing';
+  updateBtn.textContent = 'جارٍ التثبيت…';
+  updateBtn.disabled = true;
+  updateBtn.classList.add('primary');
+  updateBtn.classList.remove('ghost');
+  updateBtn.setAttribute('aria-busy', 'true');
+  setUpdateStatus('تم تنزيل التحديث — جارٍ التثبيت وإعادة التشغيل…', 'ok');
   try {
-    const res = await window.api.checkForUpdates();
+    window.api.installUpdate();
+  } catch (_) {
+    installRequested = false;
+    updatePhase = latestVersion ? 'available' : 'idle';
+    setUpdateButton(latestVersion ? 'تحديث' : 'فحص التحديثات', updatePhase, !!latestVersion);
+    setUpdateStatus('تعذّر بدء التثبيت — جرّب مرة تانية.', 'err');
+  }
+}
+
+async function checkUpdates() {
+  if (updatePhase === 'checking' || updatePhase === 'downloading' || updatePhase === 'installing') return;
+  clearTimeout(autoCheckTimer);
+  autoCheckTimer = null;
+  installRequested = false;
+  resetUpdateBar();
+  setUpdateButton('جارٍ الفحص…', 'checking');
+  setUpdateStatus('جارٍ التحقق من آخر إصدار على GitHub…', '');
+  try {
+    const res = await withTimeout(
+      window.api.checkForUpdates(),
+      CHECK_TIMEOUT_MS,
+      'انتهت مهلة فحص التحديثات'
+    );
     if (!res || !res.ok) {
       setUpdateStatus((res && res.error) || 'تعذّر فحص التحديثات.', 'err');
       setUpdateButton('فحص التحديثات', 'idle');
@@ -175,39 +251,50 @@ async function checkUpdates() {
     }
     if (res.available) {
       latestVersion = res.latest || '';
-      setUpdateStatus(`نسخة جديدة متاحة: ${latestVersion}`, 'ok', res.notes || '');
-      setUpdateButton(`تحديث إلى ${latestVersion}`, 'available', true);
+      setUpdateStatus(
+        `إصدار جديد متوفر: ${latestVersion} — اضغط «تحديث» للتثبيت التلقائي.`,
+        'ok',
+        res.notes || ''
+      );
+      setUpdateButton('تحديث', 'available', true);
     } else {
-      setUpdateStatus(`أنت على آخر إصدار (${res.current}).`, 'ok');
+      latestVersion = '';
+      setUpdateStatus(`أنت على آخر إصدار (v${res.current || ''}).`, 'ok');
       setUpdateButton('فحص التحديثات', 'idle');
     }
-  } catch (err) {
-    setUpdateStatus('تعذّر فحص التحديثات — جرّب مرة تانية.', 'err');
+  } catch (_) {
+    setUpdateStatus('تعذّر فحص التحديثات — تأكد من الإنترنت وجرّب مرة تانية.', 'err');
     setUpdateButton('فحص التحديثات', 'idle');
+  } finally {
+    lastAutoCheckAt = Date.now();
   }
 }
 
 async function downloadUpdate() {
-  if (updatePhase !== 'available') return;
-  setUpdateButton('عم ننزّل…', 'downloading');
+  if (updatePhase !== 'available' && updatePhase !== 'ready') return;
+  installRequested = false;
+  setUpdateButton('جارٍ التنزيل…', 'downloading');
+  updateBtn.classList.add('primary');
   updateBar.hidden = false;
   updateFill.style.width = '2%';
-  setUpdateStatus('عم ننزّل التحديث…', '');
+  setUpdateStatus('جارٍ تنزيل التحديث… 0%', '');
   try {
-    const res = await window.api.downloadUpdate();
+    const res = await withTimeout(
+      window.api.downloadUpdate(),
+      DOWNLOAD_TIMEOUT_MS,
+      'انتهت مهلة تنزيل التحديث'
+    );
     if (!res || !res.ok) {
-      setUpdateStatus((res && res.error) || 'تعذّر تنزيل التحديث.', 'err');
-      setUpdateButton('إعادة المحاولة', 'available', true);
-      updateBar.hidden = true;
+      resetUpdateBar();
+      setUpdateStatus((res && res.error) || 'تعذّر تنزيل التحديث — جرّب مرة تانية.', 'err');
+      setUpdateButton('تحديث', latestVersion ? 'available' : 'idle', !!latestVersion);
       return;
     }
-    updateBar.hidden = true;
-    setUpdateStatus('تم تنزيل التحديث. جاهز للتثبيت.', 'ok');
-    setUpdateButton('إعادة التشغيل والتثبيت', 'ready', true);
+    autoInstallFromReady();
   } catch (_) {
-    updateBar.hidden = true;
-    setUpdateStatus('تعذّر تنزيل التحديث — جرّب مرة تانية.', 'err');
-    setUpdateButton('إعادة المحاولة', 'available', true);
+    resetUpdateBar();
+    setUpdateStatus('تعذّر تنزيل التحديث — تأكد من الإنترنت وجرّب مرة تانية.', 'err');
+    setUpdateButton('تحديث', latestVersion ? 'available' : 'idle', !!latestVersion);
   }
 }
 
@@ -215,33 +302,42 @@ if (window.api.onUpdateStatus) {
   window.api.onUpdateStatus((s) => {
     if (!s) return;
     if (s.type === 'progress') {
+      if (updatePhase === 'installing') return;
       const p = Math.max(0, Math.min(100, Math.round(s.percent || 0)));
       updateBar.hidden = false;
       updateFill.style.width = `${p}%`;
-      setUpdateStatus(`عم ننزّل التحديث… ${p}%`, '');
-    } else if (s.type === 'downloaded') {
-      updateBar.hidden = true;
-      setUpdateStatus(
-        `تم تنزيل${s.version ? ` ${s.version}` : ''}. جاهز للتثبيت.`,
-        'ok'
-      );
-      setUpdateButton('إعادة التشغيل والتثبيت', 'ready', true);
-    } else if (s.type === 'installing') {
-      updateBar.hidden = true;
-      setUpdateStatus(
-        `عم نثبّت التحديث${s.version ? ` ${s.version}` : ''}… البرنامج رح يعيد التشغيل.`,
-        'ok'
-      );
-      updateBtn.textContent = 'عم نثبّت…';
+      updatePhase = 'downloading';
+      updateBtn.textContent = `جارٍ التنزيل… ${p}%`;
       updateBtn.disabled = true;
       updateBtn.classList.add('primary');
-      updatePhase = 'installing';
-    } else if (s.type === 'error') {
-      updateBar.hidden = true;
-      setUpdateStatus(s.message || 'تعذّر التحديث.', 'err');
-      if (updatePhase === 'downloading' || updatePhase === 'installing') {
-        setUpdateButton('إعادة المحاولة', latestVersion ? 'available' : 'idle', !!latestVersion);
+      updateBtn.classList.remove('ghost');
+      updateBtn.setAttribute('aria-busy', 'true');
+      setUpdateStatus(`جارٍ تنزيل التحديث… ${p}%`, '');
+    } else if (s.type === 'downloaded') {
+      if (updatePhase === 'installing' || installRequested) {
+        resetUpdateBar();
+        return;
       }
+      autoInstallFromReady();
+    } else if (s.type === 'installing') {
+      installRequested = true;
+      resetUpdateBar();
+      updatePhase = 'installing';
+      updateBtn.textContent = 'جارٍ التثبيت…';
+      updateBtn.disabled = true;
+      updateBtn.classList.add('primary');
+      updateBtn.classList.remove('ghost');
+      updateBtn.setAttribute('aria-busy', 'true');
+      setUpdateStatus(
+        `جارٍ تثبيت التحديث${s.version ? ` ${s.version}` : ''}… البرنامج رح يعيد التشغيل.`,
+        'ok'
+      );
+    } else if (s.type === 'error') {
+      installRequested = false;
+      resetUpdateBar();
+      setUpdateStatus(s.message || 'تعذّر التحديث — جرّب مرة تانية.', 'err');
+      if (latestVersion) setUpdateButton('تحديث', 'available', true);
+      else setUpdateButton('فحص التحديثات', 'idle');
     }
   });
 }
@@ -249,8 +345,29 @@ if (window.api.onUpdateStatus) {
 updateBtn.addEventListener('click', () => {
   if (updatePhase === 'idle') checkUpdates();
   else if (updatePhase === 'available') downloadUpdate();
-  else if (updatePhase === 'ready') window.api.installUpdate();
+  else if (updatePhase === 'ready') autoInstallFromReady();
 });
+
+/* فحص تلقائي هادئ عند فتح الإعدادات — غير حاجب، مع تأخير بسيط ومنع تكرار */
+function scheduleAutoCheck(delayMs = AUTO_CHECK_DELAY_MS) {
+  if (updatePhase !== 'idle') return;
+  const now = Date.now();
+  if (lastAutoCheckAt && now - lastAutoCheckAt < AUTO_CHECK_DEBOUNCE_MS) return;
+  clearTimeout(autoCheckTimer);
+  autoCheckTimer = setTimeout(() => {
+    autoCheckTimer = null;
+    if (updatePhase !== 'idle') return;
+    lastAutoCheckAt = Date.now();
+    checkUpdates();
+  }, Math.max(0, Number(delayMs) || 0));
+}
+
+if (window.api && typeof window.api.onSettingsShown === 'function') {
+  window.api.onSettingsShown(() => {
+    // النافذة انفتحت من جديد (كانت موجودة): أعِد الفحص إذا ما في تحديث ظاهر/فحص جارٍ
+    if (updatePhase === 'idle') scheduleAutoCheck();
+  });
+}
 
 /* ------------------------------- الاختصارات ------------------------------ */
 
@@ -811,7 +928,7 @@ if (resetOrderBtn) {
   });
 }
 
-async function init() {
+async function init(options = {}) {
   loadVersion();
   try {
     const data = await window.api.getWheelSettings();
@@ -827,6 +944,9 @@ async function init() {
   } catch (err) {
     showError('ما قدرنا نقرأ الإعدادات. جرّب تسكّر البرنامج وتفتحه من جديد.');
     console.error(err);
+  } finally {
+    // عند فتح الإعدادات فقط (مو زر Refresh): فحص تحديث تلقائي هادئ بعد ما الواجهة تجهز
+    if (options && options.autoCheck) scheduleAutoCheck();
   }
 }
 
@@ -924,4 +1044,4 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
-init();
+init({ autoCheck: true });

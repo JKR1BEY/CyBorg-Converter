@@ -39,7 +39,27 @@ function assert(cond, label) {
   let failNext = false;
   let reordered = null;
   const windowActions = [];
+  let checkCalls = 0;
+  let downloadCalls = 0;
+  let installCalls = 0;
+  let mockCheck = {
+    ok: true,
+    current: '0.3.0',
+    latest: '0.3.0',
+    available: false,
+    notes: '',
+  };
+  let mockDownload = { ok: true };
 
+  ipcMain.handle('app:font-config', () => ({
+    family: 'Thmanyah Sans',
+    fallback: '"Segoe UI", "Tahoma", "Arial", sans-serif',
+    stack: '"Thmanyah Sans", "Segoe UI", "Tahoma", "Arial", sans-serif',
+    available: true,
+    source: 'bundled',
+    custom: false,
+    files: [],
+  }));
   ipcMain.handle('settings:get', () => ({
     formats,
     enabled: ['pdf', 'png', 'zip', 'mp3'],
@@ -62,15 +82,24 @@ function assert(cond, label) {
   ipcMain.on('settings:close', () => { closed += 1; });
   ipcMain.on('settings:window', (_e, action) => { windowActions.push(action); });
   ipcMain.handle('update:current', () => '0.3.0');
-  ipcMain.handle('update:check', () => ({
-    ok: true,
-    current: '0.3.0',
-    latest: '0.3.0',
-    available: false,
-    notes: '',
-  }));
-  ipcMain.handle('update:download', () => ({ ok: true }));
-  ipcMain.on('update:install', () => {});
+  ipcMain.handle('update:check', () => {
+    checkCalls += 1;
+    return { ...mockCheck };
+  });
+  ipcMain.handle('update:download', (event) => {
+    downloadCalls += 1;
+    if (event && event.sender && !event.sender.isDestroyed()) {
+      event.sender.send('update:status', {
+        type: 'progress',
+        percent: 54,
+        transferred: 540,
+        total: 1000,
+        bytesPerSecond: 1000,
+      });
+    }
+    return { ...mockDownload };
+  });
+  ipcMain.on('update:install', () => { installCalls += 1; });
 
   const win = new BrowserWindow({
     width: 640,
@@ -82,6 +111,13 @@ function assert(cond, label) {
   });
 
   await win.loadFile(PAGE);
+  await win.webContents.executeJavaScript(`new Promise((resolve) => {
+    const t0 = Date.now();
+    (function wait() {
+      if (document.documentElement.dataset.fontsReady === '1' || Date.now() - t0 > 3000) resolve(true);
+      else setTimeout(wait, 40);
+    })();
+  })`);
   await sleep(400);
 
   const initial = await win.webContents.executeJavaScript(`(() => {
@@ -145,6 +181,71 @@ function assert(cond, label) {
           hasEye: !!eye,
           modalInitiallyHidden: !!(modal && modal.hidden),
           eyeTopLeft: !!(eyeRect && headRect && eyeRect.left <= headRect.left + 32),
+        };
+      })(),
+      font: (() => {
+        const root = document.documentElement;
+        const body = getComputedStyle(document.body);
+        return {
+          ready: root.dataset.fontsReady,
+          available: root.dataset.fontAvailable,
+          source: root.dataset.fontSource,
+          appFont: root.dataset.appFont || '',
+          family: body.fontFamily,
+          loaded700: !!(document.fonts && document.fonts.check('700 14px "Thmanyah Sans"', 'أبج')),
+          loaded400: !!(document.fonts && document.fonts.check('400 12px "Thmanyah Sans"', 'أبج')),
+        };
+      })(),
+      geometry: (() => {
+        const panels = [...document.querySelectorAll('.panel')];
+        const rect = (sel) => {
+          const el = document.querySelector(sel);
+          return el ? el.getBoundingClientRect() : null;
+        };
+        const fmt = document.querySelector('.fmt:not(:has(input:checked))') || document.querySelector('.fmt');
+        const row = document.querySelector('.shortcut-row');
+        const foot = rect('.foot');
+        const quick = rect('.quick');
+        const actions = rect('.actions');
+        const updateBtnRect = rect('#updateBtn');
+        const badgeRect = rect('#appVersion');
+        const tops = [...document.querySelectorAll('.panel-top')];
+        const panelRects = panels.map((p) => p.getBoundingClientRect());
+        const bw = (el) => parseFloat(getComputedStyle(el).borderTopWidth) || 0;
+        const topBw = (el) => parseFloat(getComputedStyle(el).borderBottomWidth) || 0;
+        return {
+          panelCount: panels.length,
+          samePanelRadius: panels.every((p) => getComputedStyle(p).borderRadius === getComputedStyle(panels[0]).borderRadius),
+          samePanelBounds: panelRects.every((r) => Math.abs(r.left - panelRects[0].left) <= 1 && Math.abs(r.right - panelRects[0].right) <= 1),
+          panelRadius: panels[0] ? getComputedStyle(panels[0]).borderRadius : '',
+          fmtRadius: fmt ? getComputedStyle(fmt).borderRadius : '',
+          rowRadius: row ? getComputedStyle(row).borderRadius : '',
+          sameCardStyle: !!(fmt && row &&
+            getComputedStyle(fmt).borderRadius === getComputedStyle(row).borderRadius &&
+            Math.abs(bw(fmt) - bw(row)) < 0.05 && bw(fmt) > 0.4 &&
+            getComputedStyle(fmt).borderTopColor === getComputedStyle(row).borderTopColor),
+          panelTopBorder: tops[0] ? topBw(tops[0]) : 0,
+          samePanelTopStyle: tops.length === 3 && tops.every((t) => Math.abs(topBw(t) - topBw(tops[0])) < 0.05 && topBw(t) > 0.4),
+          updateHeaderHasBadgeAndBtn: !!(document.querySelector('.update-panel .panel-top #appVersion') &&
+            document.querySelector('.update-panel .panel-top #updateBtn')),
+          badgeInsideHeader: !!(badgeRect && updateBtnRect &&
+            badgeRect.right >= updateBtnRect.left && badgeRect.top >= updateBtnRect.top - 2 &&
+            badgeRect.bottom <= updateBtnRect.bottom + 2),
+          updateBtnInsideHeader: (() => {
+            const header = document.querySelector('.update-panel .panel-top');
+            if (!header || !updateBtnRect) return false;
+            const hr = header.getBoundingClientRect();
+            return updateBtnRect.left >= hr.left - 1 && updateBtnRect.right <= hr.right + 1 &&
+              updateBtnRect.top >= hr.top - 1 && updateBtnRect.bottom <= hr.bottom + 1;
+          })(),
+          footAligned: !!(foot && quick && actions &&
+            Math.abs(quick.right - foot.right) <= 3 && Math.abs(actions.left - foot.left) <= 3 &&
+            quick.left >= actions.right + 4),
+          footBorder: (() => {
+            const el = document.querySelector('.foot');
+            return !!el && (parseFloat(getComputedStyle(el).borderTopWidth) || 0) > 0.4;
+          })(),
+          noHorizontalOverflow: document.documentElement.scrollWidth <= innerWidth + 1,
         };
       })(),
     };
@@ -211,6 +312,47 @@ function assert(cond, label) {
     `كل المحتوى ظاهر بدون تمرير (${initial.scrollHeight} ≤ ${initial.innerHeight})`
   );
   assert(initial.footerBottom <= initial.innerHeight, 'أزرار الحفظ ظاهرة داخل النافذة');
+
+  assert(
+    initial.font.ready === '1' && initial.font.available === '1' && initial.font.source === 'bundled',
+    `حالة تحميل الخط الموحّد (${JSON.stringify(initial.font)})`
+  );
+  assert(
+    /Thmanyah Sans/.test(initial.font.family) && initial.font.loaded400 && initial.font.loaded700,
+    `خط ثمانية مطبّق فعلياً على الواجهة (${initial.font.family})`
+  );
+
+  assert(
+    initial.geometry.panelCount === 3 &&
+      initial.geometry.samePanelRadius &&
+      initial.geometry.samePanelBounds &&
+      initial.geometry.panelRadius === '16px',
+    `اللوحات الثلاث بهندسة موحّدة (${JSON.stringify(initial.geometry)})`
+  );
+  assert(
+    initial.geometry.sameCardStyle && initial.geometry.fmtRadius === initial.geometry.rowRadius,
+    `بطاقة الصيغة وصف الاختصار بنفس نصف القطر/الحدود (${initial.geometry.fmtRadius} / ${initial.geometry.rowRadius})`
+  );
+  assert(
+    initial.geometry.samePanelTopStyle &&
+      initial.geometry.updateHeaderHasBadgeAndBtn &&
+      initial.geometry.badgeInsideHeader &&
+      initial.geometry.updateBtnInsideHeader,
+    `ترويسة التحديث (الإصدار + الزر) متحاذية مع باقي الترويسات (${JSON.stringify({
+      sameTop: initial.geometry.samePanelTopStyle,
+      header: initial.geometry.updateHeaderHasBadgeAndBtn,
+      badge: initial.geometry.badgeInsideHeader,
+      btn: initial.geometry.updateBtnInsideHeader,
+    })})`
+  );
+  assert(
+    initial.geometry.footAligned && initial.geometry.footBorder && initial.geometry.noHorizontalOverflow,
+    `الشريط السفلي متوازن RTL وبلا قص أو تمرير أفقي (${JSON.stringify({
+      aligned: initial.geometry.footAligned,
+      border: initial.geometry.footBorder,
+      noOverflow: initial.geometry.noHorizontalOverflow,
+    })})`
+  );
 
   const logo = await win.webContents.executeJavaScript(`new Promise((resolve) => {
     const img = new Image();
@@ -618,6 +760,84 @@ function assert(cond, label) {
     `اختصار التنزيل انحفظ: ${saved && JSON.stringify(saved.shortcuts)}`
   );
   assert(closed === 1, `النافذة بتنسكّر بعد الحفظ (closed=${closed})`);
+
+  /* --------------- الفحص التلقائي عند الفتح + تحديث بنقرة وحدة --------------- */
+  const checksBeforeOpen = checkCalls;
+  mockCheck = {
+    ok: true,
+    current: '0.3.0',
+    latest: '0.3.10',
+    available: true,
+    notes: 'ملاحظات الإصدار الجديد',
+  };
+  mockDownload = { ok: true, version: '0.3.10', name: 'FileConverter-Setup-0.3.10.exe', size: 1234 };
+
+  const win2 = new BrowserWindow({
+    width: 640,
+    height: 760,
+    show: false,
+    frame: false,
+    backgroundColor: '#0b0d14',
+    webPreferences: { preload: PRELOAD, contextIsolation: true, sandbox: false },
+  });
+  await win2.loadFile(PAGE);
+  await sleep(1000);
+  const autoUi = await win2.webContents.executeJavaScript(`(() => ({
+    status: document.getElementById('updateStatus').textContent,
+    button: document.getElementById('updateBtn').textContent,
+    buttonDisabled: document.getElementById('updateBtn').disabled,
+    primary: document.getElementById('updateBtn').classList.contains('primary'),
+    notes: document.getElementById('updateNotes').textContent,
+    notesHidden: document.getElementById('updateNotes').hidden,
+    phaseAvailable: !document.getElementById('updateBtn').disabled &&
+      document.getElementById('updateBtn').textContent === 'تحديث',
+  }))()`);
+  assert(
+    checkCalls > checksBeforeOpen,
+    `الفحص التلقائي اشتغل لحاله عند فتح الإعدادات (${checksBeforeOpen} → ${checkCalls})`
+  );
+  assert(
+    /0\.3\.10/.test(autoUi.status) && autoUi.button === 'تحديث' && autoUi.primary && !autoUi.buttonDisabled,
+    `إشعار واضح بإصدار جديد وزر واحد «تحديث» (${autoUi.status} / ${autoUi.button})`
+  );
+  assert(
+    !autoUi.notesHidden && autoUi.notes === 'ملاحظات الإصدار الجديد',
+    `ملاحظات الإصدار ظاهرة (${autoUi.notes})`
+  );
+
+  await win2.webContents.executeJavaScript(`document.getElementById('updateBtn').click(); true`);
+  await sleep(350);
+  const afterOneClick = await win2.webContents.executeJavaScript(`(() => ({
+    status: document.getElementById('updateStatus').textContent,
+    button: document.getElementById('updateBtn').textContent,
+    buttonDisabled: document.getElementById('updateBtn').disabled,
+    barHidden: document.getElementById('updateBar').hidden,
+  }))()`);
+  assert(
+    downloadCalls >= 1 && installCalls === 1,
+    `نقرة «تحديث» وحدة نزّلت وثبّتت بدون خطوة ثانية (تنزيل=${downloadCalls}، تثبيت=${installCalls})`
+  );
+  assert(
+    /تثبيت|إعادة التشغيل/.test(afterOneClick.status) &&
+      afterOneClick.button === 'جارٍ التثبيت…' &&
+      afterOneClick.buttonDisabled &&
+      afterOneClick.barHidden,
+    `الواجهة انتقلت تلقائياً لحالة التثبيت (${JSON.stringify(afterOneClick)})`
+  );
+
+  // إعادة فتح النافذة الموجودة تبلّغ الواجهة وتعيد الفحص بهدوء لو رجعت idle
+  win2.webContents.send('update:status', { type: 'error', message: 'فشل تجريبي' });
+  await sleep(120);
+  const afterError = await win2.webContents.executeJavaScript(`(() => ({
+    status: document.getElementById('updateStatus').textContent,
+    button: document.getElementById('updateBtn').textContent,
+    disabled: document.getElementById('updateBtn').disabled,
+  }))()`);
+  assert(
+    /فشل تجريبي/.test(afterError.status) && afterError.button === 'تحديث' && !afterError.disabled,
+    `فشل التثبيت يرجّع زر «تحديث» شغّال مع سبب الخطأ (${JSON.stringify(afterError)})`
+  );
+  win2.destroy();
 
   console.log(failures === 0 ? '\nالإعدادات سليمة' : `\n${failures} مشكلة`);
   app.exit(failures === 0 ? 0 : 1);

@@ -82,6 +82,16 @@ contextBridge.exposeInMainWorld('api', {
   onCapturedMouseButton(cb) {
     ipcRenderer.on('settings:capture-mouse', (_e, d) => cb(d));
   },
+  onSettingsShown(cb) {
+    ipcRenderer.on('settings:shown', () => {
+      if (typeof cb === 'function') cb();
+    });
+  },
+
+  /* الخط الموحّد (ثمانية) */
+  getFontConfig() {
+    return ipcRenderer.invoke('app:font-config');
+  },
 
   /* التحديثات */
   getUpdateVersion() {

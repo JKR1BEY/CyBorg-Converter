@@ -21,4 +21,7 @@ contextBridge.exposeInMainWorld('hud', {
   reveal(filePath) {
     ipcRenderer.send('hud:reveal', filePath || '');
   },
+  getFontConfig() {
+    return ipcRenderer.invoke('app:font-config');
+  },
 });

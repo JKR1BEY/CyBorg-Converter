@@ -52,6 +52,19 @@ function assert(cond, label) {
   ipcMain.on('overlay:cancel', () => { cancelled += 1; });
   ipcMain.on('overlay:noFiles', () => { noFiles += 1; });
   ipcMain.on('app:reveal', () => {});
+  ipcMain.handle('app:font-config', () => ({
+    family: 'Thmanyah Sans',
+    fallback: '"Segoe UI", "Tahoma", "Arial", sans-serif',
+    stack: '"Thmanyah Sans", "Segoe UI", "Tahoma", "Arial", sans-serif',
+    available: true,
+    source: 'bundled',
+    custom: false,
+    files: [],
+  }));
+  ipcMain.handle('hud:ready', () => ({ status: 'idle', hidden: true }));
+  ipcMain.on('hud:cancel', () => {});
+  ipcMain.on('hud:dismiss', () => {});
+  ipcMain.on('hud:reveal', () => {});
 
   const makeWin = async (p) => {
     payload = p;
@@ -101,6 +114,25 @@ function assert(cond, label) {
   assert(geo.overlapHub.length === 0, 'ولا قرص راكب على الدائرة الوسطى');
   assert(geo.overshoot.length === 0 && geo.hint.length > 0, 'التلميح ظاهر');
   assert(geo.hubTitle === 'a-transparent.png', 'اسم الملف بالوسط');
+
+  const radialFont = await win.webContents.executeJavaScript(`new Promise((resolve) => {
+    const t0 = Date.now();
+    (function wait() {
+      if (document.documentElement.dataset.fontsReady === '1' || Date.now() - t0 > 3000) {
+        resolve({
+          ready: document.documentElement.dataset.fontsReady,
+          available: document.documentElement.dataset.fontAvailable,
+          family: getComputedStyle(document.body).fontFamily,
+          loaded: !!(document.fonts && document.fonts.check('700 14px "Thmanyah Sans"', 'أبج')),
+        });
+      } else setTimeout(wait, 40);
+    })();
+  })`);
+  assert(
+    radialFont.ready === '1' && radialFont.available === '1' &&
+      /Thmanyah Sans/.test(radialFont.family) && radialFont.loaded,
+    `خط ثمانية مطبّق على الدولاب (${JSON.stringify(radialFont)})`
+  );
 
   await win.webContents.executeJavaScript(`document.querySelector('.chip[data-id="docx"]').click(); true`);
   await sleep(250);
@@ -322,6 +354,36 @@ function assert(cond, label) {
     dlErr.cardHidden && dlErr.cardDisplay === 'none' && dlErr.hintDisplay === 'none',
     `خطأ التنزيل ما يفتح بطاقة سفلية (${JSON.stringify(dlErr)})`
   );
+
+  /* ------------------------- 7) الخط الموحّد على الـ HUD ------------------------- */
+  const hudWin = new BrowserWindow({
+    width: 520, height: 140, show: true, frame: false, transparent: true,
+    webPreferences: {
+      preload: path.join(__dirname, '..', 'src', 'preload-hud.js'),
+      contextIsolation: true,
+      sandbox: false,
+    },
+  });
+  await hudWin.loadFile(path.join(UI, 'hud', 'index.html'));
+  const hudFont = await hudWin.webContents.executeJavaScript(`new Promise((resolve) => {
+    const t0 = Date.now();
+    (function wait() {
+      if (document.documentElement.dataset.fontsReady === '1' || Date.now() - t0 > 3000) {
+        resolve({
+          ready: document.documentElement.dataset.fontsReady,
+          available: document.documentElement.dataset.fontAvailable,
+          family: getComputedStyle(document.body).fontFamily,
+          loaded: !!(document.fonts && document.fonts.check('600 12px "Thmanyah Sans"', 'أبج')),
+        });
+      } else setTimeout(wait, 40);
+    })();
+  })`);
+  assert(
+    hudFont.ready === '1' && hudFont.available === '1' &&
+      /Thmanyah Sans/.test(hudFont.family) && hudFont.loaded,
+    `خط ثمانية مطبّق على الـ HUD (${JSON.stringify(hudFont)})`
+  );
+  hudWin.destroy();
 
   console.log('LOGS', JSON.stringify(logs));
   console.log(failures === 0 ? '\nالواجهة سليمة' : `\n${failures} مشكلة`);

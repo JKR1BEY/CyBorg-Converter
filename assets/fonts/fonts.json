@@ -1,0 +1,11 @@
+{
+  "family": "Thmanyah Sans",
+  "fallback": "\"Segoe UI\", \"Tahoma\", \"Arial\", sans-serif",
+  "files": [
+    { "file": "thmanyahsans-Light.otf", "weight": 300, "style": "normal", "label": "Light" },
+    { "file": "thmanyahsans-Regular.otf", "weight": 400, "style": "normal", "label": "Regular" },
+    { "file": "thmanyahsans-Medium.otf", "weight": 500, "style": "normal", "label": "Medium" },
+    { "file": "thmanyahsans-Bold.otf", "weight": 700, "style": "normal", "label": "Bold" },
+    { "file": "thmanyahsans-Black.otf", "weight": 900, "style": "normal", "label": "Black" }
+  ]
+}
