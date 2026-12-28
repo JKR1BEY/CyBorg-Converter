@@ -10,6 +10,8 @@ const { usageText } = require('../src/limits/messages');
 app.disableHardwareAcceleration();
 // نافذة مغطية بنافذة تانية بتنحسب مخفية وبتوقف حركتها، فالنتيجة بتصير حسب شو مفتوح على الشاشة
 app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
+// سيرفرات GitHub مطفية فيها حركة ويندوز. فحص تقليل الحركة بيفعّلها لحاله تحت
+app.commandLine.appendSwitch('force-prefers-no-reduced-motion');
 
 const PRELOAD = path.join(__dirname, '..', 'src', 'preload.js');
 const PAGE = path.join(__dirname, '..', 'src', 'ui', 'settings', 'index.html');
