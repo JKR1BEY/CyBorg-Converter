@@ -11,6 +11,8 @@ const {
   logError,
   formatCommand,
 } = require('../paths');
+const { trackChild } = require('./children');
+const { cancelError, throwIfCancelled } = require('./cancel');
 
 let ffmpegPath;
 function getFfmpeg() {
@@ -33,7 +35,7 @@ function runFfmpeg(args, meta = {}) {
     const options = { windowsHide: true };
     if (meta.cwd) options.cwd = meta.cwd;
     try {
-      child = spawn(exe, args, options);
+      child = trackChild(spawn(exe, args, options));
     } catch (e) {
       logError('ffmpeg-spawn', e, {
         tool: exe,
@@ -43,6 +45,21 @@ function runFfmpeg(args, meta = {}) {
       });
       reject(e);
       return;
+    }
+    const onAbort = () => child.kill();
+    if (meta.signal) {
+      if (meta.signal.aborted) onAbort();
+      else meta.signal.addEventListener('abort', onAbort, { once: true });
+      child.once('close', () => meta.signal.removeEventListener('abort', onAbort));
+    }
+    if (typeof meta.onTime === 'function') {
+      // -progress pipe:1 → سطور out_time_us=<ميكروثانية>
+      child.stdout.on('data', (d) => {
+        const all = [...String(d).matchAll(/out_time_us=(\d+)/g)];
+        if (all.length) meta.onTime(Number(all[all.length - 1][1]) / 1e6);
+      });
+    } else {
+      child.stdout.resume();
     }
     child.stderr.on('data', (d) => {
       err += d.toString();
@@ -60,6 +77,10 @@ function runFfmpeg(args, meta = {}) {
       reject(e);
     });
     child.on('close', (code) => {
+      if (meta.signal && meta.signal.aborted) {
+        reject(cancelError());
+        return;
+      }
       if (code === 0) {
         resolve();
         return;
@@ -102,12 +123,39 @@ function cleanFfmpegError(stderr, code) {
   return last || `فشل تحويل الصوت (رمز ${code})`;
 }
 
+/** مدة الملف بالثواني (0 = غير معروفة) — بس لعرض النسبة */
+function mediaDuration(input, signal) {
+  return new Promise((resolve) => {
+    let text = '';
+    let child;
+    try {
+      child = trackChild(spawn(getFfmpeg(), ['-hide_banner', '-nostdin', '-i', input], { windowsHide: true, timeout: 15000 }));
+    } catch (_) {
+      resolve(0);
+      return;
+    }
+    const onAbort = () => child.kill();
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+    child.stdout.resume();
+    child.stderr.on('data', (d) => {
+      if (text.length < 64000) text += d.toString();
+    });
+    child.on('error', () => resolve(0));
+    child.on('close', () => {
+      if (signal) signal.removeEventListener('abort', onAbort);
+      const m = /Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/.exec(text);
+      resolve(m ? Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) : 0);
+    });
+  });
+}
+
 /**
  * @param {string} inputPath
  * @param {'mp3'|'wav'} target
  * @param {string} outPath مسار مؤقت على نفس قرص/مجلد الوجهة النهائي
+ * @param {{signal?: AbortSignal, onPercent?: (p: number) => void}} opts
  */
-async function mediaToAudio(inputPath, target, outPath) {
+async function mediaToAudio(inputPath, target, outPath, { signal, onPercent } = {}) {
   const input = normalizePath(inputPath);
   const output = normalizePath(outPath);
   if (!input || !output) throw new Error('مسار الملف أو الناتج فاضي');
@@ -117,9 +165,14 @@ async function mediaToAudio(inputPath, target, outPath) {
     target === 'mp3'
       ? ['-map', '0:a:0', '-c:a', 'libmp3lame', '-q:a', '2']
       : ['-map', '0:a:0', '-c:a', 'pcm_s16le', '-ar', '44100', '-ac', '2'];
-  await runFfmpeg([...base, ...codec, output], {
+  const duration = onPercent ? await mediaDuration(input, signal) : 0;
+  throwIfCancelled(signal);
+  const progress = duration > 0 ? ['-progress', 'pipe:1'] : [];
+  await runFfmpeg([...progress, ...base, ...codec, output], {
     cwd: path.dirname(output),
     path: output,
+    signal,
+    onTime: duration > 0 ? (t) => onPercent(Math.min(99, (t / duration) * 100)) : undefined,
   });
 }
 

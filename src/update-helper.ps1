@@ -534,7 +534,8 @@ function Find-InstalledExe {
 
 function Copy-AppTree([string]$srcDir, [string]$dstDir) {
   try {
-    & robocopy.exe $srcDir $dstDir /MIR /R:2 /W:1 /NFL /NDL /NJH /NJS /NP 2>&1 | Out-Null
+    # /E and never /MIR: the target folder may also hold the user's own files
+    & robocopy.exe $srcDir $dstDir /E /R:2 /W:1 /NFL /NDL /NJH /NJS /NP 2>&1 | Out-Null
     $code = $LASTEXITCODE
     if ($code -lt 8) { return $true }
     Write-Log ("robocopy failed (code " + $code + "): " + $srcDir + " -> " + $dstDir)

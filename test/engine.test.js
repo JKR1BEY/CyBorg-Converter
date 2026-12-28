@@ -265,6 +265,26 @@ async function exists(file) {
     console.log(`     ${h.errors[0].message} · ${d.errors[0].message}`);
   });
 
+  await check('HEIC مع PDF سوا → DOCX (وحجم الصورة الصغيرة حقيقي)', async () => {
+    const JSZip = require('jszip');
+    const { PDFDocument } = require('pdf-lib');
+    const pdf = await PDFDocument.create();
+    pdf.addPage([200, 200]).drawText('Mixed group document text');
+    const mixedPdf = path.join(OUT, 'mixed.pdf');
+    await fs.writeFile(mixedPdf, await pdf.save());
+    const heic = path.join(__dirname, 'fixtures', 'sample.heic');
+    for (const target of ['docx', 'zip']) {
+      const { outputs, errors } = await convert([heic, mixedPdf], target, { outDir: OUT });
+      expect(!errors.length, errors[0] && errors[0].message);
+      expect(outputs.length === (target === 'zip' ? 1 : 2), `عدد النواتج: ${outputs.length}`);
+    }
+
+    const small = await require('sharp')({ create: { width: 96, height: 48, channels: 3, background: 'red' } }).png().toBuffer();
+    const zip = await JSZip.loadAsync(await buildDocx({ images: [small] }));
+    const xml = await zip.file('word/document.xml').async('string');
+    expect(/wp:extent cx="914400" cy="457200"/.test(xml), 'صورة 96px لازم تكون إنش واحد');
+  });
+
   console.log('صور ← PDF:');
   let samplePdf;
   await check('صورتين + صورة شفافة → PDF', async () => {
@@ -491,7 +511,46 @@ async function exists(file) {
     console.log(`     ${await meta(outputs[0])} — ${rarExe}`);
   });
 
+  await check('RAR بيضغط المختار بس (بدون ملفات بنفس الاسم من مجلدات فرعية)', async () => {
+    if (!(await findRarExe())) return console.log('     تخطّي — ما في WinRAR');
+    const dir = path.join(OUT, 'rar-exact');
+    await fs.mkdir(path.join(dir, 'sub', 'deep'), { recursive: true });
+    await fs.writeFile(path.join(dir, 'report.txt'), 'top');
+    await fs.writeFile(path.join(dir, '-notes.txt'), 'dash');
+    await fs.writeFile(path.join(dir, 'sub', 'report.txt'), 'private');
+    await fs.writeFile(path.join(dir, 'sub', 'deep', 'x.txt'), 'deep');
+    const list = async (inputs, name) => {
+      const { outputs, errors } = await convert(inputs, 'rar', { outPath: path.join(OUT, name) });
+      expect(!errors.length, errors[0] && errors[0].message);
+      const { createExtractorFromData } = require('node-unrar-js');
+      const data = Uint8Array.from(await fs.readFile(outputs[0])).buffer;
+      const ex = await createExtractorFromData({ data });
+      return [...ex.getFileList().fileHeaders]
+        .filter((h) => !h.flags.directory)
+        .map((h) => h.name.replace(/\\/g, '/'))
+        .sort()
+        .join(',');
+    };
+    const one = await list([path.join(dir, 'report.txt'), path.join(dir, '-notes.txt')], 'exact.rar');
+    expect(one === '-notes.txt,report.txt', `طلع: ${one}`);
+    const folder = await list([path.join(dir, 'sub'), path.join(dir, 'report.txt')], 'exact-dir.rar');
+    expect(folder === 'report.txt,sub/deep/x.txt,sub/report.txt', `المجلد طلع: ${folder}`);
+  });
+
   console.log('ملفات معطوبة / غير مدعومة:');
+  await check('ZIP محتواه تالف ما بينفك بصمت (CRC32)', async () => {
+    const z = new JSZip();
+    z.file('data.txt', 'ORIGINAL-CONTENT', { compression: 'STORE' });
+    const buf = await z.generateAsync({ type: 'nodebuffer' });
+    buf[buf.indexOf('ORIGINAL-CONTENT')] ^= 0xff;
+    const src = path.join(OUT, 'corrupt.zip');
+    await fs.writeFile(src, buf);
+    const dest = path.join(OUT, 'فك-تالف');
+    const { outputs, errors } = await convert([src], 'zip', { outDir: dest });
+    expect(!outputs.length && errors.length === 1, 'الملف التالف انفك كأنه سليم');
+    expect(/تالف/.test(errors[0].message), `الرسالة: ${errors[0].message}`);
+    expect(!(await fs.readdir(dest)).length, 'ضل مجلد ناقص بعد الفشل');
+  });
   const bad = path.join(OUT, 'bad.png');
   await fs.writeFile(bad, Buffer.from('هذا ليس ملف صورة'));
   await check('ملف تالف يرجع خطأ مفهوم', async () => {

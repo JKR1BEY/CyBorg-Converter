@@ -46,7 +46,7 @@ function sanitizeFallback(value) {
     if (parts.length) return parts.map((p) => `"${p}"`).join(', ');
   }
   const clean = String(value || '')
-    .replace(/[^0-9A-Za-z\u0600-\u06FF\s"',\-]/g, '')
+    .replace(/[^0-9A-Za-z\u0600-\u06FF\s"',-]/g, '')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 240);

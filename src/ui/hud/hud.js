@@ -1,6 +1,6 @@
 'use strict';
 
-/* الـ Dynamic Island للتنزيل: للعرض فقط — شفاف للنقرات وما بياخد تركيز أبداً.
+/* الـ Dynamic Island للتنزيل والتحويل الطويل: للعرض فقط — شفاف للنقرات وما بياخد تركيز أبداً.
    الإلغاء عبر Esc (اختصار عام) أو من main عبر IPC؛ ما في أزرار قابلة للنقر
    حتى ما يحجب أي نقرة عن النوافذ اللي تحته. */
 
@@ -10,6 +10,7 @@ const hudSub = document.getElementById('hudSub');
 const hudMeta = document.getElementById('hudMeta');
 const hudDetail = document.getElementById('hudDetail');
 const hudEsc = document.getElementById('hudEsc');
+const hudEscText = document.getElementById('hudEscText');
 const hudPercent = document.getElementById('hudPercent');
 const hudFill = document.getElementById('hudFill');
 
@@ -40,6 +41,7 @@ function render(state) {
   if (detailText || showEsc) {
     hudDetail.textContent = detailText;
     hudEsc.hidden = !showEsc;
+    hudEscText.textContent = ` ${state.escHint || 'للإلغاء'}`;
     hudMeta.hidden = false;
   } else {
     hudDetail.textContent = '';

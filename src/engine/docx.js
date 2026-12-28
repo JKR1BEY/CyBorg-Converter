@@ -7,11 +7,11 @@
  *                       وبعدين Chromium (Electron) بيطبعها PDF.
  */
 
-const fs = require('fs/promises');
 const JSZip = require('jszip');
 const sharp = require('sharp');
 
 const EMU = 914400; // EMU لكل إنش
+const PX_PER_INCH = 96;
 const CONTENT_W = 6.3; // إنش (عرض النص داخل هوامش A4)
 const MAX_H = 8.4; // إنش
 
@@ -38,9 +38,10 @@ async function prepareImage(buf) {
     .jpeg({ quality: 92, chromaSubsampling: '4:4:4' })
     .toBuffer();
   const meta = await sharp(jpg).metadata();
-  let w = Math.max(1, meta.width || 1);
-  let h = Math.max(1, meta.height || 1);
+  let w = Math.max(1, meta.width || 1) / PX_PER_INCH;
+  let h = Math.max(1, meta.height || 1) / PX_PER_INCH;
 
+  // منصغّر الكبير ليوسع بالصفحة، بس ما منكبّر الصغير
   const scale = Math.min(CONTENT_W / w, MAX_H / h, 1);
   w *= scale;
   h *= scale;

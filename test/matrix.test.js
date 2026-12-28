@@ -17,7 +17,6 @@ const { execFileSync } = require('child_process');
 
 const { convert } = require('../src/engine');
 
-const ROOT = path.join(__dirname, '..');
 const OUT_DIR = path.join(__dirname, 'out');
 const WORK = fs.mkdtempSync(path.join(os.tmpdir(), 'fc-matrix-'));
 const FIX = path.join(WORK, 'ملفات الاختبار');

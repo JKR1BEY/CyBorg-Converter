@@ -100,6 +100,8 @@ function assert(cond, label) {
     return { ...mockDownload };
   });
   ipcMain.on('update:install', () => { installCalls += 1; });
+  let pageCalls = 0;
+  ipcMain.on('update:open-page', () => { pageCalls += 1; });
 
   const win = new BrowserWindow({
     width: 640,
@@ -1019,7 +1021,47 @@ function assert(cond, label) {
       afterError.phase === 'available' && afterError.isErr,
     `فشل التثبيت يرجّع زر «تحديث» شغّال مع سبب الخطأ داخل الكبسولة (${JSON.stringify(afterError)})`
   );
+  win2.webContents.send('update:status', { type: 'waiting' });
+  await sleep(120);
+  const readUpdate = (w) => w.webContents.executeJavaScript(`(() => ({
+    status: document.getElementById('updateStatus').textContent,
+    button: document.getElementById('updateBtn').textContent,
+    disabled: document.getElementById('updateBtn').disabled,
+    phase: document.getElementById('updatePill').dataset.phase,
+  }))()`);
+  const waiting = await readUpdate(win2);
+  assert(waiting.disabled && /العملية الحالية/.test(waiting.status), `التحديث بيستنى العملية الجارية (${JSON.stringify(waiting)})`);
   win2.destroy();
+
+  const openSettingsPage = async () => {
+    const w = new BrowserWindow({
+      width: 640, height: 760, show: false, frame: false,
+      webPreferences: { preload: PRELOAD, contextIsolation: true, sandbox: false },
+    });
+    await w.loadFile(PAGE);
+    await sleep(1000);
+    return w;
+  };
+
+  // نسخة NoInstall: زر بيفتح صفحة التنزيل بدون تنزيل/تثبيت
+  const before = { downloadCalls, installCalls };
+  mockCheck = { ...mockCheck, mode: 'manual' };
+  const win3 = await openSettingsPage();
+  const manual = await readUpdate(win3);
+  assert(manual.button === 'صفحة التنزيل' && !manual.disabled, `نسخة NoInstall (${JSON.stringify(manual)})`);
+  await win3.webContents.executeJavaScript(`document.getElementById('updateBtn').click(); true`);
+  await sleep(200);
+  assert(pageCalls === 1 && downloadCalls === before.downloadCalls && installCalls === before.installCalls,
+    'NoInstall بتفتح الصفحة بس');
+  win3.destroy();
+
+  // إعادة فتح الإعدادات والتنزيل شغّال: بتكمّل معه وبتثبّت
+  mockCheck = { ...mockCheck, mode: 'installed', downloading: true };
+  const win4 = await openSettingsPage();
+  await sleep(300);
+  assert(downloadCalls === before.downloadCalls + 1 && installCalls === before.installCalls + 1,
+    'إعادة الفتح خلال التنزيل بتتابعه');
+  win4.destroy();
 
   console.log(failures === 0 ? '\nالإعدادات سليمة' : `\n${failures} مشكلة`);
   app.exit(failures === 0 ? 0 : 1);

@@ -1,7 +1,7 @@
 {
   "name": "tasweeq-converter",
   "productName": "محوّل الملفات",
-  "version": "0.3.12",
+  "version": "0.3.13",
   "description": "محوّل ملفات محلي لويندوز — صور و PDF ووورد وZIP/RAR وصوت",
   "main": "src/main.js",
   "author": "Muaz",
@@ -10,7 +10,15 @@
   "scripts": {
     "start": "electron .",
     "icons": "node scripts/make-icon.js",
+    "test": "node test/all.js",
+    "lint": "eslint .",
+    "sign:init": "node scripts/sign-release.js --init",
+    "sign:release": "node scripts/sign-release.js",
+    "test:prefs": "node test/prefs.test.js",
     "test:engine": "node test/engine.test.js",
+    "test:zip": "node test/zip.test.js",
+    "test:lifecycle": "node test/lifecycle.test.js",
+    "test:diagscrub": "node test/diagscrub.test.js",
     "test:shortcuts": "node test/shortcuts.test.js",
     "test:ui": "electron test/ui.smoke.js",
     "test:settings": "electron test/settings.smoke.js",
@@ -46,8 +54,11 @@
     "uiohook-napi": "^1.5.5"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
     "electron": "^45.0.0",
-    "electron-builder": "^26.0.12"
+    "electron-builder": "^26.0.12",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.1"
   },
   "build": {
     "appId": "com.muaz.fileconverter",

@@ -4,6 +4,7 @@ const path = require('path');
 const { pathToFileURL } = require('url');
 const { PDFDocument } = require('pdf-lib');
 const sharp = require('sharp');
+const { throwIfCancelled } = require('./cancel');
 const { createCanvas } = require('@napi-rs/canvas');
 
 /* ------------------------------ صور ← PDF ------------------------------ */
@@ -78,6 +79,7 @@ async function getPdfjs() {
  * يحوّل صفحات PDF إلى صور PNG/JPG/WEBP/TIFF.
  * @returns {Promise<{page:number, buffer:Buffer}[]>}
  */
+/** opts.signal = إلغاء بين الصفحات، opts.onPage(done, total) = تقدّم */
 async function pdfToImages(inputBuffer, target = 'png', opts = {}) {
   const { lib, pkgRoot, asUrl } = await getPdfjs();
   const scale = opts.scale ?? 2; // 2 ≈ 144dpi
@@ -95,6 +97,8 @@ async function pdfToImages(inputBuffer, target = 'png', opts = {}) {
   const outputs = [];
   try {
     for (let i = 1; i <= doc.numPages; i += 1) {
+      throwIfCancelled(opts.signal);
+      if (opts.onPage) opts.onPage(i - 1, doc.numPages);
       const page = await doc.getPage(i);
       const viewport = page.getViewport({ scale });
       const width = Math.max(1, Math.ceil(viewport.width));
@@ -144,7 +148,7 @@ async function pdfToImages(inputBuffer, target = 'png', opts = {}) {
  * يستخرج نص PDF سطر سطر (بدون OCR — الصفحات المصوّرة بترجع فاضية).
  * @returns {Promise<string[][]>} كل صفحة = مصفوفة أسطر
  */
-async function pdfTextPages(inputBuffer) {
+async function pdfTextPages(inputBuffer, opts = {}) {
   const { lib, pkgRoot, asUrl } = await getPdfjs();
   const loadingTask = lib.getDocument({
     data: new Uint8Array(inputBuffer),
@@ -159,6 +163,7 @@ async function pdfTextPages(inputBuffer) {
 
   try {
     for (let i = 1; i <= doc.numPages; i += 1) {
+      throwIfCancelled(opts.signal);
       const page = await doc.getPage(i);
       const content = await page.getTextContent();
       const items = (content.items || [])

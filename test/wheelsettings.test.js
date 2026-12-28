@@ -10,7 +10,7 @@ const {
   sortByWheelOrder,
   filterMenuTargets,
 } = require('../src/wheelsettings');
-const { ORDER, TARGETS } = require('../src/engine');
+const { ORDER } = require('../src/engine');
 
 let failures = 0;
 function assert(cond, label) {

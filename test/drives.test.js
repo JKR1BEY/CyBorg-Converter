@@ -6,7 +6,6 @@
    (ممكن تحديد القرص:  FC_TEST_DRIVE=E node test/drives.test.js)  */
 
 const fs = require('fs');
-const fsp = require('fs/promises');
 const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
@@ -48,6 +47,7 @@ async function check(label, fn) {
 
 /** مجلد سطح المكتب الحقيقي — من النظام (بيغطي إعادة التوجيه لـ OneDrive) أو USERPROFILE */
 function desktopDir() {
+  if (process.env.CONVERTER_TEST_DESKTOP) return process.env.CONVERTER_TEST_DESKTOP;
   const candidates = [];
   try {
     const out = execFileSync(

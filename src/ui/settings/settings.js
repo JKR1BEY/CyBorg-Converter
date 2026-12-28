@@ -24,7 +24,6 @@ const wheelPreviewModal = document.getElementById('wheelPreviewModal');
 const fullWheelEl = document.getElementById('fullWheel');
 const wheelModalCount = document.getElementById('wheelModalCount');
 const closeWheelModalBtn = document.getElementById('closeWheelModal');
-const titlebarEl = document.getElementById('titlebar');
 const winMinBtn = document.getElementById('winMin');
 const winCloseBtn = document.getElementById('winClose');
 
@@ -140,7 +139,6 @@ if (winCloseBtn) {
 /* ------------------------------- التحديثات ------------------------------- */
 
 const CHECK_TIMEOUT_MS = 15000;
-const DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000;
 const AUTO_CHECK_DEBOUNCE_MS = 15000;
 const AUTO_CHECK_DELAY_MS = 450;
 
@@ -256,7 +254,15 @@ async function checkUpdates() {
       setUpdateButton('فحص التحديثات', 'idle');
       return;
     }
-    if (res.available) {
+    if (res.available && res.mode === 'manual') {
+      latestVersion = res.latest || '';
+      setUpdateStatus(
+        `إصدار جديد متوفر: ${latestVersion} — نسخة NoInstall ما بتحدّث حالها، نزّل النسخة الجديدة من الصفحة.`,
+        'ok',
+        res.notes || ''
+      );
+      setUpdateButton('صفحة التنزيل', 'manual', true);
+    } else if (res.available) {
       latestVersion = res.latest || '';
       setUpdateStatus(
         `إصدار جديد متوفر: ${latestVersion} — اضغط «تحديث» للتثبيت التلقائي.`,
@@ -264,6 +270,8 @@ async function checkUpdates() {
         res.notes || ''
       );
       setUpdateButton('تحديث', 'available', true);
+      // الإعدادات انسكّرت وانفتحت والتنزيل لسا شغّال — منكمّل معه بدل تنزيل تاني
+      if (res.downloading) downloadUpdate();
     } else {
       latestVersion = '';
       setUpdateStatus(`أنت على آخر إصدار (v${res.current || ''}).`, 'ok');
@@ -285,11 +293,8 @@ async function downloadUpdate() {
   updateFill.style.width = '2%';
   setUpdateStatus('جارٍ تنزيل التحديث… 0%', '');
   try {
-    const res = await withTimeout(
-      window.api.downloadUpdate(),
-      DOWNLOAD_TIMEOUT_MS,
-      'انتهت مهلة تنزيل التحديث'
-    );
+    // بدون مهلة هون: العملية الرئيسية بتوقف لحالها إذا انقطع وصول البيانات
+    const res = await window.api.downloadUpdate();
     if (!res || !res.ok) {
       resetUpdateBar();
       setUpdateStatus((res && res.error) || 'تعذّر تنزيل التحديث — جرّب مرة تانية.', 'err');
@@ -320,6 +325,11 @@ if (window.api.onUpdateStatus) {
         return;
       }
       autoInstallFromReady();
+    } else if (s.type === 'waiting') {
+      installRequested = true;
+      resetUpdateBar();
+      setUpdateButton('بانتظار العملية…', 'installing', true);
+      setUpdateStatus('التحديث جاهز — رح يتثبّت أول ما تخلص العملية الحالية.', 'ok');
     } else if (s.type === 'installing') {
       installRequested = true;
       resetUpdateBar();
@@ -342,6 +352,7 @@ updateBtn.addEventListener('click', () => {
   if (updatePhase === 'idle') checkUpdates();
   else if (updatePhase === 'available') downloadUpdate();
   else if (updatePhase === 'ready') autoInstallFromReady();
+  else if (updatePhase === 'manual') window.api.openUpdatePage();
 });
 
 /* فحص تلقائي هادئ عند فتح الإعدادات — غير حاجب، مع تأخير بسيط ومنع تكرار */
@@ -538,10 +549,6 @@ function finishRecording(action, value) {
   showError('');
   refreshShortcutsUI();
   syncShortcutRecording();
-}
-
-function actionLabel(action) {
-  return action === 'convert' ? 'تحويل الملفات' : 'تحميل الفيديوهات';
 }
 
 function onRecordKeyDown(e) {

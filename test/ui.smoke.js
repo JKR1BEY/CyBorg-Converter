@@ -147,6 +147,15 @@ function assert(cond, label) {
 
   win.webContents.send('job:progress', { done: 1, total: 3, file: 'C:/x/photo-two.png' });
   await sleep(180);
+  // Esc خلال التحويل = طلب إلغاء؛ ونقرة برّا البطاقة ما بتلغي
+  const cancelledBefore = cancelled;
+  await win.webContents.executeJavaScript(`document.getElementById('veil').click(); true`);
+  await sleep(80);
+  assert(cancelled === cancelledBefore, 'نقرة برّا البطاقة ما بتلغي التحويل');
+  await win.webContents.executeJavaScript(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); true`);
+  await sleep(80);
+  assert(cancelled === cancelledBefore + 1, 'Esc بيلغي التحويل');
+  cancelled = cancelledBefore;
   const prog = await win.webContents.executeJavaScript(`(() => ({
     file: document.getElementById('cardFile').textContent,
     title: document.getElementById('cardTitle').textContent,
@@ -170,7 +179,38 @@ function assert(cond, label) {
   assert(done.rows.some((r) => r.indexOf('ملف آخر') >= 0), 'سطر "+ ملف آخر"');
   assert(done.rows.some((r) => r.indexOf('تعذّر') >= 0), 'تحذير الفشل');
   assert(done.buttons.indexOf('فتح المجلد') >= 0 && done.buttons.indexOf('تم') >= 0, 'الأزرار موجودة');
-  assert(done.ok, 'أيقونة النجاح');
+  assert(!done.ok, 'نجاح جزئي = أيقونة تحذير مش نجاح كامل');
+  assert(done.rows.some((r) => r.indexOf('تالف') >= 0), 'سبب الفشل ظاهر');
+
+  const readCard = () => win.webContents.executeJavaScript(`(() => {
+    const f = document.getElementById('cardFile');
+    return {
+      mark: document.getElementById('mark').className,
+      title: document.getElementById('cardTitle').textContent,
+      file: f.textContent,
+      cut: f.scrollWidth > f.clientWidth + 1,
+      listHidden: document.getElementById('list').hidden,
+      rows: [...document.querySelectorAll('#list li')].map(l => l.textContent.trim()),
+    };
+  })()`);
+  const longMessage = 'ملف ZIP تالف — محتواه متغيّر عن الأصل، فما فكّينا منه شي. جرّب تنزّله أو تنسخه من جديد.';
+  win.webContents.send('job:error', { message: longMessage, errors: [{ file: 'C:/x/a.zip', message: longMessage }] });
+  await sleep(200);
+  const err1 = await readCard();
+  assert(err1.mark === 'mark err' && err1.file === longMessage && !err1.cut && err1.listHidden,
+    `فشل ملف واحد: السبب كامل (${JSON.stringify(err1)})`);
+  win.webContents.send('job:error', {
+    message: 'تالف',
+    errors: [{ file: 'C:/x/a.png', message: 'تالف' }, { file: 'C:/x/<b>.png', message: 'محمي' }],
+  });
+  await sleep(200);
+  const err2 = await readCard();
+  assert(err2.rows.length === 2 && /a\.png.*تالف/.test(err2.rows[0]) && /<b>\.png.*محمي/.test(err2.rows[1]),
+    `فشل أكتر من ملف: سبب لكل ملف (${JSON.stringify(err2)})`);
+  win.webContents.send('job:done', { outputs: ['C:/x/photo.png'], errors: [], targetLabel: 'PNG' });
+  await sleep(200);
+  const ok1 = await readCard();
+  assert(ok1.mark === 'mark ok' && /تم التحويل/.test(ok1.title), 'نجاح كامل = أيقونة النجاح');
 
   await win.webContents.executeJavaScript(
     `[...document.querySelectorAll('#cardActions .btn')].find(b => b.textContent === 'تم').click(); true`
@@ -383,6 +423,17 @@ function assert(cond, label) {
       /Thmanyah Sans/.test(hudFont.family) && hudFont.loaded,
     `خط ثمانية مطبّق على الـ HUD (${JSON.stringify(hudFont)})`
   );
+  hudWin.webContents.send('hud:state', {
+    status: 'downloading', title: 'جارٍ التحويل (2 من 3)', sub: 'MP3', detail: 'a.mp4', percent: 40, escHint: 'مرتين للإلغاء',
+  });
+  await sleep(150);
+  const hudJob = await hudWin.webContents.executeJavaScript(`(() => ({
+    title: document.getElementById('hudTitle').textContent,
+    esc: document.getElementById('hudEsc').textContent,
+    percent: document.getElementById('hudPercent').textContent,
+  }))()`);
+  assert(/2 من 3/.test(hudJob.title) && /Esc مرتين للإلغاء/.test(hudJob.esc) && hudJob.percent === '40%',
+    `تقدّم التحويل على الشريط العلوي (${JSON.stringify(hudJob)})`);
   hudWin.destroy();
 
   console.log('LOGS', JSON.stringify(logs));

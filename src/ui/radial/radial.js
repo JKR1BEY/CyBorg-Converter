@@ -6,7 +6,6 @@ const veil = $('veil');
 const menu = $('menu');
 const ring = $('ring');
 const ringCircle = $('ringCircle');
-const hub = $('hub');
 const hubIcon = $('hubIcon');
 const hubTitle = $('hubTitle');
 const hubSub = $('hubSub');
@@ -73,11 +72,6 @@ function clamp(v, lo, hi) {
 }
 
 function close() {
-  if (state === 'working') {
-    // الإلغاء مسموح بس لتنزيل الفيديو (Esc) — التحويل العادي ما بينلغي
-    if (mode === 'download') window.api.cancel();
-    return;
-  }
   window.api.cancel();
 }
 
@@ -261,6 +255,7 @@ function showProgressCard(targetId) {
   cardTitle.textContent = archiveDrop
     ? 'جارٍ فك الضغط…'
     : `جارٍ التحويل إلى ${label}…`;
+  cardFile.classList.remove('wrap');
   cardFile.textContent =
     payload.files && payload.files.length === 1
       ? baseName(payload.files[0])
@@ -419,6 +414,15 @@ window.api.onProgress((p) => {
   }
 });
 
+/** سطر لكل ملف فشل مع سببه (أول 5) */
+function errorRows(errs) {
+  const rows = errs
+    .slice(0, 5)
+    .map((e) => `<li class="warn reason"><span class="name"><bdi>${esc(baseName(e.file))}</bdi>: ${esc(e.message || 'خطأ غير معروف')}</span></li>`);
+  if (errs.length > 5) rows.push(`<li class="warn"><span class="name">+ ${errs.length - 5} أخطاء أخرى</span></li>`);
+  return rows;
+}
+
 window.api.onDone((res) => {
   if (mode === 'download') {
     card.hidden = true;
@@ -431,8 +435,9 @@ window.api.onDone((res) => {
   const outs = res.outputs || [];
   const errs = res.errors || [];
 
-  mark.className = 'mark ok';
-  mark.innerHTML = ICON_CHECK;
+  mark.className = errs.length ? 'mark warn' : 'mark ok';
+  mark.innerHTML = errs.length ? ICON_ALERT : ICON_CHECK;
+  cardFile.classList.remove('wrap');
   cardTitle.textContent = res.title || `تم التحويل إلى ${res.targetLabel || ''}`;
   hint.hidden = true;
   cardFile.textContent = outs.length === 1 ? baseName(outs[0]) : `${outs.length} ملفات جديدة`;
@@ -443,10 +448,12 @@ window.api.onDone((res) => {
   card.hidden = false;
 
   list.hidden = false;
-  const rows = outs.slice(0, 3).map((p) => `<li><span class="name">${esc(baseName(p))}</span></li>`);
-  if (outs.length > 3) rows.push(`<li><span class="name">+ ${outs.length - 3} ملف آخر</span></li>`);
-  if (errs.length) rows.push(`<li class="warn"><span class="name">تعذّر تحويل ${errs.length} ملف</span></li>`);
-  list.innerHTML = rows.join('');
+  // الأخطاء أول شي حتى ما تختفي تحت قائمة النواتج
+  const rows = errorRows(errs);
+  if (errs.length) rows.unshift(`<li class="warn"><span class="name">تعذّر تحويل ${errs.length} ملف</span></li>`);
+  const okRows = outs.slice(0, 3).map((p) => `<li><span class="name">${esc(baseName(p))}</span></li>`);
+  if (outs.length > 3) okRows.push(`<li><span class="name">+ ${outs.length - 3} ملف آخر</span></li>`);
+  list.innerHTML = rows.concat(okRows).join('');
 
   cardActions.innerHTML = '';
   if (outs.length) {
@@ -462,7 +469,8 @@ window.api.onDone((res) => {
   okBtn.addEventListener('click', () => window.api.cancel());
   cardActions.appendChild(okBtn);
 
-  autoCloseTimer = setTimeout(() => window.api.cancel(), 9000);
+  // إذا في أخطاء منترك البطاقة مفتوحة حتى يقدر يقرأ السبب
+  if (!errs.length) autoCloseTimer = setTimeout(() => window.api.cancel(), 9000);
 });
 
 window.api.onError((e) => {
@@ -475,12 +483,15 @@ window.api.onError((e) => {
   clearTimeout(autoCloseTimer);
   mark.className = 'mark err';
   mark.innerHTML = ICON_ALERT;
-  cardTitle.textContent = mode === 'download' ? 'ما قدرنا ننزّل الفيديو' : 'ما قدرنا نكمّل التحويل';
-  cardFile.textContent = (e && e.message) || 'خطأ غير معروف';
+  const errs = (e && e.errors) || [];
+  cardTitle.textContent = (e && e.title) || 'ما قدرنا نكمّل التحويل';
+  cardFile.classList.add('wrap');
+  cardFile.textContent = errs.length > 1 ? `فشل ${errs.length} ملفات` : (e && e.message) || 'خطأ غير معروف';
   cardMeta.hidden = true;
   cardMeta.textContent = '';
   bar.hidden = true;
-  list.hidden = true;
+  list.hidden = errs.length < 2;
+  list.innerHTML = errs.length < 2 ? '' : errorRows(errs).join('');
   card.hidden = false;
   menu.hidden = true;
   hint.hidden = true;
@@ -537,7 +548,8 @@ document.addEventListener('keydown', (e) => {
 });
 
 veil.addEventListener('click', () => {
-  if (mode !== 'drop') close();
+  // نقرة بالغلط برّا البطاقة ما لازم تلغي تحويل شغّال — الإلغاء بـ Esc
+  if (mode !== 'drop' && state !== 'working') close();
 });
 
 /* منع فتح الملف لو انفلت بالغلط */

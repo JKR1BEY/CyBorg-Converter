@@ -19,6 +19,8 @@ const {
   logError,
   formatCommand,
 } = require('../paths');
+const { trackChild } = require('./children');
+const { cancelError, throwIfCancelled } = require('./cancel');
 
 const RAR_MISSING_MESSAGE =
   'ضغط RAR بيحتاج برنامج WinRAR منصّب على الجهاز. ' +
@@ -143,7 +145,9 @@ function runRar(exe, args, cwd, meta = {}) {
   return new Promise((resolve, reject) => {
     const options = { windowsHide: true, maxBuffer: 4 * 1024 * 1024 };
     if (cwd) options.cwd = cwd;
-    execFile(exe, args, options, (err, stdout, stderr) => {
+    const child = execFile(exe, args, options, (err, stdout, stderr) => {
+      if (meta.signal) meta.signal.removeEventListener('abort', onAbort);
+      if (meta.signal && meta.signal.aborted) return reject(cancelError());
       if (!err) return resolve();
       const code = typeof err.code === 'number' ? err.code : -1;
       const detail = String(stderr || stdout || err.message || '').trim().slice(0, 600);
@@ -171,6 +175,12 @@ function runRar(exe, args, cwd, meta = {}) {
       });
       reject(out);
     });
+    trackChild(child);
+    const onAbort = () => child.kill();
+    if (meta.signal) {
+      if (meta.signal.aborted) onAbort();
+      else meta.signal.addEventListener('abort', onAbort, { once: true });
+    }
   });
 }
 
@@ -221,22 +231,25 @@ async function createRar(pathsInput, outPathInput, opts = {}) {
   // إذا كل المدخلات ملفات، منشيل اسم المجلد من داخل الأرشيف (زي ZIP: أسماء الملفات بس).
   // إذا في مجلدات، منحافظ على اسم المجلد ومساره النسبي (نفس سلوك ZIP).
   const flatten = allFiles ? ['-ep1'] : [];
+  // بدون -r: المجلدات بتنضاف بمحتواها أصلاً، أما -r فبيدوّر على أسماء الملفات بكل المجلدات
+  // الفرعية وبيضيف ملفات المستخدم ما اختارها. و -- بيحمي الأسماء اللي بتبدأ بـ "-".
   let args;
   if (common) {
     const rel = abs.map((p) => path.relative(common, p));
-    args = ['a', '-idq', '-m3', '-r', '-y', ...flatten, outPath, ...rel];
+    args = ['a', '-idq', '-m3', '-y', ...flatten, '--', outPath, ...rel];
   } else {
     // مدخلات على أقراص مختلفة — منخلي RAR يستعمل أسماء الملفات بس
-    args = ['a', '-idq', '-m3', '-r', '-y', '-ep1', outPath, ...abs];
+    args = ['a', '-idq', '-m3', '-y', '-ep1', '--', outPath, ...abs];
   }
 
   // مجلد العمل دايماً موجود على قرص الوجهة (أو المصدر لو نفس القرص) — بدون الاعتماد على cwd التطبيق
   await fsp.mkdir(path.dirname(outPath), { recursive: true });
   const cwd = common || path.dirname(outPath);
 
+  throwIfCancelled(opts.signal);
   onNote('ضغط الملفات بملف RAR…');
   try {
-    await runRar(exe, args, cwd, { outPath });
+    await runRar(exe, args, cwd, { outPath, signal: opts.signal });
     const st = await fsp.stat(outPath);
     if (!st.size) throw new Error('ملف RAR طلع فاضي');
     return { files: paths.length, bytes: st.size };

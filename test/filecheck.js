@@ -36,7 +36,7 @@ function findFile() {
     ).trim();
     if (!out || out.indexOf('NOT_FOUND') >= 0) return null;
     const lines = out.split(/\r?\n/);
-    const [x, y, w, h] = lines[0].split(',');
+    const [x, y] = lines[0].split(',');
     if (!x || !y) return null;
     let win = null;
     const wl = lines.find((l) => l.startsWith('WINDOW '));

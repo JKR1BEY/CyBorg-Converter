@@ -126,15 +126,18 @@ class FileProbe {
   }
 
   /**
+   * @param {(mask: number) => void} [onModifiers] مفاتيح التعديل المضغوطة فعلياً لحظة الفحص
+   *   (1=Ctrl 2=Alt 4=Shift 8=Win) — بتوصل قبل نتيجة الفحص
    * @returns {Promise<boolean|null>} true = فوق ملف، false = مش فوق ملف، null = ما قدرنا نعرف
    */
-  probe(x, y) {
+  probe(x, y, onModifiers) {
     if (!this.ready || !this.child || this.pending) return Promise.resolve(null);
 
     return new Promise((resolve) => {
       let done = false;
       let timer = null;
       const entry = {
+        onModifiers,
         finish: (value) => {
           if (done) return;
           done = true;
@@ -146,7 +149,7 @@ class FileProbe {
       this.pending = entry;
 
       timer = setTimeout(() => {
-        this.onLog('fileprobe-slow-query', { x, y });
+        this.onLog('fileprobe-slow-query', {});
         entry.finish(null);
         this._reset('slow-query');
       }, QUERY_TIMEOUT);
@@ -177,6 +180,9 @@ class FileProbe {
         clearTimeout(this.readyTimer);
         this.readyTimer = null;
         this.onLog('fileprobe-ready', { ms: Date.now() - this.startedAt });
+      } else if (/^M\d+$/.test(line)) {
+        const entry = this.pending;
+        if (entry && typeof entry.onModifiers === 'function') entry.onModifiers(parseInt(line.slice(1), 10));
       } else if (line === '0' || line === '1') {
         const entry = this.pending;
         this.pending = null;

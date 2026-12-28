@@ -260,7 +260,7 @@ function toElectronAccelerator(value) {
   const sc = parseShortcut(value);
   if (!sc || sc.type !== 'key') return '';
   const mods = sc.modifiers.map((m) => (m === 'Ctrl' ? 'Control' : m === 'Win' ? 'Super' : m));
-  const key = KEY_TO_ELECTRON[sc.key] || sc.key;
+  const key = KEY_TO_ELECTRON[sc.key] || sc.key.replace(/^NUMPAD(\d)$/, 'num$1');
   if (!key) return '';
   return [...mods, key].join('+');
 }

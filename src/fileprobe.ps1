@@ -1,7 +1,8 @@
 # فحص "هل المؤشر فوق ملف؟" لاختصار السحب من سطح المكتب والمستكشف.
 #
 # بيقرأ أوامر من الـ stdin كل سطر:  x,y  (إحداثيات فيزيائية)
-# وبيرجّع سطر:  1 (فوق ملف) أو 0 (مش فوق ملف).
+# وبيرجّع سطرين:  M<قناع> مفاتيح التعديل المضغوطة فعلياً (1=Ctrl 2=Alt 4=Shift 8=Win)
+# وبعده:  1 (فوق ملف) أو 0 (مش فوق ملف).
 # أول ما يجهز بيطبع READY.
 #
 # سطح المكتب الكلاسيكي (Progman/WorkerW ← SHELLDLL_DefView ← SysListView32)
@@ -38,6 +39,19 @@ public static class FcProbe {
   [DllImport("kernel32.dll")] public static extern bool WriteProcessMemory(IntPtr hp, IntPtr addr, byte[] buf, UIntPtr size, out UIntPtr written);
   [DllImport("kernel32.dll")] public static extern bool ReadProcessMemory(IntPtr hp, IntPtr addr, byte[] buf, UIntPtr size, out UIntPtr read);
   [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr h);
+
+  [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vk);
+
+  static bool Down(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
+
+  public static int Modifiers() {
+    int m = 0;
+    if (Down(0x11)) m |= 1;
+    if (Down(0x12)) m |= 2;
+    if (Down(0x10)) m |= 4;
+    if (Down(0x5B) || Down(0x5C)) m |= 8;
+    return m;
+  }
 
   [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
@@ -238,6 +252,11 @@ while ($true) {
     [Console]::Out.Flush()
     continue
   }
+
+  try {
+    [Console]::Out.WriteLine('M' + [FcProbe]::Modifiers())
+    [Console]::Out.Flush()
+  } catch { }
 
   $r = 0
   try {

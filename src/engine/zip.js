@@ -1,10 +1,11 @@
 'use strict';
 
-/** ضغط الملفات والمجلدات بملف ZIP واحد — JSZip (بدون برامج خارجية). */
+/** ضغط الملفات والمجلدات بملف ZIP واحد — بيكتب على القرص أول بأول (بدون برامج خارجية). */
 
 const fs = require('fs/promises');
 const path = require('path');
-const JSZip = require('jszip');
+const { ZipWriter, fileChunks } = require('./zipwriter');
+const { throwIfCancelled } = require('./cancel');
 
 /** صيغ مضغوطة أصلاً — تخزينها بدون ضغط أسرع بكتير */
 const STORE_EXT = new Set([
@@ -54,47 +55,32 @@ function uniqueEntry(name, used) {
   return candidate;
 }
 
-function notify(stats, name) {
-  if (typeof stats.onFile === 'function') stats.onFile(name, stats.length);
-}
-
-function addBuffer(zip, name, data, date, used, stats) {
-  const entry = uniqueEntry(safeEntry(name), used);
-  stats.push({ name: entry, size: data.length });
-  const store = STORE_EXT.has(extOf(entry));
-  zip.file(entry, data, {
-    binary: true,
-    date: date || new Date(),
-    compression: store ? 'STORE' : 'DEFLATE',
-    compressionOptions: store ? undefined : { level: 6 },
-  });
-  notify(stats, entry);
-}
-
-async function addFile(zip, absPath, entryName, used, stats) {
-  const st = await fs.stat(absPath);
-  const data = await fs.readFile(absPath);
-  addBuffer(zip, entryName, data, st.mtime, used, stats);
-}
-
-async function addDir(zip, root, prefix, used, stats) {
+/** كل الملفات والمجلدات تحت root، بالترتيب، بدون الملف الناتج نفسه */
+async function listDir(root, prefix, plan, ctx) {
+  const st = await fs.stat(root);
+  plan.push({ dir: true, name: prefix, date: st.mtime });
   const entries = await fs.readdir(root, { withFileTypes: true });
   for (const entry of entries) {
+    throwIfCancelled(ctx.signal);
     const abs = path.join(root, entry.name);
+    // إذا الحفظ جوّا نفس المجلد، الأرشيف ما لازم يضغط حاله
+    if (abs.toLowerCase() === ctx.skip) continue;
     const name = `${prefix}${entry.name}`;
-    if (entry.isDirectory()) {
-      await addDir(zip, abs, `${name}/`, used, stats);
-    } else if (entry.isFile()) {
-      await addFile(zip, abs, name, used, stats);
-    }
+    if (entry.isDirectory()) await listDir(abs, `${name}/`, plan, ctx);
+    else if (entry.isFile()) await listFile(abs, name, plan);
   }
+}
+
+async function listFile(abs, name, plan) {
+  const st = await fs.stat(abs);
+  plan.push({ abs, name, date: st.mtime, size: st.size });
 }
 
 /**
  * فك ملف RAR وإضافة محتوياته لملف ZIP (بدون WinRAR — مكتبة unrar مدمجة).
  * المحتويات بتنحط جوّا مجلد باسم الأرشيف.
  */
-async function addRar(zip, absPath, used, stats) {
+async function addRar(absPath, addBuffer) {
   let createExtractorFromData;
   try {
     ({ createExtractorFromData } = require('node-unrar-js'));
@@ -140,16 +126,15 @@ async function addRar(zip, absPath, used, stats) {
       const entry = safeEntry(header.name);
       if (!entry) continue;
       const when = header.time ? new Date(header.time) : null;
-      addBuffer(
-        zip,
+      await addBuffer(
         `${rootName}/${entry}`,
         Buffer.from(file.extraction),
-        when && !isNaN(when.getTime()) ? when : new Date(),
-        used,
-        stats
+        when && !isNaN(when.getTime()) ? when : new Date()
       );
     }
   } catch (err) {
+    // إلغاء أو خطأ قرص — مش مشكلة بالأرشيف
+    if (err && (err.cancelled || err.syscall)) throw err;
     if (/password|şifre|encrypt/i.test(String((err && err.message) || err))) {
       throw new Error(RAR_PASSWORD_MESSAGE);
     }
@@ -160,38 +145,73 @@ async function addRar(zip, absPath, used, stats) {
 /**
  * @param {string[]} paths ملفات أو مجلدات (.rar بينفك تلقائياً)
  * @param {string} outPath
- * @param {{onFile?: (name: string, count: number) => void}} opts
+ * @param {{onFile?: (name: string, count: number, percent: number) => void, signal?: AbortSignal}} opts
  * @returns {Promise<{files: number, bytes: number}>}
  */
 async function zipPaths(paths, outPath, opts = {}) {
-  const zip = new JSZip();
-  const used = new Set();
-  const stats = [];
-  stats.onFile = opts.onFile;
-
+  const { signal } = opts;
+  const onFile = opts.onFile || (() => {});
+  const plan = [];
   for (const p of paths) {
     const st = await fs.stat(p);
     if (st.isDirectory()) {
-      const rootName = path.basename(p) || 'مجلد';
-      await addDir(zip, p, `${rootName}/`, used, stats);
+      await listDir(p, `${path.basename(p) || 'مجلد'}/`, plan, { signal, skip: path.resolve(outPath).toLowerCase() });
     } else if (extOf(p) === 'rar') {
-      await addRar(zip, p, used, stats);
+      plan.push({ rar: p, size: st.size });
     } else {
-      await addFile(zip, p, path.basename(p), used, stats);
+      await listFile(p, path.basename(p), plan);
     }
   }
+  if (!plan.length) throw new Error('ما في ملفات للضغط');
 
-  if (!stats.length) throw new Error('ما في ملفات للضغط');
+  const total = plan.reduce((n, item) => n + (item.size || 0), 0);
+  const used = new Set();
+  let files = 0;
+  let read = 0;
+  let current = '';
+  const progress = () => onFile(current, files, total > 0 ? Math.min(99, (read / total) * 100) : 0);
 
-  const buf = await zip.generateAsync({
-    type: 'nodebuffer',
-    compression: 'DEFLATE',
-    compressionOptions: { level: 6 },
-    streamFiles: false,
-    platform: 'DOS',
-  });
-  await fs.writeFile(outPath, buf);
-  return { files: stats.length, bytes: buf.length };
+  const writer = await ZipWriter.create(outPath, { signal });
+  try {
+    const add = async (name, source, { date, size, onBytes }) => {
+      current = uniqueEntry(safeEntry(name), used);
+      files += 1;
+      progress();
+      await writer.addStream(current, source, {
+        date,
+        sizeHint: size,
+        store: STORE_EXT.has(extOf(current)),
+        onBytes,
+      });
+    };
+
+    for (const item of plan) {
+      throwIfCancelled(signal);
+      if (item.dir) {
+        const name = safeEntry(item.name);
+        if (!used.has(`${name}/`)) {
+          used.add(`${name}/`);
+          await writer.addDirectory(name, item.date);
+        }
+      } else if (item.rar) {
+        await addRar(item.rar, (name, data, date) => add(name, [data], { date, size: data.length }));
+        read += item.size;
+        progress();
+      } else {
+        await add(item.name, fileChunks(item.abs), {
+          date: item.date,
+          size: item.size,
+          onBytes: (n) => {
+            read += n;
+            progress();
+          },
+        });
+      }
+    }
+    return { files, bytes: await writer.finish() };
+  } finally {
+    await writer.close();
+  }
 }
 
 module.exports = {

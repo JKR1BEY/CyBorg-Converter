@@ -14,6 +14,9 @@ const REPO = { owner: 'JKR1BEY', repo: 'CyBorg-Converter' };
 const DEFAULT_API_BASE = 'https://api.github.com';
 const USER_AGENT = 'CyBorg-Converter-Updater';
 
+/** المفتاح العام للتحقق من توقيع التحديثات (بيولّده scripts/sign-release.js --init) */
+const PUBLIC_KEY_FILE = path.join(__dirname, '..', 'assets', 'update-key.pem');
+
 class UpdateError extends Error {
   constructor(code, message, cause) {
     super(message || code);
@@ -68,12 +71,29 @@ function compareVersions(a, b) {
   return 0;
 }
 
-function resolveUpdateMode(env = process.env) {
-  return env && env.PORTABLE_EXECUTABLE_FILE ? 'portable' : 'installed';
+/** المثبّت بيحط ملف إزالة التثبيت جنب البرنامج؛ نسخة NoInstall المفكوكة ما فيها إياه */
+function hasUninstaller(exePath) {
+  try {
+    return fs.readdirSync(path.dirname(exePath)).some((name) => /^uninstall .*\.exe$/i.test(name));
+  } catch (_) {
+    return true; // ما قدرنا نقرأ المجلد — منخلي سلوك النسخة المثبّتة
+  }
+}
+
+/**
+ * portable / installed / manual.
+ * manual = نسخة NoInstall: ما بتحدّث حالها، بس منفتح صفحة التنزيل.
+ * exePath فاضي (تشغيل من المصدر) = ما منفحص.
+ */
+function resolveUpdateMode(env = process.env, exePath = '') {
+  if (env && env.PORTABLE_EXECUTABLE_FILE) return 'portable';
+  if (exePath && !hasUninstaller(exePath)) return 'manual';
+  return 'installed';
 }
 
 function assetNameFor(mode, version) {
   const v = normalizeVersion(version);
+  if (mode === 'manual') return `FileConverter-NoInstall-${v}.zip`;
   return mode === 'portable'
     ? `FileConverter-Portable-${v}.exe`
     : `FileConverter-Setup-${v}.exe`;
@@ -185,8 +205,9 @@ function fetchWithTimeout(fetchImpl, url, options = {}, timeoutMs = 30000) {
     if (timer && timer.unref) timer.unref();
   }
 
-  const cleanup = () => {
+  const cleanup = (keepExternal = false) => {
     clearTimeout(timer);
+    if (keepExternal) return; // الإلغاء لازم يضل واصل لجسم الرد وهو عم ينزل
     if (external && external.removeEventListener) external.removeEventListener('abort', abortFromExternal);
   };
 
@@ -194,7 +215,7 @@ function fetchWithTimeout(fetchImpl, url, options = {}, timeoutMs = 30000) {
     .then(() => fetchImpl(url, { ...options, signal: controller.signal }))
     .then(
       (res) => {
-        cleanup();
+        cleanup(true);
         return res;
       },
       (err) => {
@@ -250,16 +271,17 @@ async function checkForUpdates({
   const assets = Array.isArray(data.assets) ? data.assets : [];
   const wantedName = assetNameFor(mode, latest);
   let asset = assets.find((a) => a && a.name === wantedName) || null;
-  if (!asset) {
+  if (!asset && mode !== 'manual') {
     if (mode === 'portable') {
       asset = assets.find((a) => a && /^FileConverter-Portable-.*\.exe$/i.test(a.name)) || null;
     } else {
       asset = assets.find((a) => a && /^FileConverter-Setup-.*\.exe$/i.test(a.name)) || null;
     }
   }
+  const signature = (asset && assets.find((a) => a && a.name === `${asset.name}.sig`)) || null;
   const latestYml = assets.find((a) => a && a.name === 'latest.yml') || null;
 
-  if (available && !asset) {
+  if (available && !asset && mode !== 'manual') {
     throw new UpdateError(
       'ASSET_MISSING',
       `No ${mode === 'portable' ? 'portable ' : ''}update asset found for ${latest}`
@@ -294,6 +316,7 @@ async function checkForUpdates({
       : null,
     integrity,
     latestYmlUrl: latestYml ? String(latestYml.browser_download_url || latestYml.url || '') : '',
+    signatureUrl: signature ? String(signature.browser_download_url || signature.url || '') : '',
   };
 }
 
@@ -348,6 +371,51 @@ async function fileMatches(filePath, expected) {
   }
 }
 
+/** فاضي = النسخة انبنت بدون مفتاح، فما في توقيع نتحقق منه */
+function embeddedPublicKey() {
+  try {
+    return fs.readFileSync(PUBLIC_KEY_FILE, 'utf8');
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return '';
+    throw new UpdateError('SIGNATURE', 'Could not read update public key', err);
+  }
+}
+
+/** النسخة والاسم جزء من التوقيع، حتى ما ينفع نعيد استعمال توقيع إصدار قديم */
+function signatureMessage({ version, name, sha512 }) {
+  return Buffer.from(`cyborg-converter-update-v1\n${normalizeVersion(version)}\n${name}\n${sha512}\n`, 'utf8');
+}
+
+function verifySignature(message, signature, publicKey) {
+  const raw = Buffer.from(String(signature || '').trim(), 'base64');
+  if (raw.length !== 64) return false;
+  try {
+    const key = crypto.createPublicKey(publicKey);
+    return key.asymmetricKeyType === 'ed25519' && crypto.verify(null, message, key, raw);
+  } catch (_) {
+    return false;
+  }
+}
+
+async function requireSignature({ filePath, checkResult, publicKey, fetchImpl, timeoutMs, signal }) {
+  if (!publicKey) return;
+  if (!checkResult.signatureUrl) throw new UpdateError('SIGNATURE', 'Update is not signed');
+  const res = await fetchWithTimeout(
+    fetchImpl,
+    checkResult.signatureUrl,
+    { headers: { 'User-Agent': USER_AGENT }, redirect: 'follow', signal },
+    timeoutMs
+  );
+  if (!res.ok) throw new UpdateError('HTTP', `Could not fetch update signature (HTTP ${res.status})`);
+  const signature = await res.text();
+  const message = signatureMessage({
+    version: checkResult.latest,
+    name: checkResult.asset.name,
+    sha512: await hashFile(filePath, 'sha512'),
+  });
+  if (!verifySignature(message, signature, publicKey)) throw new UpdateError('SIGNATURE', 'Update signature is invalid');
+}
+
 function unlinkQuiet(filePath) {
   try {
     fs.unlinkSync(filePath);
@@ -367,7 +435,9 @@ async function downloadUpdate({
   onProgress = () => {},
   signal,
   timeoutMs = 30000,
+  stallTimeoutMs = 60000,
   cleanupStale = true,
+  publicKey = embeddedPublicKey(),
 } = {}) {
   if (!checkResult || !checkResult.asset || !checkResult.asset.url) {
     throw new UpdateError('ASSET_MISSING', 'No update asset selected');
@@ -389,6 +459,7 @@ async function downloadUpdate({
   const partPath = `${destPath}.part`;
 
   if (await fileMatches(destPath, expected)) {
+    await requireSignature({ filePath: destPath, checkResult, publicKey, fetchImpl, timeoutMs, signal });
     onProgress({ percent: 100, transferred: expected.size || 0, total: expected.size || 0, bytesPerSecond: 0, reused: true });
     return {
       ok: true,
@@ -416,18 +487,49 @@ async function downloadUpdate({
   }
   unlinkQuiet(partPath);
 
+  // ما في مهلة كلية (النت البطيء بدّه وقته) — منوقف بس إذا ما وصلت أي بيانات لفترة
+  const link = new AbortController();
+  let stopError = null;
+  let rejectWait = null;
+  let stallTimer = null;
+  const stop = (error) => {
+    if (stopError) return;
+    stopError = error;
+    link.abort();
+    if (rejectWait) rejectWait(error);
+  };
+  const onAbort = () => stop(new UpdateError('ABORTED', 'Download aborted'));
+  /** ينتظر خطوة شبكة وحدة مع مهلة عدم وصول بيانات */
+  const waitNetwork = (promise) =>
+    new Promise((resolve, reject) => {
+      rejectWait = reject;
+      stallTimer = setTimeout(
+        () => stop(new UpdateError('TIMEOUT', 'Update download stalled')),
+        Math.max(1, Number(stallTimeoutMs) || 60000)
+      );
+      promise.then(resolve, reject);
+      if (stopError) reject(stopError);
+    }).finally(() => {
+      clearTimeout(stallTimer);
+      rejectWait = null;
+    });
+  if (signal) {
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+  }
+
   let out = null;
   try {
-    const res = await fetchWithTimeout(
+    const res = await waitNetwork(fetchWithTimeout(
       fetchImpl,
       asset.url,
       {
         headers: { 'User-Agent': USER_AGENT, Accept: 'application/octet-stream' },
         redirect: 'follow',
-        signal,
+        signal: link.signal,
       },
       0
-    );
+    ));
     if (!res.ok) throw new UpdateError('HTTP', `Update download failed with HTTP ${res.status}`);
     if (!res.body) throw new UpdateError('DOWNLOAD', 'Update response has no body');
 
@@ -460,8 +562,10 @@ async function downloadUpdate({
       lastBytes = received;
     };
 
-    for await (const chunk of res.body) {
-      if (signal && signal.aborted) throw new UpdateError('ABORTED', 'Download aborted');
+    const body = res.body[Symbol.asyncIterator]();
+    for (;;) {
+      const { value: chunk, done } = await waitNetwork(Promise.resolve(body.next()));
+      if (done) break;
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       if (!buf.length) continue;
       received += buf.length;
@@ -502,6 +606,8 @@ async function downloadUpdate({
       throw new UpdateError('INTEGRITY', 'Update checksum mismatch');
     }
 
+    await requireSignature({ filePath: partPath, checkResult, publicKey, fetchImpl, timeoutMs, signal });
+
     unlinkQuiet(destPath);
     await fsp.rename(partPath, destPath);
     onProgress({ percent: 100, transferred: received, total: total || received, bytesPerSecond: 0 });
@@ -523,6 +629,8 @@ async function downloadUpdate({
       }
     }
     unlinkQuiet(partPath);
+    if (stopError) throw stopError;
+    link.abort(); // ما منترك الاتصال مفتوح بعد الفشل
     if (err instanceof UpdateError) throw err;
     if (signal && signal.aborted) throw new UpdateError('ABORTED', 'Download aborted', err);
     const fsCode = err && err.code ? String(err.code) : '';
@@ -530,6 +638,8 @@ async function downloadUpdate({
       throw new UpdateError('DISK', (err && err.message) || 'Could not write update file', err);
     }
     throw new UpdateError('DOWNLOAD', (err && err.message) || 'Download failed', err);
+  } finally {
+    if (signal) signal.removeEventListener('abort', onAbort);
   }
 }
 
@@ -751,6 +861,10 @@ async function applyUpdate({
 }
 
 module.exports = {
+  PUBLIC_KEY_FILE,
+  hashFile,
+  signatureMessage,
+  verifySignature,
   REPO,
   USER_AGENT,
   UpdateError,

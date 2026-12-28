@@ -7,12 +7,14 @@
 
 const fs = require('fs/promises');
 const path = require('path');
-const JSZip = require('jszip');
 const { RAR_BAD_MESSAGE, RAR_PASSWORD_MESSAGE, RAR_BIG_MESSAGE } = require('./zip');
-const { writeFileAtomic } = require('../paths');
+const { writeFileAtomic, tempSibling, finalizeTempFile, driveLabel } = require('../paths');
+const { ZipReader } = require('./zipreader');
+const { throwIfCancelled } = require('./cancel');
 
 const ZIP_BAD_MESSAGE = 'ملف ZIP تالف أو غير مدعوم — جرّب فكّه ببرنامج WinRAR أو 7-Zip.';
 const ZIP_PASSWORD_MESSAGE = 'ملف ZIP محمي بكلمة سر — البرنامج ما بيفتح الأرشيفات المحمية.';
+const ZIP_CORRUPT_MESSAGE = 'ملف ZIP تالف — محتواه متغيّر عن الأصل، فما فكّينا منه شي. جرّب تنزّله أو تنسخه من جديد.';
 const EMPTY_MESSAGE = 'الأرشيف فاضي — ما في أي ملفات أو مجلدات جوّاه.';
 
 /** حد أمان لفك RAR بالذاكرة (نفس حد التحويل لـ ZIP) */
@@ -91,54 +93,89 @@ async function makeDirSafe(root, rel) {
 
 /* ---------------------------------- ZIP ---------------------------------- */
 
+function zipMessage(err) {
+  const text = { bad: ZIP_BAD_MESSAGE, corrupt: ZIP_CORRUPT_MESSAGE, password: ZIP_PASSWORD_MESSAGE }[err && err.zipCode];
+  return text ? new Error(text) : err;
+}
+
+/** المساحة المعلنة لازم تكفي قبل ما نبلّش (وحماية من أرشيف مفخخ بيعبّي القرص) */
+async function checkSpace(destDir, needed) {
+  let free = Infinity;
+  try {
+    const st = await fs.statfs(destDir);
+    free = st.bavail * st.bsize;
+  } catch (_) {
+    return; // بعض محرّكات الشبكة ما بتعطي المساحة
+  }
+  if (needed > free) {
+    const gb = (n) => (n / 1024 ** 3).toFixed(1);
+    throw new Error(`مساحة القرص ${driveLabel(destDir)} ما بتكفي لفك الأرشيف: بدّه ${gb(needed)}GB والمتوفر ${gb(free)}GB.`);
+  }
+}
+
 async function extractZipTo(archivePath, destDir, opts = {}) {
   const onFile = opts.onFile || (() => {});
-  const buf = await fs.readFile(archivePath);
-
+  const { signal } = opts;
   let zip;
   try {
-    zip = await JSZip.loadAsync(buf);
+    zip = await ZipReader.open(archivePath);
   } catch (err) {
-    const msg = String((err && err.message) || err || '');
-    if (/password|encrypt|كلمة سر/i.test(msg)) throw new Error(ZIP_PASSWORD_MESSAGE);
-    throw new Error(ZIP_BAD_MESSAGE);
+    throw zipMessage(err);
   }
 
-  const used = new Set();
-  let files = 0;
-  let seen = 0;
-  let bytes = 0;
+  try {
+    if (zip.entries.some((e) => e.encrypted)) throw new Error(ZIP_PASSWORD_MESSAGE);
+    const total = zip.entries.reduce((n, e) => n + e.size, 0);
+    await checkSpace(destDir, total);
 
-  for (const entry of Object.values(zip.files)) {
-    let rel = safeRel(entry.name);
-    if (!rel) continue;
-
-    if (entry.dir) {
-      rel = uniqueRel(rel, used);
-      await makeDirSafe(destDir, rel);
+    const used = new Set();
+    const dirs = new Set();
+    let files = 0;
+    let seen = 0;
+    let bytes = 0;
+    for (const entry of zip.entries) {
+      throwIfCancelled(signal);
+      let rel = safeRel(entry.name);
+      if (!rel) continue;
       seen += 1;
-      continue;
+
+      if (entry.dir) {
+        if (dirs.has(rel.toLowerCase())) continue;
+        rel = uniqueRel(rel, used);
+        dirs.add(rel.toLowerCase());
+        await makeDirSafe(destDir, rel);
+        continue;
+      }
+
+      rel = uniqueRel(rel, used);
+      const out = diskPath(destDir, rel);
+      await fs.mkdir(path.dirname(out), { recursive: true });
+      files += 1;
+      const progress = () => onFile(rel, files, total > 0 ? Math.min(99, (bytes / total) * 100) : 0);
+      progress();
+
+      const tmp = tempSibling(out);
+      const handle = await fs.open(tmp, 'w');
+      try {
+        for await (const chunk of zip.stream(entry, { signal })) {
+          await handle.writeFile(chunk);
+          bytes += chunk.length;
+          progress();
+        }
+      } finally {
+        await handle.close();
+      }
+      if (entry.size > 0) await finalizeTempFile(tmp, out);
+      else await fs.rename(tmp, out);
     }
 
-    let data;
-    try {
-      data = await entry.async('nodebuffer');
-    } catch (err) {
-      const msg = String((err && err.message) || err || '');
-      if (/password|encrypt|كلمة سر/i.test(msg)) throw new Error(ZIP_PASSWORD_MESSAGE);
-      throw new Error(ZIP_BAD_MESSAGE);
-    }
-
-    rel = uniqueRel(rel, used);
-    await writeFileSafe(destDir, rel, data);
-    files += 1;
-    seen += 1;
-    bytes += data.length;
-    onFile(rel, files);
+    if (!seen) throw new Error(EMPTY_MESSAGE);
+    return { files, bytes };
+  } catch (err) {
+    throw zipMessage(err);
+  } finally {
+    await zip.close();
   }
-
-  if (!seen) throw new Error(EMPTY_MESSAGE);
-  return { files, bytes };
 }
 
 /* ---------------------------------- RAR ---------------------------------- */
@@ -188,6 +225,7 @@ async function extractRarTo(archivePath, destDir, opts = {}) {
   try {
     const res = extractor.extract();
     for (const file of res.files) {
+      throwIfCancelled(opts.signal);
       const header = file && file.fileHeader;
       if (!header) continue;
 
@@ -214,7 +252,7 @@ async function extractRarTo(archivePath, destDir, opts = {}) {
     }
   } catch (err) {
     // أخطاء القرص/الصلاحيات لازم توصل زي ما هي — ما نلبّسها خطأ أرشيف
-    if (err && err.syscall) throw err;
+    if (err && (err.syscall || err.cancelled)) throw err;
     const msg = String((err && err.message) || err || '');
     if (/password|şifre|encrypt|كلمة سر/i.test(msg)) throw new Error(RAR_PASSWORD_MESSAGE);
     throw new Error(RAR_BAD_MESSAGE);

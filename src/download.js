@@ -18,6 +18,7 @@ const {
   logError,
   finalizeTempFile,
 } = require('./paths');
+const { uniquePath } = require('./engine/util');
 
 /** خيارات التنزيل اللي بتطلع بالدولاب — من الأعلى دقة للأقل */
 const DOWNLOAD_TARGETS = [
@@ -157,6 +158,18 @@ function formatSelector(height) {
     `bv*${cap}+ba/b${cap}`,
     `b${cap}`,
   ].join('/');
+}
+
+/**
+ * يوتيوب بيحتاج JavaScript runtime مع yt-dlp. بدل ما نرفق واحد، منشغّل ملف البرنامج نفسه
+ * كـ Node (ELECTRON_RUN_AS_NODE) — نفس النسخة المرفقة، بدون أي تنزيل إضافي.
+ */
+function jsRuntimeArgs() {
+  return ['--js-runtimes', `node:${process.execPath}`];
+}
+
+function ytdlpEnv() {
+  return { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUNBUFFERED: '1', ELECTRON_RUN_AS_NODE: '1' };
 }
 
 /** نبني أوامر yt-dlp حسب الخيار المختار */
@@ -368,8 +381,8 @@ function fetchTitle(url, { timeout = 45000, signal } = {}) {
       try {
         child = spawn(
           bin,
-          ['--no-playlist', '--no-warnings', '--no-cache-dir', '--skip-download', '--no-check-formats', '--print', '%(title)s', '--', url],
-          { windowsHide: true, cwd: path.dirname(bin), env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUNBUFFERED: '1' } }
+          [...jsRuntimeArgs(), '--no-playlist', '--no-warnings', '--no-cache-dir', '--skip-download', '--no-check-formats', '--print', '%(title)s', '--', url],
+          { windowsHide: true, cwd: path.dirname(bin), env: ytdlpEnv() }
         );
       } catch (_) {
         finish('');
@@ -397,7 +410,7 @@ function fetchTitle(url, { timeout = 45000, signal } = {}) {
  * onProgress({ percent, title, file }) بينبعت أثناء التنزيل.
  * يرجع { outputs: [filePath], title }.
  */
-function downloadVideo({ url, outFile: outFileInput, outDir: outDirInput, targetId, onProgress, signal }) {
+function downloadVideo({ url, outFile: outFileInput, outDir: outDirInput, targetId, onProgress, signal, staging }) {
   return new Promise((resolve, reject) => {
     const bin = ytdlpPath();
     const outFile = outFileInput ? normalizePath(outFileInput) : '';
@@ -446,6 +459,11 @@ function downloadVideo({ url, outFile: outFileInput, outDir: outDirInput, target
     const removeStaging = async () => {
       if (!stagingDir || stagingRemoved) return;
       const dir = stagingDir;
+      await deleteStaging(dir);
+      if (staging) staging.done(dir);
+    };
+
+    const deleteStaging = async (dir) => {
       for (let attempt = 0; attempt <= 6; attempt += 1) {
         try {
           await fsp.rm(dir, { recursive: true, force: true });
@@ -474,8 +492,9 @@ function downloadVideo({ url, outFile: outFileInput, outDir: outDirInput, target
     const finalTargetFor = (stagedPath) => {
       const ext = path.extname(stagedPath) || (outFile ? path.extname(outFile) : '');
       if (outFile) {
-        const stem = path.join(path.dirname(outFile), path.basename(outFile, path.extname(outFile)));
-        return stem + ext;
+        if (ext.toLowerCase() === path.extname(outFile).toLowerCase()) return outFile;
+        // امتداد غير اللي وافق عليه المستخدم بنافذة الحفظ: ما منستبدل ملف موجود بدون سؤال
+        return uniquePath(path.dirname(outFile), path.basename(outFile, path.extname(outFile)), ext);
       }
       return path.join(destDir, path.basename(stagedPath));
     };
@@ -667,6 +686,8 @@ function downloadVideo({ url, outFile: outFileInput, outDir: outDirInput, target
       const token = `${process.pid}-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
       stagingDir = path.join(destDir, `.fctmp-dl-${token}`);
       try {
+        // منسجّله قبل ما ينعمل، حتى ينمسح بالتشغيل الجاي إذا البرنامج انطفى بالنص
+        if (staging) staging.add(stagingDir);
         await fsp.mkdir(stagingDir, { recursive: true });
       } catch (err) {
         logError('yt-dlp-mkdir-staging', err, {
@@ -675,6 +696,7 @@ function downloadVideo({ url, outFile: outFileInput, outDir: outDirInput, target
           drive: driveLabel(stagingDir),
           cwd: destDir,
         });
+        if (staging) staging.done(stagingDir);
         stagingDir = '';
         reject(new Error(saveErrorMessage(err, destDir)));
         return;
@@ -688,12 +710,12 @@ function downloadVideo({ url, outFile: outFileInput, outDir: outDirInput, target
       // نستخدم اسمًا مؤقتًا بسيطًا داخل مجلد على قرص الوجهة؛ الاسم النهائي
       // (عربي/مسافات/رموز/طويل) ينكتب بالنقل الذرّي بعد اكتمال التنزيل.
       const args = buildDownloadArgs(targetId, outFile, { stagingDir });
-      args.push('--', url);
+      args.push(...jsRuntimeArgs(), '--', url);
       try {
         child = spawn(bin, args, {
           windowsHide: true,
           cwd: stagingDir,
-          env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUNBUFFERED: '1' },
+          env: ytdlpEnv(),
         });
       } catch (err) {
         logError('yt-dlp-spawn', err, {
@@ -865,6 +887,8 @@ module.exports = {
   patternFrom,
   buildArgs,
   buildDownloadArgs,
+  jsRuntimeArgs,
+  ytdlpEnv,
   friendlyError,
   saveErrorMessage,
   fetchTitle,

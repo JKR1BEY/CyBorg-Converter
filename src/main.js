@@ -16,6 +16,7 @@ const {
   wheelTargetsFor,
   filterMenuTargets,
 } = require('./wheelsettings');
+const { scrubDiagText } = require('./diagscrub');
 const {
   DOWNLOAD_TARGETS, downloadTarget, extractUrl, hostOf, safeFileBase, fetchTitle, downloadVideo,
 } = require('./download');
@@ -23,6 +24,7 @@ const { HUD_WINDOW, computeHudBounds, clampPercent, formatDownloadDetail } = req
 const { pdfPageCount } = require('./engine/pdf');
 const { renderHtmlToPdf } = require('./print');
 const { FileProbe } = require('./fileprobe');
+const { EXPLORER_SELECTION_SCRIPT, parseSelectionOutput } = require('./selection');
 const { readClipboardText } = require('./clipboard');
 const {
   DEFAULT_SHORTCUTS,
@@ -42,13 +44,18 @@ const {
   createJobTemp,
   removeJobTemp,
   logError,
+  writeFileAtomicSync,
 } = require('./paths');
 const {
   checkForUpdates,
   downloadUpdate,
   applyUpdate,
   resolveUpdateMode,
+  REPO,
 } = require('./updater');
+const { ModifierTracker } = require('./modifiers');
+const { StagingRegistry, cleanupJobTemps } = require('./staging');
+const { killChildren } = require('./engine/children');
 const { loadFontConfig, registerFontsWindows } = require('./fonts');
 
 /* إعداد الخط الموحّد (ثمانية) من assets/fonts/fonts.json — يُقرأ مرة وحدة */
@@ -71,6 +78,8 @@ let currentJob = null;
 let hideTimer = null;
 let keepOpen = false;
 let downloadAbort = null;
+let jobAbort = null; // إلغاء التحويل الحالي
+let balloonReveal = ''; // نقرة على الإشعار بتفتح مكان الناتج
 let overlayClickThrough = false;
 let downloadEscapeRegistered = false;
 let hudWin = null;
@@ -80,6 +89,10 @@ let hudBoundsKey = '';
 let updateCheckResult = null;
 let updateDownloaded = null;
 let updateAbort = null;
+let updateDownloadTask = null; // تنزيل واحد بس بنفس الوقت — الطلب التاني بينضم إله
+let updateInstallState = ''; // '' | waiting | installing
+let appQuitting = false;
+let quitPromptOpen = false;
 
 /* سجل أحداث للاختبار الآلي فقط (CONVERTER_TEST_LOG) */
 const TEST_LOG = process.env.CONVERTER_TEST_LOG || null;
@@ -118,6 +131,22 @@ async function trimDiagAsync() {
     /* تجاهل */
   } finally {
     diagTrimming = false;
+  }
+}
+
+/** ينظّف السجل القديم من نص الحافظة والنقرات اللي كانت الإصدارات السابقة تكتبها */
+async function scrubDiagAsync() {
+  diagTrimming = true;
+  try {
+    const file = diagFilePath();
+    const text = await fsp.readFile(file, 'utf8');
+    const clean = scrubDiagText(text);
+    if (clean !== text) await fsp.writeFile(file, clean);
+  } catch (_) {
+    /* تجاهل — غالباً ما في سجل بعد */
+  } finally {
+    diagTrimming = false;
+    if (diagQueue.length) setImmediate(flushDiagQueue);
   }
 }
 
@@ -235,10 +264,9 @@ function migrateWheelFormats() {
 
 function savePrefs() {
   try {
-    fs.mkdirSync(path.dirname(prefsFile()), { recursive: true });
-    fs.writeFileSync(prefsFile(), JSON.stringify(prefs, null, 2));
-  } catch (_) {
-    /* تجاهل */
+    writeFileAtomicSync(prefsFile(), JSON.stringify(prefs, null, 2));
+  } catch (err) {
+    reportError('prefs-save', err, { path: prefsFile() });
   }
 }
 
@@ -291,13 +319,16 @@ function updateErrorMessage(err) {
     return 'ما في تحديث منشور على GitHub بعد.';
   }
   if (code === 'NETWORK' || code === 'TIMEOUT' || /ENOTFOUND|EAI_AGAIN|ETIMEDOUT|timed out|network|net::/i.test(msg)) {
-    return 'ما قدرنا نوصل لـ GitHub — تأكد من الإنترنت وجرّب مرة تانية.';
+    return 'انقطع الاتصال مع GitHub — تأكد من الإنترنت وجرّب مرة تانية.';
   }
   if (code === 'ASSET_MISSING') {
     return 'ما في ملف تحديث مناسب لهذه النسخة (Setup أو Portable) بالإصدار الجديد.';
   }
   if (code === 'INTEGRITY' || code === 'SIZE') {
     return 'ملف التحديث ما نجح فيه التحقق من السلامة — جرّب التنزيل مرة تانية.';
+  }
+  if (code === 'SIGNATURE') {
+    return 'توقيع ملف التحديث غير صالح أو ناقص، فما رح نثبّته — نزّله من الصفحة الرسمية بس إذا متأكد من مصدره.';
   }
   if (code === 'ABORTED') {
     return 'تم إلغاء تنزيل التحديث.';
@@ -430,6 +461,10 @@ function openSettings() {
     }
   });
 
+  // مصغّرة = ما عم يستعملها، فالاختصارات لازم تشتغل
+  settingsWin.on('minimize', () => registerHotkey());
+  settingsWin.on('restore', () => unregisterHotkeys());
+
   settingsWin.on('closed', () => {
     settingsWin = null;
     settingsRecording = false;
@@ -477,8 +512,16 @@ function ensureOverlay() {
   overlayWin.setMenu(null);
   overlayWin.loadFile(path.join(__dirname, 'ui', 'radial', 'index.html'));
 
+  // Alt+F4: منخفي الطبقة بدل ما ننهيها. إذا في تحويل شغّال بيكمّل بالخلفية والنتيجة بتوصل كإشعار
+  overlayWin.on('close', (e) => {
+    if (appQuitting) return;
+    e.preventDefault();
+    hideOverlay();
+  });
+
   overlayWin.on('closed', () => {
     overlayWin = null;
+    lastBoundsKey = ''; // النافذة الجديدة لازم تاخد مقاس الشاشة من جديد
     overlayMode = null;
     overlayClickThrough = false;
   });
@@ -658,6 +701,16 @@ function abortCurrentDownload(source) {
   return true;
 }
 
+/** إلغاء العملية الحالية مهما كان نوعها (تنزيل أو تحويل) */
+function abortCurrentJob(source) {
+  if (abortCurrentDownload(source)) return true;
+  if (!jobAbort || jobAbort.signal.aborted) return false;
+  diag('job-abort-request', { source, job: currentJob });
+  testLog('job-abort-request', { source });
+  jobAbort.abort();
+  return true;
+}
+
 /** طبقة شفافة بتسمح للنقرات تمرّ للنوافذ اللي تحتها (وقت تنزيل الفيديو) */
 function setOverlayClickThrough(enabled) {
   const next = !!enabled;
@@ -753,7 +806,7 @@ function hideOverlay() {
  * mode = 'menu': منيو للاختيار بالماوس/الكيبورد لملفات معروفة
  */
 function showOverlay(mode, files, point, extra = {}) {
-  if (currentJob) return;
+  if (notifyIfBusy()) return;
   const win = ensureOverlay();
   const cleanFiles = normalizePaths(Array.isArray(files) ? files : []);
   // نقطة الماوس لازم تكون DIP صالحة؛ لو مش متاحة نستعمل مكان المؤشر
@@ -849,6 +902,84 @@ function sendToOverlay(channel, payload) {
   if (overlayWin && !overlayWin.isDestroyed()) overlayWin.webContents.send(channel, payload);
 }
 
+/** يفتح المجلد أو يبرز الملف بالمستكشف */
+function revealPath(filePath) {
+  const target = normalizePath(filePath);
+  if (!target) return;
+  // إذا الناتج مجلد (فك أرشيف) منفتحه مباشرة، وإلا منبرز الملف — بدون فحص متزامن
+  fsp
+    .stat(target)
+    .then((st) => {
+      if (st.isDirectory()) {
+        Promise.resolve(shell.openPath(target)).catch((err) =>
+          reportError('app-reveal', err, { path: target, drive: driveLabel(target) })
+        );
+      } else {
+        shell.showItemInFolder(target);
+      }
+    })
+    .catch((err) => {
+      diag('reveal-fallback', {
+        path: target,
+        drive: driveLabel(target),
+        message: String((err && err.message) || err),
+      });
+      try {
+        shell.showItemInFolder(target);
+      } catch (_) {
+        /* تجاهل */
+      }
+    });
+}
+
+/** بطاقة نتيجة التحويل، أو إشعار إذا المستخدم أخفى الطبقة خلال العمل */
+function sendJobResult(channel, payload) {
+  if (overlayWin && !overlayWin.isDestroyed() && overlayWin.isVisible()) {
+    sendToOverlay(channel, payload);
+    return;
+  }
+  const failed = channel === 'job:error';
+  const errors = (payload.errors || []).length;
+  const saved = (payload.outputs || [])[0] || '';
+  notifyTray(
+    failed ? payload.title || 'ما قدرنا نكمّل التحويل' : payload.title || `تم التحويل إلى ${payload.targetLabel || ''}`,
+    failed
+      ? payload.message
+      : `${payload.outputs.length} ملفات جديدة — اضغط هون لفتح المجلد${errors ? ` — تعذّر تحويل ${errors} ملف` : ''}`,
+    failed || errors ? 'warning' : 'info',
+    saved
+  );
+}
+
+function notifyTray(title, content, iconType = 'info', reveal = '') {
+  balloonReveal = reveal;
+  try {
+    if (tray) tray.displayBalloon({ title, content: String(content || ''), iconType, noSound: true });
+  } catch (_) {
+    /* تجاهل */
+  }
+}
+
+let busyNoticeJob = null;
+
+/** في عملية شغّالة؟ منخبر المستخدم بدل ما نتجاهل طلبه (once = مرة وحدة لكل عملية) */
+function notifyIfBusy({ once = false } = {}) {
+  if (!currentJob) {
+    busyNoticeJob = null;
+    return false;
+  }
+  if (!once || busyNoticeJob !== currentJob) {
+    busyNoticeJob = currentJob;
+    notifyTray(
+      'في عملية شغّالة',
+      currentJob === 'update'
+        ? 'التحديث عم يتثبّت، والبرنامج رح يرجع يفتح لحاله.'
+        : 'استنى لتخلص وجرّب مرة تانية، أو ألغِها من أيقونة البرنامج جنب الساعة.'
+    );
+  }
+  return true;
+}
+
 /* -------------------- اسم الملف الجديد ومكان الحفظ --------------------- */
 
 /* الاختبارات الآلية ما بتقدر تتفاعل مع نافذة الحفظ — منلغيها بهالوضع */
@@ -862,6 +993,38 @@ function withTargetExt(filePath, ext) {
   if (current.toLowerCase() === ext.toLowerCase()) return clean;
   if (!current) return clean + ext;
   return clean.slice(0, -current.length) + ext;
+}
+
+/**
+ * نافذة حفظ بترجّع المسار النهائي أو null.
+ * نافذة ويندوز بتسأل عن الاستبدال حسب الاسم المكتوب، بس نحنا منغيّر الامتداد بعدها —
+ * فإذا المسار الجديد لملف موجود لازم نسأل نحنا.
+ */
+async function askSavePath(options, ext, dialogOpts) {
+  let { defaultPath } = options;
+  for (;;) {
+    const res = await showNativeDialog('save', { ...options, defaultPath }, dialogOpts);
+    if (res.canceled || !res.filePath) return null;
+    const outPath = withTargetExt(res.filePath, ext);
+    if (outPath.toLowerCase() === normalizePath(res.filePath).toLowerCase()) return outPath;
+    const exists = await fsp.stat(outPath).then(() => true, () => false);
+    if (!exists) return outPath;
+    const answer = await showNativeDialog(
+      'message',
+      {
+        type: 'warning',
+        title: 'الملف موجود',
+        message: `"${path.basename(outPath)}" موجود أصلاً بهالمجلد. بدك تستبدله؟`,
+        buttons: ['استبدال', 'اسم تاني'],
+        defaultId: 1,
+        cancelId: 1,
+        noLink: true,
+      },
+      dialogOpts
+    );
+    if (answer.response === 0) return outPath;
+    defaultPath = outPath;
+  }
 }
 
 /** الاسم الافتراضي للناتج (نفس الاسم اللي كان المحرّك يستعمله قبل كذا) */
@@ -919,6 +1082,11 @@ async function showNativeDialog(kind, options, opts = {}) {
     !overlayWin.isDestroyed() &&
     overlayWin.isVisible();
   const win = canUseOverlayParent ? overlayWin : null;
+  const show = {
+    save: dialog.showSaveDialog,
+    open: dialog.showOpenDialog,
+    message: dialog.showMessageBox,
+  }[kind];
   let wasOnTop = false;
   if (win) {
     try {
@@ -929,12 +1097,7 @@ async function showNativeDialog(kind, options, opts = {}) {
     }
   }
   try {
-    if (win) {
-      return kind === 'save'
-        ? await dialog.showSaveDialog(win, options)
-        : await dialog.showOpenDialog(win, options);
-    }
-    return kind === 'save' ? await dialog.showSaveDialog(options) : await dialog.showOpenDialog(options);
+    return win ? await show.call(dialog, win, options) : await show.call(dialog, options);
   } finally {
     if (
       win &&
@@ -970,20 +1133,19 @@ async function askDestination(files, targetId) {
   const count = await countPlannedOutputs(files, targetId);
 
   if (count <= 1) {
-    const res = await showNativeDialog('save', {
+    const outPath = await askSavePath({
       title: 'احفظ الملف باسم ومكان جديدين',
       buttonLabel: 'حفظ',
       defaultPath: path.join(sourceDir, defaultSaveBase(files, targetId) + ext),
       filters: ext ? [{ name: label, extensions: [ext.slice(1)] }] : undefined,
-    });
+    }, ext);
 
-    if (res.canceled || !res.filePath) {
+    if (!outPath) {
       diag('save-cancel', { target: targetId, mode: 'file' });
       testLog('save-cancel', { target: targetId, mode: 'file' });
       return null;
     }
 
-    const outPath = withTargetExt(res.filePath, ext);
     diag('save-target', { target: targetId, mode: 'file', dir: path.dirname(outPath) });
     testLog('save-target', { target: targetId, mode: 'file', dir: path.dirname(outPath) });
     return { outPath };
@@ -1011,6 +1173,26 @@ async function askDestination(files, targetId) {
   diag('save-target', { target: targetId, mode: 'folder', dir: outDir });
   testLog('save-target', { target: targetId, mode: 'folder', dir: outDir });
   return { outDir };
+}
+
+/** بعد هالمدة التحويل بينتقل للشريط العلوي والشاشة بترجع للمستخدم */
+const JOB_HUD_DELAY = 1000;
+
+/** حالة الشريط العلوي من تقدّم المحرّك */
+function jobHudState(p, targetId, title) {
+  const total = Math.max(1, Number(p.total) || 1);
+  const done = Math.max(0, Number(p.done) || 0);
+  const known = Number.isFinite(p.percent);
+  const percent = clampPercent(((Math.min(done, total) + (known && done < total ? p.percent / 100 : 0)) / total) * 100);
+  return {
+    status: 'downloading',
+    title: total > 1 ? `${title} (${Math.min(done + 1, total)} من ${total})` : title,
+    sub: (TARGETS[targetId] || {}).label || targetId,
+    detail: p.note || (p.file ? path.basename(p.file) : ''),
+    percent,
+    indeterminate: total === 1 && !known,
+    escHint: 'مرتين للإلغاء',
+  };
 }
 
 async function runJob(filesInput, targetId) {
@@ -1052,6 +1234,8 @@ async function runJob(filesInput, targetId) {
   clearTimeout(hideTimer);
 
   let jobTemp = null;
+  let hudTimer = null;
+  let hudShown = false;
   try {
     if (overlayWin && !overlayWin.isDestroyed()) {
       overlayWin.focus();
@@ -1074,18 +1258,63 @@ async function runJob(filesInput, targetId) {
       return;
     }
 
+    const extracting = isArchiveExtraction(files, targetId);
+    const title = extracting ? 'جارٍ فك الضغط' : 'جارٍ التحويل';
+    const abort = new AbortController();
+    jobAbort = abort;
+    refreshTrayMenu();
+    let last = { done: 0, total: files.length, file: files[0] };
+    let sentAt = 0;
+    const point = screen.getCursorScreenPoint();
+    hudTimer = setTimeout(() => {
+      hudShown = true;
+      hideOverlay();
+      showHud(jobHudState(last, targetId, title), point);
+    }, JOB_HUD_DELAY);
+
     const result = await convert(files, targetId, {
+      signal: abort.signal,
       quality: prefs.quality,
       pageSize: prefs.pageSize,
       pdfScale: prefs.pdfScale,
       ...(jobTemp ? { tempDir: jobTemp } : {}),
       ...dest,
       htmlToPdf: renderHtmlToPdf,
-      onProgress: (p) => sendToOverlay('job:progress', { ...p, target: targetId }),
+      onProgress: (p) => {
+        const step = p.done !== last.done;
+        last = p;
+        const now = Date.now();
+        if (!step && now - sentAt < 80) return; // أرشيف فيه آلاف الملفات ما لازم يغرق الواجهة
+        sentAt = now;
+        if (hudShown) updateHud(jobHudState(p, targetId, title));
+        else sendToOverlay('job:progress', { ...p, target: targetId });
+      },
     });
+    clearTimeout(hudTimer);
 
-    const extracting = isArchiveExtraction(files, targetId);
-    sendToOverlay('job:done', {
+    // ولا ملف طلع = فشل، حتى لو المحرّك ما رمى استثناء (الأخطاء بترجع بـ result.errors)
+    if (!result.outputs.length) {
+      const messages = result.errors.map((e) => e.message);
+      const message = messages[0] || 'ما طلع أي ملف من العملية.';
+      if (hudShown) finishJobHud('error', extracting ? 'ما قدرنا نفك الضغط' : 'ما قدرنا نكمّل التحويل', message);
+      sendJobResult('job:error', {
+        title: extracting ? 'ما قدرنا نفك الضغط' : null,
+        message,
+        errors: result.errors,
+      });
+      testLog('error', { target: targetId, message, path: files[0], errors: result.errors.length });
+      diag('error', { target: targetId, message, path: files[0], errorMessages: messages.slice(0, 3) });
+      return;
+    }
+
+    if (hudShown) {
+      finishJobHud(
+        result.errors.length ? 'error' : 'done',
+        result.errors.length ? `خلص — بس تعذّر ${result.errors.length} ملف` : extracting ? 'تم فك الضغط' : 'تم التحويل',
+        result.errors.length ? result.errors[0].message : result.outputs.length === 1 ? path.basename(result.outputs[0]) : `${result.outputs.length} ملفات جديدة`
+      );
+    }
+    sendJobResult('job:done', {
       outputs: result.outputs,
       errors: result.errors,
       target: targetId,
@@ -1101,19 +1330,38 @@ async function runJob(filesInput, targetId) {
       errorMessages: result.errors.slice(0, 3).map((e) => e.message),
     });
   } catch (err) {
+    clearTimeout(hudTimer);
+    if (err && err.cancelled) {
+      const saved = (err.outputs || []).length;
+      diag('job-cancelled', { target: targetId, outputs: saved });
+      testLog('job-cancelled', { target: targetId, outputs: saved });
+      if (hudShown) hideHud();
+      hideOverlay();
+      if (saved) notifyTray('انلغى التحويل', `انحفظ ${saved} ملف قبل الإلغاء — اضغط هون لفتح المجلد.`, 'info', err.outputs[0]);
+      return;
+    }
+    if (hudShown) finishJobHud('error', 'ما قدرنا نكمّل التحويل', String((err && err.message) || err));
     const info = reportError('run-job', err, {
       path: files[0],
       drive: driveLabel(files[0]),
       targetId,
       exitCode: err && err.exitCode,
     });
-    sendToOverlay('job:error', { message: String((err && err.message) || err) });
+    sendJobResult('job:error', { message: String((err && err.message) || err) });
     testLog('error', { target: targetId, message: info.message, path: files[0], exitCode: info.exitCode });
     diag('error', { target: targetId, message: info.message, path: files[0], exitCode: info.exitCode });
   } finally {
+    clearTimeout(hudTimer);
     currentJob = null;
+    jobAbort = null;
+    refreshTrayMenu();
     if (jobTemp) await removeJobTemp(jobTemp);
   }
+}
+
+function finishJobHud(status, title, detail) {
+  updateHud({ status, title, detail, percent: 100, indeterminate: false });
+  scheduleHudAutoHide(status === 'done' ? 5000 : 8000);
 }
 
 /* ---------------------------- تنزيل الفيديو ----------------------------- */
@@ -1185,8 +1433,7 @@ async function askVideoDestination(url, targetId, signal) {
     return { outFile: defaultPath, dir };
   }
 
-  const res = await showNativeDialog(
-    'save',
+  const outFile = await askSavePath(
     {
       title: 'حفظ الفيديو — غيّر الاسم أو المجلد',
       buttonLabel: 'تنزيل',
@@ -1196,17 +1443,23 @@ async function askVideoDestination(url, targetId, signal) {
           ? [{ name: 'صوت MP3', extensions: ['mp3'] }]
           : [{ name: 'فيديو MP4', extensions: ['mp4'] }],
     },
+    `.${ext}`,
     { useOverlayParent: false }
   );
 
-  if (res.canceled || !res.filePath) {
+  if (!outFile) {
     diag('download-cancel', {});
     testLog('download-cancel', {});
     return null;
   }
 
-  const outFile = withTargetExt(res.filePath, `.${ext}`);
   return { outFile, dir: path.dirname(outFile) };
+}
+
+let stagingReg = null;
+function stagingRegistry() {
+  if (!stagingReg) stagingReg = new StagingRegistry(path.join(app.getPath('userData'), 'staging.json'));
+  return stagingReg;
 }
 
 async function runDownloadJob(url, targetId, point) {
@@ -1219,6 +1472,7 @@ async function runDownloadJob(url, targetId, point) {
   const controller = new AbortController();
   downloadAbort = controller;
   registerDownloadEscape();
+  refreshTrayMenu();
   testLog('download', { target: targetId, host: hostOf(url) });
   diag('download', { target: targetId, host: hostOf(url) });
 
@@ -1306,6 +1560,7 @@ async function runDownloadJob(url, targetId, point) {
       outFile: dest.outFile,
       targetId,
       signal: controller.signal,
+      staging: stagingRegistry(),
       onProgress: (p) => {
         if (!p) return;
         const pct = clampPercent(p.percent);
@@ -1390,12 +1645,13 @@ async function runDownloadJob(url, targetId, point) {
     if (downloadAbort === controller) downloadAbort = null;
     unregisterDownloadEscape();
     currentJob = null;
+    refreshTrayMenu();
   }
 }
 
 /** اختصار تنزيل الفيديو المحفوظ: نقرأ آخر رابط منسوخ ونفتح دولاب التنزيل */
 async function downloadFromClipboard() {
-  if (currentJob || downloadOpening) return;
+  if (downloadOpening || notifyIfBusy()) return;
 
   // إذا الدولاب مفتوح أصلاً ما منعيد فتحه (ضغط مطوّل على V)
   if (pending && pending.mode === 'download' && overlayWin && overlayWin.isVisible()) return;
@@ -1405,7 +1661,8 @@ async function downloadFromClipboard() {
     const url = await clipboardVideoUrl();
     if (!url) {
       const text = await clipboardText();
-      diag('download-no-url', { len: text.length, head: text.slice(0, 60) });
+      // محتوى الحافظة ما بينكتب بالسجل أبداً — ممكن يكون كلمة سر
+      diag('download-no-url', { len: text.length });
       try {
         if (tray) {
           tray.displayBalloon({
@@ -1429,6 +1686,46 @@ async function downloadFromClipboard() {
   } finally {
     downloadOpening = false;
   }
+}
+
+/* ------------------------------- الخروج ---------------------------------- */
+
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** الخروج من قائمة الأيقونة: إذا في عملية شغّالة منسأل، وبعدها منوقفها ومنستنى تنظيفها */
+async function requestQuit() {
+  if (updateInstallState === 'installing') return; // التحديث رح يسكّر البرنامج لحاله
+  if (!currentJob) {
+    app.quit();
+    return;
+  }
+  if (quitPromptOpen) return;
+  quitPromptOpen = true;
+  let answer = null;
+  try {
+    answer = await showNativeDialog('message', {
+      type: 'warning',
+      title: 'في عملية شغّالة',
+      message: 'في عملية لسا ما خلصت.',
+      detail: 'إذا طلعت هلأ رح تتوقف وما بينحفظ ناتجها.',
+      buttons: ['خلّيها تكمّل', 'وقّفها واطلع'],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    });
+  } catch (err) {
+    reportError('quit-prompt', err);
+  } finally {
+    quitPromptOpen = false;
+  }
+  if (!answer || answer.response !== 1) return;
+  if (updateInstallState === 'installing') return;
+
+  diag('quit-during-job', { job: currentJob });
+  abortCurrentJob('quit');
+  killChildren();
+  for (let i = 0; i < 80 && currentJob; i += 1) await wait(100);
+  app.quit();
 }
 
 /* ------------------------------ Refresh ---------------------------------- */
@@ -1462,121 +1759,6 @@ function refreshApp() {
 }
 
 /* --------------------------- اختيار من المستكشف -------------------------- */
-
-/* PowerShell يطبع كل مسار محدَّد بصيغة FC_PATH:<base64 UTF-8> عشان المسافات
-   والحروف العربية ومسارات UNC/الطويلة توصل من غير أي تشويه بالترميز.
-   بيدعم نوافذ المستكشف وأيقونات سطح المكتب (بما فيه Desktop المُعاد توجيهه لـ OneDrive). */
-const EXPLORER_SELECTION_SCRIPT = `
-[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
-$ErrorActionPreference = 'Stop'
-Add-Type @"
-using System;
-using System.Runtime.InteropServices;
-using System.Text;
-public class FcWin {
-  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-  [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
-  [DllImport("user32.dll")] public static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
-}
-"@
-function Emit-FcPath([string]$p) {
-  if (-not $p) { return }
-  $b = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($p))
-  Write-Output "FC_PATH:$b"
-}
-function Emit-FcErr([string]$prefix, [string]$m) {
-  $b = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$m))
-  Write-Output ($prefix + ':' + $b)
-}
-function Read-DesktopSelection($Shell) {
-  try {
-    Add-Type -AssemblyName UIAutomationClient
-    Add-Type -AssemblyName UIAutomationTypes
-    $rootEl = [System.Windows.Automation.AutomationElement]::RootElement
-    $deskWin = $rootEl.FindFirst([System.Windows.Automation.TreeScope]::Children,
-      (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ClassNameProperty, 'Progman')))
-    if (-not $deskWin) {
-      $deskWin = $rootEl.FindFirst([System.Windows.Automation.TreeScope]::Children,
-        (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ClassNameProperty, 'WorkerW')))
-    }
-    if (-not $deskWin) { return }
-    $deskPath = ''
-    try { $deskPath = [string]$Shell.Namespace(0).Self.Path } catch { }
-    $listCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::List)
-    $lists = $deskWin.FindAll([System.Windows.Automation.TreeScope]::Descendants, $listCond)
-    foreach ($l in $lists) {
-      try {
-        $sel = $l.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern)
-        foreach ($it in $sel.GetSelection()) {
-          $name = [string]$it.Current.Name
-          if (-not $name) { continue }
-          $full = if ($deskPath) { Join-Path $deskPath $name } else { $name }
-          if (Test-Path -LiteralPath $full) { Emit-FcPath $full }
-        }
-      } catch { }
-    }
-  } catch {
-    Emit-FcErr 'FC_WERR' $_.Exception.Message
-  }
-}
-try {
-  $fg = [FcWin]::GetForegroundWindow()
-  $root = [FcWin]::GetAncestor($fg, 2)
-  $targets = New-Object System.Collections.Generic.List[Int64]
-  if ($fg -ne [IntPtr]::Zero) { $targets.Add($fg.ToInt64()) }
-  if ($root -ne [IntPtr]::Zero -and $root -ne $fg) { $targets.Add($root.ToInt64()) }
-  $sh = New-Object -ComObject Shell.Application
-  foreach ($w in $sh.Windows()) {
-    try {
-      if ($targets.Contains([int64]$w.HWND)) {
-        $doc = $w.Document
-        if ($null -eq $doc) { continue }
-        foreach ($i in $doc.SelectedItems()) { Emit-FcPath ([string]$i.Path) }
-      }
-    } catch {
-      Emit-FcErr 'FC_WERR' $_.Exception.Message
-    }
-  }
-  $rootCls = ''
-  if ($root -ne [IntPtr]::Zero) {
-    $sb = New-Object System.Text.StringBuilder 256
-    [void][FcWin]::GetClassName($root, $sb, 256)
-    $rootCls = $sb.ToString()
-  }
-  if ($rootCls -eq 'Progman' -or $rootCls -eq 'WorkerW') {
-    Read-DesktopSelection $sh
-  }
-  Write-Output 'FC_OK'
-} catch {
-  Emit-FcErr 'FC_ERR' $_.Exception.Message
-}
-`;
-
-function decodeBase64Utf8(value) {
-  try {
-    return Buffer.from(String(value || '').trim(), 'base64').toString('utf8');
-  } catch (_) {
-    return '';
-  }
-}
-
-function parseSelectionOutput(stdout) {
-  const paths = [];
-  const errors = [];
-  for (const raw of String(stdout || '').split(/\r?\n/)) {
-    const line = raw.trim();
-    if (!line) continue;
-    if (line.startsWith('FC_PATH:')) {
-      const p = normalizePath(decodeBase64Utf8(line.slice(8)));
-      if (p) paths.push(p);
-    } else if (line.startsWith('FC_ERR:')) {
-      errors.push(decodeBase64Utf8(line.slice(7)));
-    } else if (line.startsWith('FC_WERR:')) {
-      errors.push(decodeBase64Utf8(line.slice(8)));
-    }
-  }
-  return { paths: normalizePaths(paths), errors: errors.filter(Boolean) };
-}
 
 function explorerSelection() {
   // خطاف اختبار فقط: محاكاة تحديد ملفات من المستكشف (يفيد اختبار محرّكات الأقراص غير C:)
@@ -1624,6 +1806,7 @@ function explorerSelection() {
 }
 
 async function convertSelectionOrPick() {
+  if (notifyIfBusy()) return;
   const selected = normalizePaths(await explorerSelection());
   testLog('selection', { files: selected.length, drives: [...new Set(selected.map(driveLabel))] });
   if (selected.length) {
@@ -1634,6 +1817,7 @@ async function convertSelectionOrPick() {
 }
 
 async function pickFiles() {
+  if (notifyIfBusy()) return;
   const res = await dialog.showOpenDialog({
     title: 'اختر ملفات للتحويل',
     buttonLabel: 'اختيار',
@@ -1680,12 +1864,11 @@ function startGestureWatcher() {
       lastY: 0,
       armed: false,
       moved: false,
-      shift: false,
-      held: { Ctrl: false, Alt: false, Shift: false, Win: false },
       // نتيجة فحص الملف: pending | file | other | unavailable | bypass
       gate: 'unknown',
       armWanted: false,
       probeId: 0,
+      checkLogged: false,
     };
 
     function activeMouseShortcut() {
@@ -1693,23 +1876,9 @@ function startGestureWatcher() {
       return sc && sc.type === 'mouse' ? sc : null;
     }
 
-    function mergeEventModifiers(e) {
-      if (!e) return;
-      if (e.shiftKey) st.held.Shift = true;
-      if (e.ctrlKey) st.held.Ctrl = true;
-      if (e.altKey) st.held.Alt = true;
-      if (e.metaKey) st.held.Win = true;
-      st.shift = !!(st.held.Shift || e.shiftKey);
-    }
-
-    function modifierState(e) {
-      return {
-        ctrl: !!(st.held.Ctrl || (e && e.ctrlKey)),
-        alt: !!(st.held.Alt || (e && e.altKey)),
-        shift: !!(st.held.Shift || (e && e.shiftKey)),
-        meta: !!(st.held.Win || (e && e.metaKey)),
-      };
-    }
+    const mods = new ModifierTracker();
+    const mergeEventModifiers = (e) => mods.merge(e);
+    const modifierState = (e) => mods.state(e);
 
     /**
      * نفتح الدولاب بس إذا كانت المسكة بدأت فوق ملف.
@@ -1720,7 +1889,7 @@ function startGestureWatcher() {
     function armIfAllowed(phys) {
       if (st.armed) return;
       if (st.gate === 'other') {
-        diag('filecheck-skip', { x: phys.x, y: phys.y });
+        logFileCheck();
         st.armWanted = false;
         return;
       }
@@ -1728,9 +1897,24 @@ function startGestureWatcher() {
         st.armWanted = true;
         return;
       }
+      logFileCheck();
       st.armed = true;
       st.armWanted = false;
       armWheel({ x: phys.x, y: phys.y });
+    }
+
+    /**
+     * نتيجة الفحص بتنكتب بالسجل مرة وحدة لكل مسكة، وبس لما يكون الاختصار مطابق.
+     * النقرات العادية وأماكنها ما بتنكتب.
+     */
+    function logFileCheck() {
+      if (st.checkLogged) return;
+      st.checkLogged = true;
+      diag(st.gate === 'unavailable' ? 'filecheck-fallback' : 'filecheck', {
+        gate: st.gate,
+        moved: st.moved,
+        shift: mods.held.Shift,
+      });
     }
 
     function startFileCheck(e) {
@@ -1744,7 +1928,15 @@ function startGestureWatcher() {
 
       st.gate = 'pending';
       fileProbe.start();
-      fileProbe.probe(e.x, e.y).then((onFile) => {
+      const since = mods.snapshot();
+      const onModifiers = (mask) => {
+        if (id !== st.probeId) return;
+        mods.reconcile(mask, since);
+        // كنا رح نفتح بسبب مفتاح عالق مش مضغوط فعلياً
+        const sc = activeMouseShortcut();
+        if (st.armWanted && !(sc && matchesModifiers(sc, modifierState()))) st.armWanted = false;
+      };
+      fileProbe.probe(e.x, e.y, onModifiers).then((onFile) => {
         if (id !== st.probeId || !st.down) return; // مسكة جديدة أو انتهت — ما تهمنا
         st.gate = onFile === null ? 'unavailable' : onFile ? 'file' : 'other';
         const event = onFile === null ? 'filecheck-fallback' : 'filecheck';
@@ -1754,10 +1946,10 @@ function startGestureWatcher() {
           x: e.x,
           y: e.y,
           moved: st.moved,
-          shift: st.shift,
+          shift: mods.held.Shift,
         };
-        diag(event, info);
         testLog(event, info);
+        if (st.armWanted) logFileCheck();
         if (st.armWanted && st.gate !== 'other') {
           st.armWanted = false;
           st.armed = true;
@@ -1808,6 +2000,7 @@ function startGestureWatcher() {
       st.armed = false;
       st.moved = false;
       st.armWanted = false;
+      st.checkLogged = false;
       mergeEventModifiers(e);
       st.x = e.x;
       st.y = e.y;
@@ -1820,15 +2013,6 @@ function startGestureWatcher() {
         ctrl: e.ctrlKey,
         alt: e.altKey,
         meta: e.metaKey,
-      });
-      diag('mouse-down', {
-        x: e.x,
-        y: e.y,
-        button: e.button,
-        shift: !!e.shiftKey,
-        ctrl: !!e.ctrlKey,
-        alt: !!e.altKey,
-        meta: !!e.metaKey,
       });
       startFileCheck(e);
     });
@@ -1864,7 +2048,7 @@ function startGestureWatcher() {
       st.down = false;
       st.armWanted = false;
       testLog('hook-up', { mode: overlayMode });
-      diag('mouse-up', { mode: overlayMode, job: currentJob || null });
+      if (overlayMode) diag('mouse-up', { mode: overlayMode, job: currentJob || null });
       if (overlayMode === 'drop' && !currentJob) {
         // الفرصة الأخيرة: ممكن الإفلات يوصل بعد رفع الزر بلحظة
         clearTimeout(hideTimer);
@@ -1875,17 +2059,30 @@ function startGestureWatcher() {
       }
     });
 
+    let escDown = false;
+    let lastEscAt = 0;
     hook.on('keydown', (e) => {
       // Esc وقت تنزيل الفيديو = إلغاء فوري بدون ما نعلّق خيط الخطاف
       if (e.keycode === 1 && currentJob && String(currentJob).startsWith('download:')) {
         setImmediate(() => abortCurrentDownload('hook-escape'));
         return;
       }
-      if (capturePaused()) return;
+      // التحويل بالخلفية: مرتين، لأن Esc وحدة بتنضغط كتير بالبرامج التانية وممكن تضيّع شغل طويل
+      if (e.keycode === 1 && jobAbort && !(overlayWin && !overlayWin.isDestroyed() && overlayWin.isVisible())) {
+        const now = Date.now();
+        // تكرار الضغط المطوّل ما بينحسب ضغطة تانية
+        if (!escDown) {
+          if (now - lastEscAt < 1200) setImmediate(() => abortCurrentJob('hook-escape-twice'));
+          lastEscAt = now;
+        }
+        escDown = true;
+        return;
+      }
+      // منتابع المفاتيح حتى والإعدادات مفتوحة، وإلا بيضيع رفع المفتاح وبيعلق
       const mod = modifierFromKeycode(e.keycode);
       if (!mod) return;
-      st.held[mod] = true;
-      if (mod === 'Shift') st.shift = true;
+      mods.key(mod, true);
+      if (capturePaused()) return;
       const sc = activeMouseShortcut();
       if (!sc || sc.modifiers.indexOf(mod) < 0) return;
       testLog('hook-shift', { down: st.down, moved: st.moved, armed: st.armed, mod });
@@ -1903,11 +2100,11 @@ function startGestureWatcher() {
     });
 
     hook.on('keyup', (e) => {
-      if (capturePaused()) return;
+      if (e.keycode === 1) escDown = false;
       const mod = modifierFromKeycode(e.keycode);
       if (!mod) return;
-      st.held[mod] = false;
-      if (mod === 'Shift') st.shift = false;
+      mods.key(mod, false);
+      if (capturePaused()) return;
       const sc = activeMouseShortcut();
       if (!sc || sc.modifiers.indexOf(mod) < 0) return;
       testLog('hook-shift-up', { mode: overlayMode, job: currentJob, mod });
@@ -1996,6 +2193,7 @@ function cursorOverOverlay() {
 function armWheel(phys) {
   if (currentJob) {
     diag('arm-blocked', { job: currentJob });
+    notifyIfBusy({ once: true });
     return;
   }
   const p = phys ? dipPoint(phys) : screen.getCursorScreenPoint();
@@ -2043,6 +2241,7 @@ function setAutoLaunch(enabled) {
   }
 }
 
+// eslint-disable-next-line no-unused-vars -- مش مربوطة بالقائمة حالياً
 function showDiagnosticsStatus() {
   let probeState = 'غير متاح — الدولاب بيفتح مع أي سحب';
   if (ALLOW_ANY_DRAG) probeState = 'ملغي (وضع الاختبار)';
@@ -2082,6 +2281,9 @@ function showDiagnosticsStatus() {
     });
 }
 
+/** القائمة بتنبنى من جديد لما تبلّش أو تخلص عملية (بند الإلغاء) */
+let refreshTrayMenu = () => {};
+
 function createTray() {
   const iconPath = path.join(__dirname, '..', 'assets', 'tray.png');
   const img = nativeImage.createFromPath(iconPath).resize({ width: 16, height: 16 });
@@ -2100,13 +2302,24 @@ function createTray() {
         },
       },
       { type: 'separator' },
+      {
+        label: 'إلغاء العملية الحالية',
+        visible: !!(jobAbort || downloadAbort),
+        click: () => abortCurrentJob('tray'),
+      },
       { label: 'Refresh', click: () => refreshApp() },
       { type: 'separator' },
       { label: 'الإعدادات', click: () => openSettings() },
-      { label: 'الخروج', click: () => app.quit() },
+      { label: 'الخروج', click: () => requestQuit() },
     ]);
 
-  tray.setContextMenu(build());
+  refreshTrayMenu = () => {
+    if (tray && !tray.isDestroyed()) tray.setContextMenu(build());
+  };
+  refreshTrayMenu();
+  tray.on('balloon-click', () => {
+    if (balloonReveal) revealPath(balloonReveal);
+  });
   tray.on('double-click', () => pickFiles());
 
   const firstRun = !prefs.seenIntro;
@@ -2134,6 +2347,7 @@ function createTray() {
   }
 }
 
+// eslint-disable-next-line no-unused-vars -- مش مربوطة بالقائمة حالياً
 function showHelp() {
   const convertLabel = formatShortcut(prefs.shortcuts.convert);
   const downloadLabel = formatShortcut(prefs.shortcuts.download);
@@ -2211,8 +2425,7 @@ function registerIpc() {
 
   ipcMain.on('overlay:cancel', () => {
     if (currentJob) {
-      // التحويل العادي ما بينلغي، بس تنزيل الفيديو بينلغي فوراً
-      if (String(currentJob).startsWith('download:')) abortCurrentDownload('cancel');
+      abortCurrentJob('cancel');
       return;
     }
     hideOverlay();
@@ -2354,8 +2567,24 @@ function registerIpc() {
 
   ipcMain.handle('update:current', () => app.getVersion());
 
+  const updateMode = () => resolveUpdateMode(process.env, app.isPackaged ? process.execPath : '');
+
+  const checkReply = (result, extra = {}) => ({
+    ok: true,
+    current: result.current,
+    latest: result.latest,
+    available: result.available,
+    notes: result.notes || '',
+    mode: result.mode,
+    assetName: result.asset ? result.asset.name : '',
+    releaseUrl: result.releaseUrl || '',
+    ...extra,
+  });
+
   ipcMain.handle('update:check', async () => {
-    const mode = resolveUpdateMode(process.env);
+    // تنزيل شغّال: ما منصفّر حالته، والواجهة بترجع تتابعه
+    if (updateDownloadTask && updateCheckResult) return checkReply(updateCheckResult, { downloading: true });
+    const mode = updateMode();
     const apiBase = process.env.CONVERTER_UPDATE_API_BASE || undefined;
     try {
       const result = await checkForUpdates({
@@ -2374,16 +2603,7 @@ function registerIpc() {
         mode,
         asset: result.asset && result.asset.name,
       });
-      return {
-        ok: true,
-        current: result.current,
-        latest: result.latest,
-        available: result.available,
-        notes: result.notes || '',
-        mode,
-        assetName: result.asset ? result.asset.name : '',
-        releaseUrl: result.releaseUrl || '',
-      };
+      return checkReply(result);
     } catch (err) {
       updateCheckResult = null;
       updateDownloaded = null;
@@ -2395,9 +2615,27 @@ function registerIpc() {
     }
   });
 
-  ipcMain.handle('update:download', async () => {
+  ipcMain.on('update:open-page', () => {
+    const url = (updateCheckResult && updateCheckResult.releaseUrl) || '';
+    const base = `https://github.com/${REPO.owner}/${REPO.repo}/releases`;
+    shell.openExternal(url.startsWith(`${base}/`) ? url : `${base}/latest`).catch((err) => reportError('update-page', err));
+  });
+
+  ipcMain.handle('update:download', () => {
+    if (!updateDownloadTask) {
+      updateDownloadTask = runUpdateDownload().finally(() => {
+        updateDownloadTask = null;
+      });
+    }
+    return updateDownloadTask;
+  });
+
+  async function runUpdateDownload() {
     if (!updateCheckResult || !updateCheckResult.available) {
       return { ok: false, error: 'اعمل فحص للتحديثات أولاً.' };
+    }
+    if (updateCheckResult.mode === 'manual') {
+      return { ok: false, error: 'نسخة NoInstall ما بتحدّث حالها — نزّل النسخة الجديدة من صفحة التنزيل.' };
     }
     const abort = new AbortController();
     updateAbort = abort;
@@ -2446,9 +2684,13 @@ function registerIpc() {
     } finally {
       if (updateAbort === abort) updateAbort = null;
     }
-  });
+  }
 
-  ipcMain.on('update:install', () => {
+  ipcMain.on('update:install', async () => {
+    if (updateInstallState) {
+      sendToSettings('update:status', { type: updateInstallState });
+      return;
+    }
     if (!updateDownloaded || !updateDownloaded.filePath) {
       sendToSettings('update:status', {
         type: 'error',
@@ -2456,28 +2698,44 @@ function registerIpc() {
       });
       return;
     }
-    const mode = resolveUpdateMode(process.env);
+    const update = updateDownloaded; // فحص جديد ممكن يصفّر updateDownloaded خلال الانتظار
+    const busy = () =>
+      !!currentJob || !!(overlayWin && !overlayWin.isDestroyed() && overlayWin.isVisible());
+    if (busy()) {
+      updateInstallState = 'waiting';
+      diag('update-install-wait', { job: currentJob });
+      sendToSettings('update:status', { type: 'waiting' });
+      while (busy()) await wait(500);
+    }
+    updateInstallState = 'installing';
+    currentJob = 'update'; // ما منبلّش عملية جديدة والبرنامج على وشك يسكّر
+    const installFailed = () => {
+      updateInstallState = '';
+      if (currentJob === 'update') currentJob = null;
+    };
+    const mode = updateMode();
     const targetExe = normalizePath(process.env.PORTABLE_EXECUTABLE_FILE || process.execPath);
-    const version = updateDownloaded.version;
+    const version = update.version;
     diag('update-install', { version, mode, targetExe });
     sendToSettings('update:status', { type: 'installing', version });
     setImmediate(async () => {
       try {
         const res = await applyUpdate({
           version,
-          assetPath: updateDownloaded.filePath,
+          assetPath: update.filePath,
           mode,
           targetExe,
           runningExe: normalizePath(process.execPath),
           productName: app.getName(),
           pid: process.pid,
           userDataDir: app.getPath('userData'),
-          integrity: updateDownloaded.integrity,
-          size: updateDownloaded.size,
+          integrity: update.integrity,
+          size: update.size,
           helperPath: path.join(__dirname, 'update-helper.ps1'),
           env: process.env,
         });
         if (!res || !res.ok) {
+          installFailed();
           const message = (res && res.error) || 'ما قدرنا نشغّل مساعد التحديث.';
           diag('update-install-failed', { error: message, code: (res && res.errorCode) || '' });
           sendToSettings('update:status', { type: 'error', message });
@@ -2508,9 +2766,10 @@ function registerIpc() {
         }, 1800);
         if (force.unref) force.unref();
       } catch (err) {
+        installFailed();
         const info = reportError('update-install', err, {
-          path: updateDownloaded && updateDownloaded.filePath,
-          drive: driveLabel(updateDownloaded && updateDownloaded.filePath),
+          path: update.filePath,
+          drive: driveLabel(update.filePath),
           exitCode: '',
         });
         sendToSettings('update:status', {
@@ -2521,34 +2780,7 @@ function registerIpc() {
     });
   });
 
-  ipcMain.on('app:reveal', (_e, filePath) => {
-    const target = normalizePath(filePath);
-    if (!target) return;
-    // إذا الناتج مجلد (فك أرشيف) منفتحه مباشرة، وإلا منبرز الملف — بدون فحص متزامن
-    fsp
-      .stat(target)
-      .then((st) => {
-        if (st.isDirectory()) {
-          Promise.resolve(shell.openPath(target)).catch((err) =>
-            reportError('app-reveal', err, { path: target, drive: driveLabel(target) })
-          );
-        } else {
-          shell.showItemInFolder(target);
-        }
-      })
-      .catch((err) => {
-        diag('reveal-fallback', {
-          path: target,
-          drive: driveLabel(target),
-          message: String((err && err.message) || err),
-        });
-        try {
-          shell.showItemInFolder(target);
-        } catch (_) {
-          /* تجاهل */
-        }
-      });
-  });
+  ipcMain.on('app:reveal', (_e, filePath) => revealPath(filePath));
 
   ipcMain.on('app:open', (_e, filePath) => {
     const target = normalizePath(filePath);
@@ -2603,11 +2835,27 @@ function registerGlobalShortcut(accel, fn, type) {
   return ok;
 }
 
+let hotkeyFailures = '';
+
+/** اختصار محجوز لبرنامج تاني = منخبر المستخدم، مرة وحدة لنفس المشكلة */
+function reportHotkeyFailures(failed) {
+  const key = failed.join('، ');
+  if (key && key !== hotkeyFailures) {
+    notifyTray(
+      'اختصار ما اشتغل',
+      `ما قدرنا نفعّل ${key} — ممكن برنامج تاني حاجزه أو مستعمل لشي تاني هون. غيّره من الإعدادات.`,
+      'warning'
+    );
+  }
+  hotkeyFailures = key;
+}
+
 function registerHotkey() {
   unregisterHotkeys();
+  const failed = [];
 
   // نافذة الإعدادات مفتوحة = ما نسجّل اختصارات عالمية (عشان ما نمنع الكتابة/الضغط جوّاها)
-  if (capturePaused() || (settingsWin && !settingsWin.isDestroyed())) return;
+  if (settingsWin && !settingsWin.isDestroyed() && !settingsWin.isMinimized()) return;
 
   const convertSc =
     parseShortcut(prefs.shortcuts.convert) || parseShortcut(DEFAULT_SHORTCUTS.convert);
@@ -2615,21 +2863,24 @@ function registerHotkey() {
     parseShortcut(prefs.shortcuts.download) || parseShortcut(DEFAULT_SHORTCUTS.download);
 
   // اختصار ثابت إضافي لتحويل الملفات المحددة في المستكشف
-  registerGlobalShortcut(SELECTION_HOTKEY, () => convertSelectionOrPick(), 'hotkey');
+  if (!registerGlobalShortcut(SELECTION_HOTKEY, () => convertSelectionOrPick(), 'hotkey')) failed.push('Ctrl+Alt+C');
 
   // إذا كان اختصار التحويل من الكيبورد (مش ماوس + مفتاح تعديل) نسجّله عالمستوى
   if (convertSc && convertSc.type === 'key' && !isSelectionHotkey(convertSc.canonical)) {
     const accel = toElectronAccelerator(convertSc.canonical);
-    if (accel) {
-      registerGlobalShortcut(accel, () => convertSelectionOrPick(), 'hotkey-convert');
+    if (!registerGlobalShortcut(accel, () => convertSelectionOrPick(), 'hotkey-convert')) {
+      failed.push(formatShortcut(convertSc.canonical));
     }
   }
 
   // اختصار تنزيل الفيديو المحفوظ
   if (downloadSc && downloadSc.type === 'key' && !isSelectionHotkey(downloadSc.canonical)) {
     const accel = toElectronAccelerator(downloadSc.canonical);
-    registerGlobalShortcut(accel, () => downloadFromClipboard(), 'hotkey-download');
+    if (!registerGlobalShortcut(accel, () => downloadFromClipboard(), 'hotkey-download')) {
+      failed.push(formatShortcut(downloadSc.canonical));
+    }
   }
+  reportHotkeyFailures(failed);
 }
 
 /** يطبّق الاختصارات المحفوظة فوراً على الرصد والاختصارات العالمية */
@@ -2643,6 +2894,7 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   app.on('second-instance', () => {
     pickFiles();
+    if (currentJob) return;
     try {
       if (tray) {
         tray.displayBalloon({
@@ -2659,6 +2911,7 @@ if (!app.requestSingleInstanceLock()) {
 
   app.whenReady().then(() => {
     app.setAppUserModelId('com.muaz.fileconverter');
+    scrubDiagAsync();
     // تسجيل خط ثمانية على ويندوز في الخلفية (بدون نافذة أو حجب للواجهة)
     registerFontsWindows(fontConfig)
       .then((res) => {
@@ -2688,6 +2941,12 @@ if (!app.requestSingleInstanceLock()) {
       localAppDataDrive: driveLabel(localAppData),
     });
     loadPrefs();
+    // بقايا تشغيل سابق انقطع بالنص (تنزيل أو تحويل)
+    Promise.all([stagingRegistry().cleanup(), cleanupJobTemps()])
+      .then(([staging, temps]) => {
+        if (staging || temps) diag('leftovers-removed', { staging, temps });
+      })
+      .catch((err) => reportError('leftovers', err));
     registerIpc();
     createTray();
     ensureOverlay(); // نجهّز الطبقة مخفية عشان تطلع بسرعة أول مرة
@@ -2731,8 +2990,13 @@ if (!app.requestSingleInstanceLock()) {
     app.on('window-all-closed', (e) => e.preventDefault());
   });
 
+  app.on('before-quit', () => {
+    appQuitting = true;
+  });
+
   app.on('will-quit', () => {
     diag('quit', {});
+    killChildren();
     clearTimeout(hudAutoHideTimer);
     clearTimeout(hideTimer);
     try {

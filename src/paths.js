@@ -243,6 +243,31 @@ async function writeFileAtomic(targetPath, data, options) {
   }
 }
 
+/**
+ * نفس الفكرة بشكل متزامن لملفات الإعدادات الصغيرة:
+ * انقطاع الكهرباء بنص الكتابة ما بيخرّب النسخة القديمة.
+ */
+function writeFileAtomicSync(targetPath, data) {
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  const tmp = `${targetPath}.${process.pid}.tmp`;
+  try {
+    fs.writeFileSync(tmp, data, { flush: true });
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        fs.renameSync(tmp, targetPath);
+        return;
+      } catch (err) {
+        // مضاد الفيروسات أحياناً بيمسك الملف للحظة
+        if (attempt >= 4 || !['EPERM', 'EACCES', 'EBUSY'].includes(err.code)) throw err;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30);
+      }
+    }
+  } catch (err) {
+    fs.rmSync(tmp, { force: true });
+    throw err;
+  }
+}
+
 /** يثبّت ملفاً مؤقتاً أنشأته أداة خارجية على نفس القرص إلى مساره النهائي */
 async function finalizeTempFile(tempPath, targetPath) {
   const from = normalizePath(tempPath);
@@ -281,5 +306,6 @@ module.exports = {
   errorInfo,
   logError,
   writeFileAtomic,
+  writeFileAtomicSync,
   finalizeTempFile,
 };

@@ -223,7 +223,7 @@ function sha256Hex(buf) {
       };
       const progress = [];
       const fetchImpl = async () => makeStreamResponse([bytes.subarray(0, 10), bytes.subarray(10)], { headers: { 'content-length': String(bytes.length) } });
-      const result = await U.downloadUpdate({ checkResult, destDir: dir, fetchImpl, onProgress: (p) => progress.push(p) });
+      const result = await U.downloadUpdate({ publicKey: '', checkResult, destDir: dir, fetchImpl, onProgress: (p) => progress.push(p) });
       assert.strictEqual(result.ok, true);
       assert.strictEqual(result.reused, false);
       assert.strictEqual(result.size, bytes.length);
@@ -231,6 +231,61 @@ function sha256Hex(buf) {
       assert.deepStrictEqual(fs.readFileSync(result.filePath), bytes);
       assert(!fs.existsSync(`${result.filePath}.part`), 'ملف .part انحذف بعد التسمية');
       assert(progress.length >= 1 && progress[progress.length - 1].percent === 100, 'تقدّم التحميل وصل 100%');
+    } finally {
+      removeDir(dir);
+    }
+  });
+
+  await test('توقيع التحديث: سليم بينقبل، وناقص أو غلط أو لإصدار تاني بينرفض', async () => {
+    const dir = tempDir();
+    try {
+      const publicFile = path.join(dir, 'pub.pem');
+      const oldKey = process.env.CONVERTER_SIGN_KEY;
+      process.env.CONVERTER_SIGN_KEY = path.join(dir, 'private.pem');
+      const { init, sign } = require('../scripts/sign-release');
+      if (oldKey === undefined) delete process.env.CONVERTER_SIGN_KEY;
+      else process.env.CONVERTER_SIGN_KEY = oldKey;
+      init(publicFile);
+      assert.throws(() => init(publicFile), 'ما لازم يستبدل مفتاح موجود');
+
+      const name = 'FileConverter-Setup-0.3.6.exe';
+      const bytes = Buffer.from('signed payload');
+      fs.writeFileSync(path.join(dir, name), bytes);
+      fs.writeFileSync(path.join(dir, 'FileConverter-Portable-0.3.6.exe'), 'p');
+      await sign(dir, '0.3.6', publicFile);
+      const good = fs.readFileSync(path.join(dir, `${name}.sig`), 'utf8');
+
+      const release = (data) => ({
+        tag_name: 'v0.3.6',
+        assets: [
+          { name, size: data.length, browser_download_url: 'https://example.test/setup.exe', digest: `sha512:${sha512Hex(data)}` },
+          { name: `${name}.sig`, size: 89, browser_download_url: 'https://example.test/setup.exe.sig' },
+        ],
+      });
+      const attempt = async (out, { data = bytes, sig = good, change = {} } = {}) => {
+        const checkResult = { ...(await U.checkForUpdates({ currentVersion: '0.3.5', release: release(data) })), ...change };
+        return U.downloadUpdate({
+          checkResult,
+          destDir: path.join(dir, out),
+          publicKey: fs.readFileSync(publicFile, 'utf8'),
+          fetchImpl: async (url) =>
+            url.endsWith('.sig') ? { ok: true, status: 200, text: async () => sig } : makeStreamResponse([data]),
+        });
+      };
+      assert.strictEqual((await attempt('ok')).reused, false);
+      assert.strictEqual((await attempt('ok')).reused, true);
+      const isSig = (err) => err.code === 'SIGNATURE';
+      await assert.rejects(() => attempt('ok', { change: { signatureUrl: '' } }), isSig, 'الملف المنزّل من قبل بينفحص كمان');
+      const bad = {
+        'ملف مبدّل': { data: Buffer.from('evil payload!!') },
+        'بدون توقيع': { change: { signatureUrl: '' } },
+        'توقيع فاضي': { sig: '' },
+        'إصدار تاني': { change: { latest: '0.3.9' } },
+      };
+      for (const [label, opts] of Object.entries(bad)) {
+        await assert.rejects(() => attempt('bad', opts), isSig, label);
+        assert.deepStrictEqual(fs.readdirSync(path.join(dir, 'bad')), [], `${label}: ضل ملف`);
+      }
     } finally {
       removeDir(dir);
     }
@@ -249,7 +304,7 @@ function sha256Hex(buf) {
         integrity: { algorithm: 'sha256', hex },
       };
       let calls = 0;
-      const result = await U.downloadUpdate({
+      const result = await U.downloadUpdate({ publicKey: '',
         checkResult,
         destDir: dir,
         fetchImpl: async () => { calls += 1; throw new Error('should not fetch'); },
@@ -271,7 +326,7 @@ function sha256Hex(buf) {
         integrity: { algorithm: 'sha512', hex: sha512Hex(bytes) },
       };
       await assert.rejects(
-        () => U.downloadUpdate({ checkResult, destDir: dir, fetchImpl: async () => makeStreamResponse([bytes]) }),
+        () => U.downloadUpdate({ publicKey: '', checkResult, destDir: dir, fetchImpl: async () => makeStreamResponse([bytes]) }),
         (err) => err instanceof U.UpdateError && err.code === 'SIZE'
       );
       const files = fs.readdirSync(dir);
@@ -291,7 +346,7 @@ function sha256Hex(buf) {
         integrity: { algorithm: 'sha512', hex: '0'.repeat(128) },
       };
       await assert.rejects(
-        () => U.downloadUpdate({ checkResult, destDir: dir, fetchImpl: async () => makeStreamResponse([bytes]) }),
+        () => U.downloadUpdate({ publicKey: '', checkResult, destDir: dir, fetchImpl: async () => makeStreamResponse([bytes]) }),
         (err) => err instanceof U.UpdateError && err.code === 'INTEGRITY'
       );
       assert.deepStrictEqual(fs.readdirSync(dir), []);
@@ -317,7 +372,7 @@ function sha256Hex(buf) {
         return makeStreamResponse([bytes]);
       };
       await assert.rejects(
-        () => U.downloadUpdate({ checkResult, destDir: dir, fetchImpl, signal: controller.signal }),
+        () => U.downloadUpdate({ publicKey: '', checkResult, destDir: dir, fetchImpl, signal: controller.signal }),
         (err) => err instanceof U.UpdateError && err.code === 'ABORTED'
       );
       assert.deepStrictEqual(fs.readdirSync(dir), []);
@@ -335,9 +390,107 @@ function sha256Hex(buf) {
         integrity: { algorithm: 'sha256', hex: sha256Hex(Buffer.from('x')) },
       };
       await assert.rejects(
-        () => U.downloadUpdate({ checkResult, destDir: dir, fetchImpl: async () => makeStreamResponse([], { status: 503 }) }),
+        () => U.downloadUpdate({ publicKey: '', checkResult, destDir: dir, fetchImpl: async () => makeStreamResponse([], { status: 503 }) }),
         (err) => err instanceof U.UpdateError && err.code === 'HTTP'
       );
+    } finally {
+      removeDir(dir);
+    }
+  });
+
+  await test('downloadUpdate بيوقف لحاله إذا انقطع وصول البيانات، وما بيوقف تنزيل بطيء شغّال', async () => {
+    const dir = tempDir();
+    const bytes = Buffer.from('0123456789');
+    let hang = true;
+    const server = require('http').createServer((req, res) => {
+      res.writeHead(200, { 'content-length': bytes.length });
+      if (hang) {
+        res.write(bytes.subarray(0, 3)); // وبعدها سكوت
+        return;
+      }
+      let i = 0;
+      const timer = setInterval(() => {
+        res.write(bytes.subarray(i, i + 1));
+        i += 1;
+        if (i >= bytes.length) {
+          clearInterval(timer);
+          res.end();
+        }
+      }, 80);
+    });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    try {
+      const checkResult = {
+        latest: '0.3.6',
+        asset: { name: 'FileConverter-Setup-0.3.6.exe', url: `http://127.0.0.1:${server.address().port}/a`, size: bytes.length },
+        integrity: { algorithm: 'sha256', hex: sha256Hex(bytes) },
+      };
+      await assert.rejects(
+        () => U.downloadUpdate({ publicKey: '', checkResult, destDir: dir, stallTimeoutMs: 400 }),
+        (err) => err instanceof U.UpdateError && err.code === 'TIMEOUT'
+      );
+      assert.deepStrictEqual(fs.readdirSync(dir), [], 'ضل ملف ناقص');
+
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(), 200);
+      const t0 = Date.now();
+      await assert.rejects(
+        () => U.downloadUpdate({ publicKey: '', checkResult, destDir: dir, stallTimeoutMs: 20000, signal: controller.signal }),
+        (err) => err.code === 'ABORTED'
+      );
+      assert(Date.now() - t0 < 5000, 'الإلغاء لازم يشتغل حتى والبيانات واقفة');
+
+      hang = false; // المدة الكلية (~800ms) أطول من المهلة، بس البيانات عم توصل
+      const ok = await U.downloadUpdate({ publicKey: '', checkResult, destDir: dir, stallTimeoutMs: 400 });
+      assert.deepStrictEqual(fs.readFileSync(ok.filePath), bytes);
+    } finally {
+      if (server.closeAllConnections) server.closeAllConnections();
+      server.close();
+      removeDir(dir);
+    }
+  });
+
+  await test('نسخة NoInstall بتنعرف وما بتطلب ملف Setup', async () => {
+    const dir = tempDir();
+    try {
+      const exe = path.join(dir, 'محوّل الملفات.exe');
+      fs.writeFileSync(exe, 'x');
+      assert.strictEqual(U.resolveUpdateMode({}, exe), 'manual');
+      assert.strictEqual(U.resolveUpdateMode({ PORTABLE_EXECUTABLE_FILE: exe }, exe), 'portable');
+      fs.writeFileSync(path.join(dir, 'Uninstall محوّل الملفات.exe'), 'x');
+      assert.strictEqual(U.resolveUpdateMode({}, exe), 'installed');
+      assert.strictEqual(U.resolveUpdateMode({}, ''), 'installed');
+      const res = await U.checkForUpdates({
+        currentVersion: '0.3.5',
+        mode: 'manual',
+        release: { tag_name: 'v0.3.6', html_url: 'https://example.test/r', assets: [] },
+      });
+      assert.strictEqual(res.available, true);
+      assert.strictEqual(res.mode, 'manual');
+    } finally {
+      removeDir(dir);
+    }
+  });
+
+  await test('مزامنة نسخة قديمة ما بتمسح ملفات المستخدم من مجلدها', () => {
+    const dir = tempDir();
+    try {
+      const helper = fs.readFileSync(path.join(__dirname, '..', 'src', 'update-helper.ps1'), 'utf8');
+      const start = helper.indexOf('function Copy-AppTree');
+      const fn = helper.slice(start, helper.indexOf('\nfunction ', start + 1));
+      const src = path.join(dir, 'src');
+      const dst = path.join(dir, 'dst');
+      fs.mkdirSync(src);
+      fs.mkdirSync(dst);
+      fs.writeFileSync(path.join(src, 'app.exe'), 'new-version');
+      fs.writeFileSync(path.join(dst, 'app.exe'), 'old');
+      fs.writeFileSync(path.join(dst, 'my-notes.txt'), 'mine');
+      const script = path.join(dir, 't.ps1');
+      fs.writeFileSync(script, `param($s,$d)\nfunction Write-Log($m) { }\n${fn}\nCopy-AppTree $s $d`);
+      const out = require('child_process').execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, src, dst], { encoding: 'utf8', windowsHide: true });
+      assert(/True/.test(out), out);
+      assert.strictEqual(fs.readFileSync(path.join(dst, 'app.exe'), 'utf8'), 'new-version');
+      assert.strictEqual(fs.readFileSync(path.join(dst, 'my-notes.txt'), 'utf8'), 'mine');
     } finally {
       removeDir(dir);
     }

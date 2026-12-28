@@ -203,13 +203,7 @@ async function waitFor(fn, timeout = 8000, step = 200) {
     const show = events('show')[0];
     assert(show && show.mode === 'drop', 'الطبقة انفتحت بوضع السحب');
 
-    // القرص الأول (PDF) فوق المركز مباشرة على بعد 174
-    const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
-    const cx = clamp(arm.x, 230, size.w - 230);
-    const cy = clamp(arm.y, 248, size.h - 248);
     const scale = (show && show.scale) || arm.scale || size.dpr || 1;
-    const tx = Math.round(cx * scale);
-    const ty = Math.round((cy - 174) * scale);
 
     const menu = await cdp.eval(`(() => {
       const chip = document.querySelector('.chip[data-id="pdf"]');

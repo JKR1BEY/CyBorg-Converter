@@ -11,6 +11,7 @@ const { createRar } = require('./rar');
 const { extractArchiveTo } = require('./extract');
 const { mediaToAudio } = require('./media');
 const { baseName, uniquePath, uniqueDir } = require('./util');
+const { throwIfCancelled } = require('./cancel');
 const {
   normalizePath,
   normalizePaths,
@@ -46,7 +47,9 @@ const TARGET_EXT = {
  * @param {{ quality?: number, pageSize?: 'image'|'a4', pdfScale?: number,
  *           outPath?: string, outDir?: string, tempDir?: string,
  *           htmlToPdf?: (html: string, opts?: {getTempDir: () => Promise<string>}) => Promise<Buffer>,
- *           onProgress?: (p: {done:number,total:number,file?:string,note?:string}) => void }} opts
+ *           signal?: AbortSignal,
+ *           onProgress?: (p: {done:number,total:number,file?:string,note?:string,percent?:number}) => void }} opts
+ *   الإلغاء (signal) بيرمي خطأ فيه cancelled=true و outputs = اللي خلص قبل الإلغاء
  * @returns {Promise<{outputs: string[], errors: {file:string,message:string}[]}>}
  */
 async function convert(filesInput, targetId, opts = {}) {
@@ -56,6 +59,7 @@ async function convert(filesInput, targetId, opts = {}) {
   if (!files.length) throw new Error('ما في ملفات للتحويل');
 
   const onProgress = opts.onProgress || (() => {});
+  const { signal } = opts;
   const errors = [];
   const outputs = [];
   const reserved = new Set();
@@ -130,13 +134,15 @@ async function convert(filesInput, targetId, opts = {}) {
         await fs.mkdir(destRoot, { recursive: true });
 
         for (const file of files) {
+          throwIfCancelled(signal);
           try {
             const folder = uniqueDir(destRoot, baseName(file) || 'أرشيف', reserved);
             await fs.mkdir(folder, { recursive: true });
             report({ file, note: 'فك ضغط الأرشيف…' });
             try {
               await extractArchiveTo(file, folder, {
-                onFile: (name, n) => report({ file, note: `فك ${n}: ${path.basename(name)}` }),
+                signal,
+                onFile: (name, n, percent) => report({ file, percent, note: `فك ${n}: ${path.basename(name)}` }),
               });
             } catch (err) {
               // ما نترك مجلد نص فاضي إذا الفك فشل
@@ -145,6 +151,7 @@ async function convert(filesInput, targetId, opts = {}) {
             }
             outputs.push(folder);
           } catch (err) {
+            if (err && err.cancelled) throw err;
             logFileError('extract-file', err, file, { dest: destRoot });
             errors.push({ file, message: cleanError(err) });
           }
@@ -173,16 +180,19 @@ async function convert(filesInput, targetId, opts = {}) {
       try {
         if (targetId === 'rar') {
           await createRar(files, tmpOut, {
+            signal,
             onNote: (note) => report({ file: first, note }),
           });
         } else {
           await zipPaths(files, tmpOut, {
-            onFile: (name, n) => report({ file: first, note: `ضغط ${n}: ${name}` }),
+            signal,
+            onFile: (name, n, percent) => report({ file: first, percent, note: `ضغط ${n}: ${name}` }),
           });
         }
         await finalizeTempFile(tmpOut, outPath);
       } catch (err) {
         await fs.unlink(tmpOut).catch(() => {});
+        if (err && err.cancelled) throw err;
         logFileError(`convert-${targetId}`, err, outPath, { exitCode: err && err.exitCode });
         throw err;
       }
@@ -198,6 +208,7 @@ async function convert(filesInput, targetId, opts = {}) {
       if (images.length === files.length) {
         const buffers = [];
         for (const [i, file] of images.entries()) {
+          throwIfCancelled(signal);
           report({ file, note: `قراءة ${i + 1} من ${images.length}` });
           buffers.push(await ensureDecodable(await fs.readFile(file), file, tempOpts));
         }
@@ -208,6 +219,7 @@ async function convert(filesInput, targetId, opts = {}) {
         });
         const dir = path.dirname(images[0]);
         const outPath = destFor(dir, baseName(images[0]), TARGET_EXT.pdf);
+        throwIfCancelled(signal);
         await writeFileAtomic(outPath, pdfBuffer);
         outputs.push(outPath);
         done = total;
@@ -222,6 +234,7 @@ async function convert(filesInput, targetId, opts = {}) {
       if (images.length === files.length) {
         const buffers = [];
         for (const [i, file] of images.entries()) {
+          throwIfCancelled(signal);
           report({ file, note: `قراءة ${i + 1} من ${images.length}` });
           buffers.push(await ensureDecodable(await fs.readFile(file), file, tempOpts));
         }
@@ -229,6 +242,7 @@ async function convert(filesInput, targetId, opts = {}) {
         const docxBuffer = await imagesToDocx(buffers);
         const dir = path.dirname(images[0]);
         const outPath = destFor(dir, baseName(images[0]), TARGET_EXT.docx);
+        throwIfCancelled(signal);
         await writeFileAtomic(outPath, docxBuffer);
         outputs.push(outPath);
         done = total;
@@ -239,6 +253,7 @@ async function convert(filesInput, targetId, opts = {}) {
 
     /* ---------- الحالة العامة: ملف ملف ---------- */
     for (const file of files) {
+      throwIfCancelled(signal);
       const kind = kindOf(file);
       try {
         const allowed = (KIND_TARGETS[kind] || []).indexOf(targetId) >= 0;
@@ -249,17 +264,19 @@ async function convert(filesInput, targetId, opts = {}) {
           // encodeImage بيتعامل مع HEIC/DNG (يحاول sharp وبعدها أدوات خارجية)
           const input = await fs.readFile(file);
           let out;
-          if (targetId === 'docx') out = await imagesToDocx([input]);
-          else if (targetId === 'pdf') out = await imagesToPdf([input], { quality: opts.quality, pageSize: opts.pageSize || 'image' });
+          if (targetId === 'docx') out = await imagesToDocx([await ensureDecodable(input, file, tempOpts)]);
+          else if (targetId === 'pdf') out = await imagesToPdf([await ensureDecodable(input, file, tempOpts)], { quality: opts.quality, pageSize: opts.pageSize || 'image' });
           else out = await encodeImage(input, targetId, { quality: opts.quality, inputPath: file, ...tempOpts });
           const outPath = destFor(path.dirname(file), baseName(file), TARGET_EXT[targetId]);
           await writeFileAtomic(outPath, out);
           outputs.push(outPath);
         } else if (kind === 'pdf') {
           const input = await fs.readFile(file);
+          const onPage = (n, of) =>
+            report({ file, percent: (n / of) * 100, note: `صفحة ${n + 1} من ${of}` });
           if (targetId === 'docx') {
             report({ file, note: 'قراءة نص PDF…' });
-            const pages = await pdfTextPages(input);
+            const pages = await pdfTextPages(input, { signal });
             const chars = pages.reduce((n, lines) => n + lines.join('').length, 0);
             let out;
             if (chars >= 20) {
@@ -267,7 +284,7 @@ async function convert(filesInput, targetId, opts = {}) {
             } else {
               // PDF مصوّر (سكانر) — منحط الصفحات كصور بمستند وورد
               report({ file, note: 'PDF مصوّر — تحويل الصفحات لصور…' });
-              const imgs = await pdfToImages(input, 'png', { scale: opts.pdfScale || 2 });
+              const imgs = await pdfToImages(input, 'png', { scale: opts.pdfScale || 2, signal, onPage });
               out = await imagesToDocx(imgs.map((p) => p.buffer));
             }
             const outPath = destFor(path.dirname(file), baseName(file), TARGET_EXT.docx);
@@ -275,7 +292,7 @@ async function convert(filesInput, targetId, opts = {}) {
             outputs.push(outPath);
           } else {
             report({ file, note: 'قراءة صفحات PDF…' });
-            const pages = await pdfToImages(input, targetId, { scale: opts.pdfScale });
+            const pages = await pdfToImages(input, targetId, { scale: opts.pdfScale, signal, onPage });
             // لو الناتج صفحات متعددة، منحفظها بمجلد الحفظ وبأسماء مرقّمة
             const targetDir = outDir || (singleOut ? path.dirname(singleOut) : path.dirname(file));
             const targetBase = singleOut ? baseName(singleOut) : baseName(file);
@@ -285,6 +302,7 @@ async function convert(filesInput, targetId, opts = {}) {
               outputs.push(outPath);
             } else {
               for (const p of pages) {
+                throwIfCancelled(signal);
                 const suffix = `-صفحة${p.page}`;
                 const outPath = uniquePath(
                   targetDir,
@@ -306,6 +324,7 @@ async function convert(filesInput, targetId, opts = {}) {
             const html = await docxToHtml(file);
             report({ file, note: 'طباعة PDF…' });
             const out = await opts.htmlToPdf(html, tempOpts);
+            throwIfCancelled(signal);
             const outPath = destFor(path.dirname(file), baseName(file), TARGET_EXT.pdf);
             await writeFileAtomic(outPath, out);
             outputs.push(outPath);
@@ -313,11 +332,15 @@ async function convert(filesInput, targetId, opts = {}) {
             throw new Error('صيغة الملف غير مدعومة لهذا التحويل');
           }
         } else if (kind === 'media') {
-          report({ file, note: targetId === 'mp3' ? 'استخراج الصوت MP3…' : 'تحويل إلى WAV…' });
+          const note = targetId === 'mp3' ? 'استخراج الصوت MP3…' : 'تحويل إلى WAV…';
+          report({ file, note });
           const outPath = destFor(path.dirname(file), baseName(file), TARGET_EXT[targetId]);
           const tmpOut = tempSibling(outPath);
           try {
-            await mediaToAudio(file, targetId, tmpOut);
+            await mediaToAudio(file, targetId, tmpOut, {
+              signal,
+              onPercent: (percent) => report({ file, note, percent }),
+            });
             await finalizeTempFile(tmpOut, outPath);
           } catch (err) {
             await fs.unlink(tmpOut).catch(() => {});
@@ -328,6 +351,7 @@ async function convert(filesInput, targetId, opts = {}) {
           throw new Error('صيغة الملف غير مدعومة — جرّب ZIP');
         }
       } catch (err) {
+        if (err && err.cancelled) throw err;
         logFileError('convert-file', err, file, { targetId });
         errors.push({ file, message: cleanError(err) });
       }
@@ -336,6 +360,9 @@ async function convert(filesInput, targetId, opts = {}) {
     }
 
     return { outputs, errors };
+  } catch (err) {
+    if (err && err.cancelled) err.outputs = outputs;
+    throw err;
   } finally {
     if (ownsTemp && jobTemp) await removeJobTemp(jobTemp);
   }

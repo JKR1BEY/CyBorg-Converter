@@ -1,0 +1,138 @@
+'use strict';
+
+/* تنظيف البقايا، مفاتيح التعديل العالقة، وعمليات التحويل الخارجية — npm run test:lifecycle */
+
+const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawn } = require('child_process');
+const { StagingRegistry, cleanupJobTemps } = require('../src/staging');
+const { ModifierTracker } = require('../src/modifiers');
+const { trackChild, killChildren } = require('../src/engine/children');
+const { FileProbe } = require('../src/fileprobe');
+const { EXPLORER_SELECTION_SCRIPT, parseSelectionOutput } = require('../src/selection');
+const { jsRuntimeArgs, ytdlpEnv, ytdlpPath } = require('../src/download');
+
+async function stagingTest(root) {
+  const reg = new StagingRegistry(path.join(root, 'staging.json'));
+  const make = (name) => {
+    const dir = path.join(root, name);
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, 'video.part'), 'x');
+    return dir;
+  };
+  const stale = make('.fctmp-dl-12-abc-0a1b2c3d');
+  const unlisted = make('.fctmp-dl-13-abc-0a1b2c3d');
+  const user = make('my videos');
+  reg.add(stale);
+  reg.add(user); // حتى لو السجل خربان ما منمسح مجلد مش إلنا
+  reg.add(path.join(root, '.fctmp-dl-14-abc-0a1b2c3d')); // مش موجود
+  assert.strictEqual(await reg.cleanup(), 1);
+  assert(!fs.existsSync(stale) && fs.existsSync(unlisted) && fs.existsSync(user));
+  assert.deepStrictEqual(reg.list(), []);
+
+  const live = make('.fctmp-dl-15-abc-0a1b2c3d');
+  reg.add(live);
+  reg.done(live);
+  assert.deepStrictEqual(reg.list(), [live], 'لسا موجود = بيضل مسجّل');
+  fs.rmSync(live, { recursive: true });
+  reg.done(live);
+  assert.deepStrictEqual(reg.list(), []);
+
+  const base = path.join(root, 'Temp');
+  fs.mkdirSync(path.join(base, 'job-aB12cd'), { recursive: true });
+  fs.mkdirSync(path.join(base, 'job-Zz99zz'));
+  fs.mkdirSync(path.join(base, 'something else'));
+  const old = new Date(Date.now() - 3 * 24 * 3600 * 1000);
+  fs.utimesSync(path.join(base, 'job-aB12cd'), old, old);
+  fs.utimesSync(path.join(base, 'something else'), old, old);
+  assert.strictEqual(await cleanupJobTemps(Date.now(), [base]), 1);
+  assert.deepStrictEqual(fs.readdirSync(base).sort(), ['job-Zz99zz', 'something else']);
+}
+
+function modifierTest() {
+  const shift = { shiftKey: true };
+  const m = new ModifierTracker();
+  m.key('Shift', true); // وضاع الـ keyup
+  let since = m.snapshot();
+  m.merge(shift);
+  assert.strictEqual(m.state(shift).shift, true);
+  m.reconcile(0, since);
+  m.merge(shift); // علم uiohook لسا عالق
+  assert.strictEqual(m.state(shift).shift, false, 'المفتاح العالق لازم ينتسى');
+  m.key('Shift', true);
+  assert.strictEqual(m.state({}).shift, true, 'ضغطة حقيقية بترجع تشتغل');
+
+  since = m.snapshot();
+  m.reconcile(4, since);
+  assert.strictEqual(m.state({}).shift, true, 'مضغوط فعلاً = ما منلمسه');
+
+  m.key('Shift', false);
+  since = m.snapshot();
+  m.key('Shift', true);
+  m.reconcile(0, since);
+  assert.strictEqual(m.state({}).shift, true, 'انضغط بعد السؤال = ما منلمسه');
+}
+
+async function childTest() {
+  const child = trackChild(spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' }));
+  const exited = new Promise((r) => child.once('exit', r));
+  killChildren();
+  await exited;
+}
+
+async function probeTest() {
+  const probe = new FileProbe();
+  probe.start();
+  try {
+    const t0 = Date.now();
+    while (!probe.ready && Date.now() - t0 < 25000) await new Promise((r) => setTimeout(r, 50));
+    assert(probe.ready, 'مساعد الفحص ما جهز');
+    const order = [];
+    const res = await probe.probe(1, 1, (mask) => order.push(mask));
+    assert(order.length === 1 && Number.isInteger(order[0]), 'حالة المفاتيح لازم توصل قبل النتيجة');
+    assert(typeof res === 'boolean', `نتيجة الفحص: ${res}`);
+  } finally {
+    probe.stop();
+  }
+}
+
+/** سكربت التحديد لازم يترجم ويخلص بدون أخطاء (بدون ما نعتمد على شو محدد حالياً) */
+function selectionTest() {
+  const out = require('child_process').execFileSync(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-Command', EXPLORER_SELECTION_SCRIPT],
+    { encoding: 'utf8', windowsHide: true }
+  );
+  assert(/FC_OK/.test(out), 'سكربت التحديد ما خلص');
+  assert.deepStrictEqual(parseSelectionOutput(out).errors, []);
+}
+
+/** yt-dlp لازم يتعرّف على ملف البرنامج كـ JavaScript runtime (رابط محلي مسكّر، بدون إنترنت) */
+function runtimeTest() {
+  const res = require('child_process').spawnSync(
+    ytdlpPath(),
+    ['--ignore-config', '--verbose', ...jsRuntimeArgs(), '--simulate', '--', 'http://127.0.0.1:9/x'],
+    { encoding: 'utf8', env: ytdlpEnv(), windowsHide: true }
+  );
+  assert(/JS runtimes: .*node-\d+/.test(res.stderr), 'yt-dlp ما لقى JavaScript runtime');
+}
+
+(async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'converter-lifecycle-'));
+  try {
+    await stagingTest(root);
+    modifierTest();
+    await childTest();
+    await probeTest();
+    selectionTest();
+    runtimeTest();
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+  console.log('✅ التنظيف والمفاتيح والعمليات الخارجية سليمة');
+})().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});

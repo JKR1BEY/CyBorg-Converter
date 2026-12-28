@@ -68,6 +68,7 @@ check('مفتاح وحيد بدون تعديل = اختصار صالح', () => {
   const sc = s.parseShortcut('k');
   assert.strictEqual(sc.canonical, 'K');
   assert.strictEqual(s.toElectronAccelerator('K'), 'K');
+  assert.strictEqual(s.toElectronAccelerator('Ctrl+Numpad5'), 'Control+num5');
   assert.strictEqual(s.formatShortcut('K'), 'K');
 });
 

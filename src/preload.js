@@ -106,6 +106,9 @@ contextBridge.exposeInMainWorld('api', {
   installUpdate() {
     ipcRenderer.send('update:install');
   },
+  openUpdatePage() {
+    ipcRenderer.send('update:open-page');
+  },
   onUpdateStatus(cb) {
     ipcRenderer.on('update:status', (_e, d) => cb(d));
   },

@@ -277,6 +277,7 @@ kbd {
 }
 
 .mark.ok { background: rgba(52, 211, 153, 0.14); border-color: rgba(52, 211, 153, 0.3); color: #4ade80; }
+.mark.warn { background: rgba(251, 191, 36, 0.12); border-color: rgba(251, 191, 36, 0.3); color: #fbbf24; }
 .mark.err { background: rgba(248, 113, 113, 0.14); border-color: rgba(248, 113, 113, 0.3); color: #f87171; }
 
 .card-text { min-width: 0; flex: 1; }
@@ -296,6 +297,14 @@ kbd {
   text-overflow: ellipsis;
   direction: ltr;
   text-align: right;
+}
+
+/* رسالة خطأ: لازم تنقرا كاملة، مش مقصوصة بنقط */
+.card-file.wrap {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  direction: rtl;
+  line-height: 1.5;
 }
 
 .card-meta {
@@ -334,8 +343,9 @@ kbd {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  max-height: 108px;
-  overflow: hidden;
+  max-height: 168px;
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 
 .list li {
@@ -364,6 +374,8 @@ kbd {
   flex: 0 0 auto;
 }
 
+.list li { flex: 0 0 auto; }
+.list li.reason .name { white-space: normal; overflow-wrap: anywhere; direction: rtl; line-height: 1.5; }
 .list li.warn { color: #fbbf24; background: rgba(251, 191, 36, 0.08); border-color: rgba(251, 191, 36, 0.18); }
 
 .card-actions {
