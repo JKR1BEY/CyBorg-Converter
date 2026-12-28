@@ -1,7 +1,6 @@
 'use strict';
 
 const grid = document.getElementById('grid');
-const counter = document.getElementById('counter');
 const errorBox = document.getElementById('error');
 const selectAllBtn = document.getElementById('selectAll');
 const clearAllBtn = document.getElementById('clearAll');
@@ -18,7 +17,6 @@ const shortcutConvertBtn = document.getElementById('shortcutConvert');
 const shortcutDownloadBtn = document.getElementById('shortcutDownload');
 const convertChangeBtn = document.getElementById('convertChange');
 const downloadChangeBtn = document.getElementById('downloadChange');
-const shortcutTipEl = document.getElementById('shortcutTip');
 const resetShortcutsBtn = document.getElementById('resetShortcuts');
 const resetOrderBtn = document.getElementById('resetOrder');
 const previewWheelBtn = document.getElementById('previewWheelBtn');
@@ -444,14 +442,6 @@ function refreshShortcutsUI() {
   downloadChangeBtn.textContent = recDownload ? 'إلغاء' : 'تغيير';
   convertChangeBtn.classList.toggle('is-recording', recConvert);
   downloadChangeBtn.classList.toggle('is-recording', recDownload);
-
-  if (recConvert) {
-    shortcutTipEl.textContent = 'سجّل الاختصار: أي مفتاح أو زر ماوس (وممكن بدون مفتاح تعديل) — Esc للإلغاء';
-  } else if (recDownload) {
-    shortcutTipEl.textContent = 'سجّل الاختصار: أي مفتاح أو زر ماوس (وممكن بدون مفتاح تعديل) — Esc للإلغاء';
-  } else {
-    shortcutTipEl.textContent = 'اضغط «تغيير» وسجّل أي مفتاح أو زر ماوس';
-  }
 }
 
 function modifierNameFromKey(key) {
@@ -855,11 +845,6 @@ document.addEventListener('keydown', (e) => {
 });
 
 function refresh() {
-  const n = enabled.size;
-  if (n === 0) counter.textContent = 'ما في صيغ مختارة';
-  else if (n === 1) counter.textContent = 'صيغة وحدة ظاهرة بالدولاب';
-  else if (n === 2) counter.textContent = 'صيغتين ظاهرتين بالدولاب';
-  else counter.textContent = `${n} صيغ ظاهرة بالدولاب`;
   saveBtn.disabled = saving || refreshing;
   clearAllBtn.disabled = saving || refreshing;
   selectAllBtn.disabled = saving || refreshing;
@@ -893,7 +878,6 @@ function render(items) {
           <span class="fmt-name">${esc(item.label)}</span>
           <span class="fmt-cat">${esc(CAT_LABEL[item.group] || 'ملف')}</span>
         </span>
-        ${item.desc ? `<span class="fmt-desc">${esc(item.desc)}</span>` : ''}
       </span>
       <span class="fmt-grip" aria-hidden="true"></span>`;
 
@@ -1009,7 +993,8 @@ saveBtn.addEventListener('click', async () => {
 
   saving = true;
   refresh();
-  saveBtn.textContent = 'عم نحفظ…';
+  saveBtn.classList.add('is-saving');
+  saveBtn.setAttribute('aria-busy', 'true');
   try {
     const payload = { formats: ids, order: formats.map((f) => f.id), shortcuts: { ...shortcuts } };
     const res = window.api.saveSettings
@@ -1026,7 +1011,8 @@ saveBtn.addEventListener('click', async () => {
     console.error(err);
   } finally {
     saving = false;
-    saveBtn.textContent = 'حفظ الإعدادات';
+    saveBtn.classList.remove('is-saving');
+    saveBtn.setAttribute('aria-busy', 'false');
     refresh();
   }
 });

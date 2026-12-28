@@ -221,7 +221,15 @@ function readPrefs() {
       return {
         cards: document.querySelectorAll('.fmt').length,
         checked: [...document.querySelectorAll('input[data-id]:checked')].map((i) => i.dataset.id),
-        counter: document.getElementById('counter').textContent,
+        hasCounter: !!document.getElementById('counter'),
+        hasOldNote: !!document.querySelector('p.note, .note'),
+        hasFmtDesc: !!document.querySelector('.fmt-desc'),
+        hasShortcutDesc: !!document.querySelector('.shortcut-desc'),
+        hasShortcutTip: !!document.getElementById('shortcutTip'),
+        saveIconOnly: (() => {
+          const btn = document.getElementById('save');
+          return !!(btn && btn.textContent.trim() === '' && btn.querySelector('svg') && btn.title && btn.getAttribute('aria-label'));
+        })(),
         innerHeight,
         innerWidth,
         scrollHeight: document.documentElement.scrollHeight,
@@ -261,6 +269,18 @@ function readPrefs() {
     })()`);
     assert(settingsUi.cards === 10, `نافذة الخيارات فيها 10 صيغ (${settingsUi.cards})`);
     assert(settingsUi.checked.join(',') === 'pdf,zip', `النافذة بتعرض المختار (${settingsUi.checked.join(',')})`);
+    assert(
+      !settingsUi.hasCounter && !settingsUi.hasOldNote && !settingsUi.hasFmtDesc &&
+        !settingsUi.hasShortcutDesc && !settingsUi.hasShortcutTip && settingsUi.saveIconOnly,
+      `واجهة الإعدادات نظيفة: بلا عدّاد/أوصاف/تلميحات وزر الحفظ أيقونة ✔ فقط (${JSON.stringify({
+        hasCounter: settingsUi.hasCounter,
+        hasOldNote: settingsUi.hasOldNote,
+        hasFmtDesc: settingsUi.hasFmtDesc,
+        hasShortcutDesc: settingsUi.hasShortcutDesc,
+        hasShortcutTip: settingsUi.hasShortcutTip,
+        saveIconOnly: settingsUi.saveIconOnly,
+      })})`
+    );
     assert(
       settingsUi.scrollHeight <= settingsUi.innerHeight + 1,
       `كل المحتوى ظاهر بدون تمرير (${settingsUi.scrollHeight} ≤ ${settingsUi.innerHeight})`

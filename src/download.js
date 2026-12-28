@@ -10,8 +10,14 @@
 const path = require('path');
 const fs = require('fs');
 const fsp = fs.promises;
+const crypto = require('crypto');
 const { spawn } = require('child_process');
-const { normalizePath, driveLabel, logError } = require('./paths');
+const {
+  normalizePath,
+  driveLabel,
+  logError,
+  finalizeTempFile,
+} = require('./paths');
 
 /** خيارات التنزيل اللي بتطلع بالدولاب — من الأعلى دقة للأقل */
 const DOWNLOAD_TARGETS = [
@@ -205,6 +211,31 @@ function buildArgs(targetId, outFile, opts = {}) {
   return args;
 }
 
+/**
+ * أوامر التنزيل الكاملة مع مجلد مؤقت على قرص الوجهة نفسه:
+ * home/temp/cache كلها داخل stagingDir عشان ما نلمس C: أبداً، والناتج
+ * النهائي بينتقل للاسم اللي اختاره المستخدم عبر finalizeTempFile.
+ */
+function buildDownloadArgs(targetId, outFile, opts = {}) {
+  const stagingDir = opts.stagingDir || '';
+  const stagePattern = outFile ? 'media.%(ext)s' : '%(title)s [%(id)s].%(ext)s';
+  const args = buildArgs(targetId, outFile, {
+    pattern: stagePattern,
+    ffmpegDir: opts.ffmpegDir,
+  });
+  if (stagingDir) {
+    args.push(
+      '--paths',
+      `home:${stagingDir}`,
+      '--paths',
+      `temp:${stagingDir}`,
+      '--cache-dir',
+      path.join(stagingDir, 'cache')
+    );
+  }
+  return args;
+}
+
 /** نقرأ آخر سطر خطأ ونحوّله لرسالة عربية مفهومة */
 function friendlyError(text) {
   const s = String(text || '');
@@ -226,6 +257,15 @@ function friendlyError(text) {
   if (/Unable to download webpage|getaddrinfo|ENOTFOUND|timed out|Connection|network/i.test(s)) {
     return 'ما قدرنا نوصل للإنترنت — تأكد من الاتصال وجرّب مرة تانية.';
   }
+  if (/No space left|ENOSPC|disk full|not enough space/i.test(s)) {
+    return 'مساحة القرص ما تكفي لحفظ الفيديو — فضِّ مساحة أو اختر قرصاً ثاني.';
+  }
+  if (/Permission denied|Access is denied|Errno 13|EACCES|EPERM|unable to open for writing|unable to create directory|Read-only file system/i.test(s)) {
+    return 'ما عندنا صلاحية نكتب في مجلد الحفظ — اختر مجلداً ثاني.';
+  }
+  if (/File name too long|Errno 36|path too long|Invalid argument|Errno 22/i.test(s)) {
+    return 'مسار الحفظ طويل أو غير صالح — اختر اسماً أو مجلداً أقصر.';
+  }
   if (/ffmpeg|ffprobe/i.test(s)) {
     return 'صار خطأ بمحرّك الصوت/الفيديو (ffmpeg) — جرّب جودة تانية.';
   }
@@ -236,6 +276,23 @@ function friendlyError(text) {
     .filter((l) => l && !/^\[download\]\s+\d/.test(l));
   const last = lines.length ? lines[lines.length - 1] : '';
   return last ? `تعذّر التنزيل: ${last}` : 'تعذّر التنزيل — جرّب مرة تانية.';
+}
+
+/** رسالة واضحة لأخطاء الحفظ/النقل على قرص الوجهة (صلاحيات، مساحة، مسار) */
+function saveErrorMessage(err, targetPath) {
+  const code = err && err.code;
+  const where = targetPath || '';
+  const drive = driveLabel(where);
+  if (code === 'ENOSPC' || code === 'EDQUOT') {
+    return `مساحة القرص ${drive || ''} ما تكفي لحفظ الفيديو — فضِّ مساحة أو اختر قرصاً ثاني.`.replace(/\s+/g, ' ');
+  }
+  if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') {
+    return `ما عندنا صلاحية نكتب في ${where} — اختر مجلداً ثاني.`;
+  }
+  if (code === 'ENOENT' || code === 'ENOTDIR') {
+    return `مجلد الحفظ مش موجود: ${where}`;
+  }
+  return `تعذّر حفظ الفيديو في ${where || drive}: ${(err && err.message) || err}`;
 }
 
 /** نقتل العملية وكل الأبناء (ffmpeg/ffprobe) على ويندوز — بدون أي انتظار متزامن */
@@ -267,12 +324,6 @@ function killProcessTree(child) {
     /* نكمّل بالطريقة العادية */
   }
   fallback();
-}
-
-/** مفتاح مسار موحّد للمقارنة على ويندوز (حروف كبيرة/صغيرة) */
-function pathKey(p) {
-  const resolved = path.resolve(String(p || ''));
-  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
 /**
@@ -317,7 +368,7 @@ function fetchTitle(url, { timeout = 45000, signal } = {}) {
       try {
         child = spawn(
           bin,
-          ['--no-playlist', '--no-warnings', '--skip-download', '--no-check-formats', '--print', '%(title)s', '--', url],
+          ['--no-playlist', '--no-warnings', '--no-cache-dir', '--skip-download', '--no-check-formats', '--print', '%(title)s', '--', url],
           { windowsHide: true, cwd: path.dirname(bin), env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUNBUFFERED: '1' } }
         );
       } catch (_) {
@@ -354,12 +405,7 @@ function downloadVideo({ url, outFile: outFileInput, outDir: outDirInput, target
 
     // توافق مع النداء القديم (مجلد بس)
     const destDir = outFile ? path.dirname(outFile) : outDir;
-    const pattern = outFile
-      ? patternFrom(outFile)
-      : outDir
-        ? path.join(escapePercent(outDir), '%(title)s [%(id)s].%(ext)s')
-        : '';
-    if (!pattern || !destDir) {
+    if (!destDir) {
       reject(new Error('ما اخترت وين ينحفظ الفيديو.'));
       return;
     }
@@ -374,8 +420,6 @@ function downloadVideo({ url, outFile: outFileInput, outDir: outDirInput, target
       return;
     }
 
-    const baseStem = outFile ? path.basename(outFile, path.extname(outFile)) : '';
-    const preexisting = new Set();
     let child = null;
     let stdout = '';
     let stderr = '';
@@ -391,51 +435,56 @@ function downloadVideo({ url, outFile: outFileInput, outDir: outDirInput, target
     let abortListener = null;
     let settled = false;
     let abortTimers = [];
+    // مجلد مؤقت على نفس قرص/مجلد الوجهة: كل كتابات yt-dlp/ffmpeg المؤقتة تصير هناك،
+    // وبعد اكتمال الملف ننقله ذرّياً (rename أو copy+verify+delete) للاسم النهائي.
+    let stagingDir = '';
+    let stageOut = '';
+    let stagingRemoved = false;
 
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
-    // إعادة محاولة الحذف بشكل غير متزامن — قتل العملية ممكن يخلي الملف مقفول لحظة
-    const unlinkWithRetry = async (full) => {
-      for (let attempt = 0; attempt <= 8; attempt += 1) {
+    const removeStaging = async () => {
+      if (!stagingDir || stagingRemoved) return;
+      const dir = stagingDir;
+      for (let attempt = 0; attempt <= 6; attempt += 1) {
         try {
-          await fsp.unlink(full);
-          return true;
+          await fsp.rm(dir, { recursive: true, force: true });
+          stagingRemoved = true;
+          return;
         } catch (err) {
-          if (err && err.code === 'ENOENT') return true;
-          if (attempt >= 8) return false;
-          await wait(60 + attempt * 20);
+          if (err && err.code === 'ENOENT') {
+            stagingRemoved = true;
+            return;
+          }
+          if (attempt >= 6) {
+            logError('yt-dlp-staging-cleanup', err, {
+              tool: bin,
+              path: dir,
+              drive: driveLabel(dir),
+              cwd: destDir,
+            });
+            return;
+          }
+          await wait(80 + attempt * 40);
         }
       }
-      return false;
     };
 
-    const cleanupArtifacts = async (keep) => {
-      if (!baseStem) return;
-      const keepKeys = new Set();
-      if (keep) for (const p of keep) keepKeys.add(pathKey(p));
-      let names = [];
-      try {
-        names = await fsp.readdir(destDir);
-      } catch (_) {
-        return;
+    /** المسار النهائي المقصود من ملف مؤقت أنشأه yt-dlp (نفس اسم/امتداد الوجهة) */
+    const finalTargetFor = (stagedPath) => {
+      const ext = path.extname(stagedPath) || (outFile ? path.extname(outFile) : '');
+      if (outFile) {
+        const stem = path.join(path.dirname(outFile), path.basename(outFile, path.extname(outFile)));
+        return stem + ext;
       }
-      const targets = [];
-      for (const name of names) {
-        if (!name.startsWith(baseStem + '.') || preexisting.has(name)) continue;
-        const full = path.join(destDir, name);
-        if (keepKeys.has(pathKey(full))) continue;
-        targets.push(full);
-      }
-      await Promise.all(
-        targets.map(async (full) => {
-          try {
-            const st = await fsp.stat(full);
-            if (st.isFile()) await unlinkWithRetry(full);
-          } catch (_) {
-            /* تجاهل */
-          }
-        })
-      );
+      return path.join(destDir, path.basename(stagedPath));
+    };
+
+    const setStageOutput = (raw) => {
+      const p = normalizePath(raw);
+      if (!p) return;
+      stageOut = p;
+      outFileDone = finalTargetFor(p);
     };
 
     const emit = () => {
@@ -456,7 +505,7 @@ function downloadVideo({ url, outFile: outFileInput, outDir: outDirInput, target
       }
       const fcOut = /^FC_OUT:(.*)$/.exec(line);
       if (fcOut) {
-        outFileDone = normalizePath(fcOut[1].trim());
+        setStageOutput(fcOut[1].trim());
         percent = 100;
         hasProgress = true;
         stage = 'done';
@@ -481,7 +530,7 @@ function downloadVideo({ url, outFile: outFileInput, outDir: outDirInput, target
       }
       const merge = /^\[Merger\]\s+Merging formats into\s+"?([^"]+)"?/.exec(line);
       if (merge) {
-        outFileDone = normalizePath(merge[1].trim());
+        setStageOutput(merge[1].trim());
         percent = 99;
         hasProgress = true;
         stage = 'merging';
@@ -493,7 +542,7 @@ function downloadVideo({ url, outFile: outFileInput, outDir: outDirInput, target
       }
       const destLine = /^\[(?:download|ExtractAudio)\]\s+Destination:\s+"?([^"]+)"?/.exec(line);
       if (destLine) {
-        outFileDone = normalizePath(destLine[1].trim());
+        setStageOutput(destLine[1].trim());
         if (/^\[ExtractAudio\]/.test(line)) {
           stage = 'converting';
           percent = 99;
@@ -577,7 +626,7 @@ function downloadVideo({ url, outFile: outFileInput, outDir: outDirInput, target
         clearAbortTimers();
         detachAbort();
         if (child) killProcessTree(child);
-        cleanupArtifacts().then(
+        removeStaging().then(
           () => reject(cancelError()),
           () => reject(cancelError())
         );
@@ -607,30 +656,43 @@ function downloadVideo({ url, outFile: outFileInput, outDir: outDirInput, target
           path: destDir,
           drive: driveLabel(destDir),
         });
-        reject(err);
+        reject(new Error(saveErrorMessage(err, destDir)));
         return;
-      }
-
-      // ناخد لقطة بالأسماء الموجودة قبل البدء عشان التنظيف ما يمسّ ملفات المستخدم القديمة
-      if (baseStem) {
-        try {
-          for (const name of await fsp.readdir(destDir)) {
-            if (name.startsWith(baseStem + '.')) preexisting.add(name);
-          }
-        } catch (_) {
-          /* تجاهل */
-        }
       }
       if (isAborted()) {
         reject(cancelError());
         return;
       }
 
-      const args = buildArgs(targetId, outFile, { pattern }).concat(['--', url]);
+      const token = `${process.pid}-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
+      stagingDir = path.join(destDir, `.fctmp-dl-${token}`);
+      try {
+        await fsp.mkdir(stagingDir, { recursive: true });
+      } catch (err) {
+        logError('yt-dlp-mkdir-staging', err, {
+          tool: bin,
+          path: stagingDir,
+          drive: driveLabel(stagingDir),
+          cwd: destDir,
+        });
+        stagingDir = '';
+        reject(new Error(saveErrorMessage(err, destDir)));
+        return;
+      }
+      if (isAborted()) {
+        await removeStaging();
+        reject(cancelError());
+        return;
+      }
+
+      // نستخدم اسمًا مؤقتًا بسيطًا داخل مجلد على قرص الوجهة؛ الاسم النهائي
+      // (عربي/مسافات/رموز/طويل) ينكتب بالنقل الذرّي بعد اكتمال التنزيل.
+      const args = buildDownloadArgs(targetId, outFile, { stagingDir });
+      args.push('--', url);
       try {
         child = spawn(bin, args, {
           windowsHide: true,
-          cwd: destDir,
+          cwd: stagingDir,
           env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUNBUFFERED: '1' },
         });
       } catch (err) {
@@ -638,9 +700,12 @@ function downloadVideo({ url, outFile: outFileInput, outDir: outDirInput, target
           tool: bin,
           path: outFile || destDir,
           drive: driveLabel(outFile || destDir),
-          cwd: destDir,
+          cwd: stagingDir,
+          staging: stagingDir,
+          args: args.join(' '),
         });
-        reject(err);
+        await removeStaging();
+        reject(new Error(`ما قدرنا نشغّل أداة التنزيل: ${(err && err.message) || err}`));
         return;
       }
 
@@ -655,7 +720,7 @@ function downloadVideo({ url, outFile: outFileInput, outDir: outDirInput, target
 
       child.on('error', (err) => {
         finalize(async () => {
-          await cleanupArtifacts();
+          await removeStaging();
           if (isAborted()) {
             reject(cancelError());
             return;
@@ -665,7 +730,8 @@ function downloadVideo({ url, outFile: outFileInput, outDir: outDirInput, target
             tool: bin,
             path: outFile || destDir,
             drive: driveLabel(outFile || destDir),
-            cwd: destDir,
+            cwd: stagingDir || destDir,
+            staging: stagingDir,
           });
           reject(outErr);
         });
@@ -674,12 +740,12 @@ function downloadVideo({ url, outFile: outFileInput, outDir: outDirInput, target
       child.on('close', (code) => {
         finalize(async () => {
           if (isAborted()) {
-            await cleanupArtifacts();
+            await removeStaging();
             reject(cancelError());
             return;
           }
           if (code !== 0) {
-            await cleanupArtifacts();
+            await removeStaging();
             const message = friendlyError(stderr || stdout);
             const outErr = new Error(message);
             outErr.exitCode = typeof code === 'number' ? code : -1;
@@ -687,7 +753,8 @@ function downloadVideo({ url, outFile: outFileInput, outDir: outDirInput, target
               tool: bin,
               path: outFile || destDir,
               drive: driveLabel(outFile || destDir),
-              cwd: destDir,
+              cwd: stagingDir || destDir,
+              staging: stagingDir,
               exitCode: typeof code === 'number' ? code : -1,
               stderr: (stderr || stdout || '').slice(-1200),
             });
@@ -695,43 +762,49 @@ function downloadVideo({ url, outFile: outFileInput, outDir: outDirInput, target
             return;
           }
 
-          if (outFileDone) {
+          // نتحقق إن الناتج المؤقت موجود فعلاً وبحجم غير صفري قبل النقل النهائي
+          if (stageOut) {
             try {
-              await fsp.access(outFileDone);
+              const st = await fsp.stat(stageOut);
+              if (!st.isFile() || st.size <= 0) stageOut = '';
             } catch (_) {
-              outFileDone = '';
+              stageOut = '';
             }
           }
-          if (!outFileDone) {
-            // احتياط: نلاقي أحدث ملف بمجلد الحفظ
+          if (!stageOut) {
+            // احتياط: نلاقي أحدث ملف داخل المجلد المؤقت (نتجاهل الأجزاء/cache)
             try {
-              const names = await fsp.readdir(destDir);
+              const names = await fsp.readdir(stagingDir);
               const candidates = [];
               for (const name of names) {
-                if (/\.(part|ytdl|temp)$/i.test(name)) continue;
-                const p = path.join(destDir, name);
+                if (name === 'cache' || /\.(part|ytdl|temp)$/i.test(name)) continue;
+                const p = path.join(stagingDir, name);
                 try {
                   const st = await fsp.stat(p);
-                  if (st.isFile()) candidates.push({ p, m: st.mtimeMs });
+                  if (st.isFile() && st.size > 0) candidates.push({ p, m: st.mtimeMs });
                 } catch (_) {
                   /* تجاهل */
                 }
               }
               candidates.sort((a, b) => b.m - a.m);
-              if (candidates.length) outFileDone = candidates[0].p;
+              if (candidates.length) {
+                stageOut = candidates[0].p;
+                outFileDone = finalTargetFor(stageOut);
+              }
             } catch (_) {
               /* تجاهل */
             }
           }
 
-          if (!outFileDone) {
-            await cleanupArtifacts();
+          if (!stageOut) {
+            await removeStaging();
             const outErr = new Error('التنزيل خلص بس ما لقينا الملف — جرّب مجلد ثاني.');
             logError('yt-dlp-no-output', outErr, {
               tool: bin,
               path: outFile || destDir,
               drive: driveLabel(outFile || destDir),
-              cwd: destDir,
+              cwd: stagingDir || destDir,
+              staging: stagingDir,
               exitCode: code,
               stderr: (stderr || stdout || '').slice(-800),
             });
@@ -739,17 +812,43 @@ function downloadVideo({ url, outFile: outFileInput, outDir: outDirInput, target
             return;
           }
 
-          // ننضّف بقايا الأجزاء المؤقتة بس نترك الناتج النهائي
-          await cleanupArtifacts([outFileDone]);
-          resolve({ outputs: [outFileDone], title: title || path.basename(outFileDone) });
+          const finalTarget = finalTargetFor(stageOut);
+          let finalPath = '';
+          try {
+            // نقل ذرّي على نفس القرص: rename، وإذا فشل copy + تحقق + حذف المصدر
+            finalPath = await finalizeTempFile(stageOut, finalTarget);
+          } catch (err) {
+            logError('yt-dlp-finalize', err, {
+              tool: bin,
+              path: finalTarget,
+              drive: driveLabel(finalTarget),
+              cwd: stagingDir || destDir,
+              staging: stagingDir,
+              source: stageOut,
+              exitCode: code,
+              stderr: (stderr || stdout || '').slice(-800),
+            });
+            await removeStaging();
+            const outErr = new Error(saveErrorMessage(err, finalTarget));
+            outErr.exitCode = typeof code === 'number' ? code : -1;
+            outErr.cause = err;
+            reject(outErr);
+            return;
+          }
+
+          await removeStaging();
+          outFileDone = finalPath;
+          resolve({ outputs: [finalPath], title: title || path.basename(finalPath) });
         });
       });
     })().catch((err) => {
-      try {
-        reject(err);
-      } catch (_) {
-        /* تجاهل */
-      }
+      removeStaging().finally(() => {
+        try {
+          reject(err);
+        } catch (_) {
+          /* تجاهل */
+        }
+      });
     });
   });
 }
@@ -765,7 +864,9 @@ module.exports = {
   formatSelector,
   patternFrom,
   buildArgs,
+  buildDownloadArgs,
   friendlyError,
+  saveErrorMessage,
   fetchTitle,
   downloadVideo,
   killProcessTree,

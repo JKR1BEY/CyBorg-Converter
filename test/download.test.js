@@ -19,10 +19,51 @@ const {
   formatSelector,
   patternFrom,
   buildArgs,
+  buildDownloadArgs,
   friendlyError,
+  saveErrorMessage,
   downloadVideo,
   ytdlpPath,
 } = require('../src/download');
+
+/** أول قرص غير C: قابل للكتابة (مثل D: أو E:) — يمكن فرضه بـ FC_TEST_DRIVE */
+function pickDrive() {
+  const forced = process.env.FC_TEST_DRIVE;
+  const letters = forced ? [forced.replace(/:.*$/, '').toUpperCase()] : ['D', 'E', 'F', 'G'];
+  for (const letter of letters) {
+    if (letter === 'C') continue;
+    const root = `${letter}:\\`;
+    try {
+      if (!fs.existsSync(root)) continue;
+      const probe = fs.mkdtempSync(path.join(root, 'fc-dl-probe-'));
+      fs.rmSync(probe, { recursive: true, force: true });
+      return root;
+    } catch (_) {
+      /* جرّب القرص التالي */
+    }
+  }
+  return null;
+}
+
+/** هل بقي أي مجلد/ملف مؤقت تابع للتنزيل أو الكاش؟ */
+function hasStagingResidue(dir) {
+  if (!fs.existsSync(dir)) return false;
+  const stack = [dir];
+  while (stack.length) {
+    const cur = stack.pop();
+    let entries = [];
+    try {
+      entries = fs.readdirSync(cur, { withFileTypes: true });
+    } catch (_) {
+      continue;
+    }
+    for (const ent of entries) {
+      if (ent.name.startsWith('.fctmp-dl-') || ent.name === 'cache') return true;
+      if (ent.isDirectory()) stack.push(path.join(cur, ent.name));
+    }
+  }
+  return false;
+}
 
 let failures = 0;
 function assert(cond, label) {
@@ -99,6 +140,32 @@ async function main() {
     'تهريب علامة % في اسم الملف'
   );
   assert(patternFrom('C:\\Videos\\v.mp4') === 'C:\\Videos\\v.%(ext)s', 'نمط الملف العادي');
+
+  // مسار تخزين مؤقت على نفس قرص الوجهة (بدون أي مسار ثابت على C:)
+  const stage720 = 'D:\\مجلد التحميل مع مسافات\\.fctmp-dl-test';
+  const stageArgs = buildDownloadArgs('video720', 'D:\\مجلد التحميل مع مسافات\\فيديو 100%.mp4', {
+    stagingDir: stage720,
+    ffmpegDir: 'C:\\ff',
+  });
+  assert(
+    stageArgs.indexOf('media.%(ext)s') >= 0 &&
+      !stageArgs.some((a) => /فيديو 100%|100%%/.test(a)),
+    'اسم الملف النهائي (عربي/رموز/%) ما ينمرّر مباشرة لـ yt-dlp'
+  );
+  const pathFlags = stageArgs.reduce((acc, a, i) => (a === '--paths' ? acc.concat(stageArgs[i + 1]) : acc), []);
+  assert(
+    pathFlags.includes(`home:${stage720}`) && pathFlags.includes(`temp:${stage720}`),
+    'كل مسارات yt-dlp (home/temp) داخل مجلد مؤقت على قرص الوجهة'
+  );
+  assert(
+    stageArgs[stageArgs.indexOf('--cache-dir') + 1] === path.join(stage720, 'cache'),
+    'كاش yt-dlp على قرص الوجهة بدل C:'
+  );
+  assert(
+    stageArgs.indexOf('--no-playlist') >= 0 &&
+      stageArgs[stageArgs.indexOf('-o') + 1] === 'media.%(ext)s',
+    'الناتج المؤقت باسم بسيط داخل مجلد الوجهة'
+  );
   assert(DOWNLOAD_TARGETS.length === 6, `6 خيارات تنزيل (${DOWNLOAD_TARGETS.length})`);
   assert(
     DOWNLOAD_TARGETS.map((t) => t.id).join(',') ===
@@ -122,6 +189,22 @@ async function main() {
     /جودة/.test(friendlyError('ERROR: Requested format is not available')),
     'رسالة جودة غير متاحة'
   );
+  assert(
+    /مساحة القرص/.test(friendlyError('ERROR: ffmpeg: No space left on device')),
+    'رسالة مساحة القرص حتى لو ذكر الخطأ ffmpeg'
+  );
+  assert(
+    /صلاحية/.test(friendlyError('ERROR: unable to open for writing: Permission denied')),
+    'رسالة صلاحية الكتابة'
+  );
+  assert(
+    /طويل|غير صالح/.test(friendlyError('ERROR: File name too long')),
+    'رسالة المسار الطويل'
+  );
+  const enospc = saveErrorMessage(Object.assign(new Error('no space'), { code: 'ENOSPC' }), 'D:\\Videos\\x.mp4');
+  assert(/D:/.test(enospc) && /مساحة القرص/.test(enospc), 'رسالة خطأ الحفظ توضّح القرص (D:)');
+  const eacces = saveErrorMessage(Object.assign(new Error('denied'), { code: 'EACCES' }), 'E:\\مجلد\\x.mp4');
+  assert(/E:\\مجلد/.test(eacces) && /صلاحية/.test(eacces), 'رسالة خطأ الحفظ توضّح المسار عند انعدام الصلاحية');
 
   /* --------------------- تنزيل حقيقي من سيرفر محلي --------------------- */
 
@@ -247,9 +330,133 @@ async function main() {
       }
       assert(!!cancelErr && /إلغاء/.test(String(cancelErr.message)), `الإلغاء رجّع خطأ إلغاء (${cancelErr && cancelErr.message})`);
       assert(cancelElapsed < 10000, `الإلغاء كان سريع (${cancelElapsed}ms)`);
-      const leftovers = fs.readdirSync(cancelDir).filter((n) => n.startsWith('clip.') && n !== 'clip.keep.txt');
+      const cancelList = fs.readdirSync(cancelDir);
+      const leftovers = cancelList.filter((n) => n.startsWith('clip.') && n !== 'clip.keep.txt');
       assert(leftovers.length === 0, `ما في ملفات ناقصة بعد الإلغاء (${leftovers.join(', ') || 'نظيف'})`);
+      assert(!hasStagingResidue(cancelDir), 'المجلد المؤقت للتنزيل انحذف بعد الإلغاء');
       assert(fs.existsSync(keepFile), 'الملفات القديمة بنفس البادئة ما انلمست');
+
+      /* ------------------- تنزيل حقيقي على قرص غير C: ------------------- */
+      console.log('\nتنزيل على قرص غير C: (مسافات/عربي/رموز/اسم طويل):');
+      const driveRoot = pickDrive();
+      if (!driveRoot) {
+        console.log('  تخطّي: ما في قرص غير C: قابل للكتابة');
+      } else {
+        console.log(`  القرص المستعمل: ${driveRoot}`);
+        const driveTmp = path.join(driveRoot, `fc-dl-drive-${process.pid}-${Date.now().toString(36)}`);
+        const driveServer = http.createServer((req, res) => {
+          if (!/\.mp4(\?|$)/.test(req.url) || /missing/.test(req.url)) {
+            res.writeHead(404).end();
+            return;
+          }
+          const data = fs.readFileSync(src);
+          res.writeHead(200, { 'content-type': 'video/mp4', 'content-length': data.length });
+          res.end(data);
+        });
+        await new Promise((r) => driveServer.listen(0, '127.0.0.1', r));
+        const driveUrl = `http://127.0.0.1:${driveServer.address().port}/sample.mp4`;
+        try {
+          // 1) اسم ملف فيه عربي ومسافات وأقواس ورموز و%
+          const dir1 = path.join(driveTmp, 'مجلد التحميل مع مسافات');
+          const wanted = path.join(dir1, "فيديو تجربة (1) 100% 'اقتباس'.mp4");
+          let pct = 0;
+          const r1 = await downloadVideo({
+            url: driveUrl,
+            outFile: wanted,
+            targetId: 'video',
+            onProgress: (p) => {
+              if (p && p.percent) pct = p.percent;
+            },
+          });
+          const f1 = r1.outputs[0];
+          assert(
+            path.resolve(f1).toLowerCase() === path.resolve(wanted).toLowerCase() &&
+              fs.existsSync(f1) &&
+              fs.statSync(f1).size > 0,
+            `نزل بالاسم النهائي على ${driveRoot} (${path.basename(f1)})`
+          );
+          assert(pct >= 100, `تقدّم التنزيل وصل 100% (${Math.round(pct)}%)`);
+          const left1 = fs.readdirSync(dir1);
+          assert(
+            left1.length === 1 && left1[0] === path.basename(wanted) && !hasStagingResidue(dir1),
+            `ما في بقايا مؤقتة أو كاش على ${driveRoot} (${left1.join(', ')})`
+          );
+
+          // 2) اسم ملف طويل
+          const longName = `${'A'.repeat(120)}.mp4`;
+          const dir2 = path.join(driveTmp, 'اسم طويل');
+          const r2 = await downloadVideo({
+            url: driveUrl,
+            outFile: path.join(dir2, longName),
+            targetId: 'video',
+          });
+          assert(
+            fs.existsSync(r2.outputs[0]) &&
+              path.basename(r2.outputs[0]) === longName &&
+              !hasStagingResidue(dir2),
+            'اسم ملف طويل ينحفظ صح على القرص غير C:'
+          );
+
+          // 3) وضع المجلد (outDir) في مجلد عربي
+          const dir3 = path.join(driveTmp, 'مجلد فيديو عربي');
+          const r3 = await downloadVideo({ url: driveUrl, outDir: dir3, targetId: 'video' });
+          const f3 = r3.outputs[0];
+          assert(
+            /\.mp4$/i.test(f3) &&
+              f3.toLowerCase().startsWith(dir3.toLowerCase()) &&
+              fs.existsSync(f3) &&
+              fs.statSync(f3).size > 0,
+            `وضع المجلد على ${driveRoot} ينزل الفيديو داخل المجلد (${path.basename(f3)})`
+          );
+          assert(!hasStagingResidue(dir3), 'وضع المجلد ما يخلّي بقايا مؤقتة');
+
+          // 4) مسار حفظ غير صالح (المسار ملف مو مجلد) → رسالة واضحة فيها القرص
+          const blocker = path.join(driveTmp, 'ملف-مو-مجلد');
+          fs.writeFileSync(blocker, 'x');
+          let badErr = null;
+          try {
+            await downloadVideo({
+              url: driveUrl,
+              outFile: path.join(blocker, 'x.mp4'),
+              targetId: 'video',
+            });
+          } catch (err) {
+            badErr = err;
+          }
+          assert(
+            !!badErr &&
+              /تعذّر حفظ|مجلد الحفظ/.test(String(badErr.message)) &&
+              String(badErr.message).includes(driveRoot),
+            `رسالة خطأ واضحة عند مسار حفظ غير صالح (${badErr && badErr.message})`
+          );
+
+          // 5) فشل 404 على القرص غير C: → رسالة مفهومة وبدون بقايا
+          const dir5 = path.join(driveTmp, 'فشل 404');
+          let err404 = null;
+          try {
+            await downloadVideo({
+              url: `http://127.0.0.1:${driveServer.address().port}/missing.mp4`,
+              outFile: path.join(dir5, 'x.mp4'),
+              targetId: 'video',
+            });
+          } catch (err) {
+            err404 = err;
+          }
+          assert(
+            !!err404 && /404|تعذّر/.test(String(err404.message)) && !hasStagingResidue(dir5),
+            `فشل 404 على ${driveRoot} برسالة مفهومة وبدون بقايا (${err404 && err404.message})`
+          );
+        } catch (err) {
+          assert(false, `اختبار القرص غير C: فشل: ${(err && err.message) || err}`);
+        } finally {
+          driveServer.close();
+          try {
+            fs.rmSync(driveTmp, { recursive: true, force: true });
+          } catch (_) {
+            /* تجاهل */
+          }
+        }
+      }
     }
 
     try {

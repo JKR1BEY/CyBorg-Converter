@@ -12,22 +12,6 @@
 <body>
   <header class="titlebar" id="titlebar">
     <div class="titlebar-left">
-      <button type="button" class="icon-btn refresh-btn" id="refresh"
-              title="إعادة قراءة الإعدادات المحفوظة" aria-label="إعادة قراءة الإعدادات المحفوظة">
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M20 11a8.1 8.1 0 0 0-15.5-2.5L3 10" />
-          <path d="M3 4v6h6" />
-          <path d="M4 13a8.1 8.1 0 0 0 15.5 2.5L21 14" />
-          <path d="M21 20v-6h-6" />
-        </svg>
-      </button>
-      <div class="update-pill" id="updatePill" data-phase="idle" role="group" aria-label="تحديث البرنامج" title="تحديث البرنامج">
-        <span class="pill-version" id="appVersion">…</span>
-        <span class="pill-dot" aria-hidden="true">•</span>
-        <button type="button" class="pill-action" id="updateBtn">فحص التحديثات</button>
-        <span class="update-bar" id="updateBar" hidden aria-hidden="true"><i id="updateFill"></i></span>
-        <span class="sr-only" id="updateStatus" role="status" aria-live="polite"></span>
-      </div>
       <div class="titlebar-brand">
         <span class="titlebar-logo" aria-hidden="true"></span>
         <span class="titlebar-name">الإعدادات — محوّل الملفات</span>
@@ -50,13 +34,30 @@
       <div class="head-text">
         <h1>الإعدادات</h1>
       </div>
+      <div class="head-tools" id="headTools">
+        <button type="button" class="icon-btn refresh-btn" id="refresh"
+                title="إعادة قراءة الإعدادات المحفوظة" aria-label="إعادة قراءة الإعدادات المحفوظة">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M20 11a8.1 8.1 0 0 0-15.5-2.5L3 10" />
+            <path d="M3 4v6h6" />
+            <path d="M4 13a8.1 8.1 0 0 0 15.5 2.5L21 14" />
+            <path d="M21 20v-6h-6" />
+          </svg>
+        </button>
+        <div class="update-pill" id="updatePill" data-phase="idle" role="group" aria-label="تحديث البرنامج" title="تحديث البرنامج">
+          <span class="pill-version" id="appVersion">…</span>
+          <span class="pill-dot" aria-hidden="true">•</span>
+          <button type="button" class="pill-action" id="updateBtn">فحص التحديثات</button>
+          <span class="update-bar" id="updateBar" hidden aria-hidden="true"><i id="updateFill"></i></span>
+          <span class="sr-only" id="updateStatus" role="status" aria-live="polite"></span>
+        </div>
+      </div>
     </header>
 
     <section class="panel" aria-label="صيغ الدولاب">
       <div class="panel-top">
         <span class="panel-title">الصيغ المتاحة</span>
         <div class="panel-head-actions">
-          <span class="counter" id="counter">…</span>
           <button type="button" class="btn ghost order-reset" id="resetOrder"
                   title="إرجاع ترتيب الصيغ للترتيب الافتراضي">ترتيب افتراضي</button>
           <button type="button" class="btn ghost eye-btn" id="previewWheelBtn"
@@ -73,16 +74,10 @@
       </div>
     </section>
 
-    <p class="note">
-      علّم على الصيغة لإضافتها، وشيل العلامة لتحذفها من الدولاب، واسحب البطاقة لترتيب ظهورها، أو افتح معاينة الدولاب الكامل من أيقونة العين.
-      لازم تضل صيغة وحدة على الأقل.
-    </p>
-
     <section class="panel shortcuts-panel" aria-label="تخصيص الاختصارات">
       <div class="panel-top">
         <span class="panel-title">الاختصارات</span>
         <div class="shortcut-head-actions">
-          <span class="shortcut-tip" id="shortcutTip">اضغط «تغيير» وسجّل الاختصار</span>
           <button type="button" class="btn ghost shortcut-reset" id="resetShortcuts"
                   title="إرجاع الاختصارات الافتراضية">الافتراضي</button>
         </div>
@@ -91,7 +86,6 @@
         <div class="shortcut-row" data-action="convert">
           <div class="shortcut-info">
             <span class="shortcut-name">تحويل الملفات</span>
-            <span class="shortcut-desc">اسحب ملفًا واستعمل الاختصار لفتح الدولاب</span>
           </div>
           <div class="shortcut-controls">
             <button type="button" class="shortcut-value" id="shortcutConvert"
@@ -103,7 +97,6 @@
         <div class="shortcut-row" data-action="download">
           <div class="shortcut-info">
             <span class="shortcut-name">تحميل الفيديوهات</span>
-            <span class="shortcut-desc">اضغط الاختصار لفتح دولاب تنزيل الفيديو</span>
           </div>
           <div class="shortcut-controls">
             <button type="button" class="shortcut-value" id="shortcutDownload"
@@ -124,7 +117,10 @@
       </div>
       <div class="actions">
         <button type="button" class="btn" id="cancel">إلغاء</button>
-        <button type="button" class="btn primary" id="save">حفظ الإعدادات</button>
+        <button type="button" class="btn primary save-btn" id="save"
+                title="حفظ الإعدادات" aria-label="حفظ الإعدادات">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5" /></svg>
+        </button>
       </div>
     </footer>
   </div>

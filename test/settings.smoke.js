@@ -127,9 +127,31 @@ function assert(cond, label) {
       cards: document.querySelectorAll('.fmt').length,
       names: [...document.querySelectorAll('.fmt-name')].map((n) => n.textContent),
       checked: [...document.querySelectorAll('input[data-id]:checked')].map((i) => i.dataset.id),
-      counter: document.getElementById('counter').textContent,
+      hasCounter: !!document.getElementById('counter'),
+      hasOldNote: !!document.querySelector('p.note, .note'),
+      hasFmtDesc: !!document.querySelector('.fmt-desc'),
+      hasShortcutDesc: !!document.querySelector('.shortcut-desc'),
+      hasShortcutTip: !!document.getElementById('shortcutTip'),
       errorHidden: document.getElementById('error').hidden,
-      saveText: document.getElementById('save').textContent,
+      save: (() => {
+        const btn = document.getElementById('save');
+        if (!btn) return null;
+        const r = btn.getBoundingClientRect();
+        const svg = btn.querySelector('svg');
+        const sr = svg ? svg.getBoundingClientRect() : null;
+        return {
+          tag: btn.tagName,
+          text: btn.textContent.trim(),
+          hasSvg: !!svg && sr && sr.width > 6 && sr.height > 6,
+          svgWidth: sr ? Math.round(sr.width) : 0,
+          svgHeight: sr ? Math.round(sr.height) : 0,
+          title: btn.title,
+          aria: btn.getAttribute('aria-label') || '',
+          width: Math.round(r.width),
+          height: Math.round(r.height),
+          inFooter: !!btn.closest('.foot'),
+        };
+      })(),
       refresh: (() => {
         const btn = document.getElementById('refresh');
         if (!btn) return null;
@@ -140,7 +162,10 @@ function assert(cond, label) {
           tag: btn.tagName,
           text: btn.textContent.trim(),
           hasSvg: !!svg && sr && sr.width > 6 && sr.height > 6,
-          inTitlebar: !!btn.closest('.titlebar-left'),
+          inTitlebar: !!btn.closest('.titlebar'),
+          inTitlebarLeft: !!btn.closest('.titlebar-left'),
+          inHead: !!btn.closest('.head'),
+          inHeadTools: !!btn.closest('.head-tools'),
           beforePill: !!(btn.nextElementSibling && btn.nextElementSibling.id === 'updatePill'),
           width: Math.round(r.width),
           height: Math.round(r.height),
@@ -172,18 +197,8 @@ function assert(cond, label) {
         const left = tb.querySelector('.titlebar-left');
         const brand = tb.querySelector('.titlebar-brand');
         const controls = tb.querySelector('.titlebar-controls');
-        const refresh = document.getElementById('refresh');
-        const pill = document.getElementById('updatePill');
-        const version = document.getElementById('appVersion');
-        const updateButton = document.getElementById('updateBtn');
-        const rr = refresh ? refresh.getBoundingClientRect() : null;
-        const pr = pill ? pill.getBoundingClientRect() : null;
-        const vr = version ? version.getBoundingClientRect() : null;
-        const ur = updateButton ? updateButton.getBoundingClientRect() : null;
         const brandRect = brand ? brand.getBoundingClientRect() : null;
         const controlsRect = controls ? controls.getBoundingClientRect() : null;
-        const inside = (a, b) => !!(a && b && a.left >= b.left - 1 && a.right <= b.right + 1 &&
-          a.top >= b.top - 1 && a.bottom <= b.bottom + 1);
         const noDrag = (el) => (el ? (getComputedStyle(el).webkitAppRegion || getComputedStyle(el).getPropertyValue('-webkit-app-region')) : '');
         return {
           top: Math.round(r.top),
@@ -205,21 +220,53 @@ function assert(cond, label) {
           }),
           left: {
             hasLeft: !!left,
-            refreshNoDrag: noDrag(refresh),
-            pillNoDrag: noDrag(pill),
-            refreshInsideLeft: !!(left && refresh && left.contains(refresh)),
-            pillInsideLeft: !!(left && pill && left.contains(pill)),
-            refreshInsideBar: inside(rr, r),
-            pillInsideBar: inside(pr, r),
-            refreshBeforePill: !!(rr && pr && rr.right <= pr.left + 1),
-            pillContainsVersion: !!(pr && vr && inside(vr, pr)),
-            pillContainsButton: !!(pr && ur && inside(ur, pr)),
-            pillHeight: pr ? Math.round(pr.height) : 0,
-            refreshRound: refresh ? parseFloat(getComputedStyle(refresh).borderRadius) >= (rr ? rr.width / 2 - 1 : 999) : false,
             brandVisible: !!(brandRect && brandRect.width > 40 && brandRect.height > 8),
             brandNoOverlap: !!(brandRect && controlsRect && brandRect.right <= controlsRect.left + 1),
             leftNoOverflow: !!(left && left.scrollWidth <= left.clientWidth + 1),
           },
+        };
+      })(),
+      innerHead: (() => {
+        const tb = document.getElementById('titlebar');
+        const head = document.querySelector('.head');
+        const tools = document.getElementById('headTools');
+        const brand = tb ? tb.querySelector('.titlebar-brand') : null;
+        const refresh = document.getElementById('refresh');
+        const pill = document.getElementById('updatePill');
+        const version = document.getElementById('appVersion');
+        const updateButton = document.getElementById('updateBtn');
+        if (!head || !tools || !refresh || !pill) return null;
+        const tr = tb ? tb.getBoundingClientRect() : null;
+        const hr = head.getBoundingClientRect();
+        const wr = tools.getBoundingClientRect();
+        const rr = refresh.getBoundingClientRect();
+        const pr = pill.getBoundingClientRect();
+        const vr = version ? version.getBoundingClientRect() : null;
+        const ur = updateButton ? updateButton.getBoundingClientRect() : null;
+        const inside = (a, b) => !!(a && b && a.left >= b.left - 1 && a.right <= b.right + 1 &&
+          a.top >= b.top - 1 && a.bottom <= b.bottom + 1);
+        const noDrag = (el) => (el ? (getComputedStyle(el).webkitAppRegion || getComputedStyle(el).getPropertyValue('-webkit-app-region')) : '');
+        return {
+          hasHead: true,
+          hasTools: true,
+          toolsInHead: !!tools.closest('.head') && inside(wr, hr),
+          toolsBelowTitlebar: !!(tr && wr.top >= tr.bottom - 1),
+          refreshInsideTools: !!(tools.contains(refresh) && inside(rr, wr)),
+          pillInsideTools: !!(tools.contains(pill) && inside(pr, wr)),
+          refreshInsideHead: inside(rr, hr),
+          pillInsideHead: inside(pr, hr),
+          refreshBeforePill: rr.right <= pr.left + 1,
+          refreshNotInTitlebar: !refresh.closest('.titlebar'),
+          pillNotInTitlebar: !pill.closest('.titlebar'),
+          refreshNoDrag: noDrag(refresh) !== 'drag',
+          pillNoDrag: noDrag(pill) !== 'drag',
+          refreshRound: parseFloat(getComputedStyle(refresh).borderRadius) >= rr.width / 2 - 1,
+          pillContainsVersion: !!(vr && inside(vr, pr)),
+          pillContainsButton: !!(ur && inside(ur, pr)),
+          pillHeight: Math.round(pr.height),
+          headNoOverflow: hr.left >= -1 && hr.right <= innerWidth + 1 && wr.right <= hr.right + 1,
+          brandStillInTitlebar: !!(brand && brand.closest('.titlebar-left')),
+          brandNotInTools: !tools.contains(brand),
         };
       })(),
       wheelPreview: (() => {
@@ -329,44 +376,74 @@ function assert(cond, label) {
     `أيقونة العين بأعلى يسار الترويسة والدولاب المصغّر انحذف (${JSON.stringify(initial.wheelPreview)})`
   );
   assert(initial.subtitle === '', 'ما في كلام تحت كلمة الإعدادات');
-  assert(initial.descCount === 10, `كل صيغة إلها وصف (${initial.descCount})`);
-  assert(!initial.oldDlNote, 'شريط التنزيل القديم (note.dl) انحذف');
+  assert(initial.descCount === 0 && !initial.hasFmtDesc, `أوصاف بطاقات الصيغ انشالت (${initial.descCount})`);
+  assert(!initial.hasOldNote && !initial.oldDlNote, 'الفقرة الإرشادية الطويلة تحت الصيغ انشالت');
   assert(initial.shortcutRows === 2, `قسم الاختصارات فيه صفين (${initial.shortcutRows})`);
+  assert(!initial.hasShortcutDesc && !initial.hasShortcutTip, 'أوصاف الاختصارات وتلميح «اضغط تغيير» انشالوا');
+  assert(!initial.hasCounter, 'عدّاد «صيغ ظاهرة بالدولاب» انشال من ترويسة الصيغ');
   assert(/Left Click \+ Shift/.test(initial.shortcutConvert), `اختصار التحويل الافتراضي: ${initial.shortcutConvert}`);
   assert(initial.shortcutDownload.indexOf('Ctrl+Shift+V') >= 0, `اختصار التنزيل الافتراضي: ${initial.shortcutDownload}`);
-  assert(initial.saveText.indexOf('حفظ الإعدادات') >= 0, `زر الحفظ: ${initial.saveText}`);
+  assert(
+    initial.save &&
+      initial.save.tag === 'BUTTON' &&
+      initial.save.text === '' &&
+      initial.save.hasSvg &&
+      initial.save.title.indexOf('حفظ الإعدادات') >= 0 &&
+      initial.save.aria.indexOf('حفظ الإعدادات') >= 0 &&
+      initial.save.inFooter &&
+      initial.save.width >= 34 && initial.save.width <= 44 &&
+      initial.save.height >= 28 && initial.save.height <= 40 &&
+      initial.save.svgWidth >= 14 && initial.save.svgHeight >= 14,
+    `زر الحفظ أيقونة ✔ بدون نص مع تلميح/تسمية واضحة (${JSON.stringify(initial.save)})`
+  );
   assert(
     initial.refresh &&
       initial.refresh.tag === 'BUTTON' &&
       initial.refresh.text === '' &&
       initial.refresh.hasSvg &&
-      initial.refresh.inTitlebar &&
+      !initial.refresh.inTitlebar &&
+      !initial.refresh.inTitlebarLeft &&
+      initial.refresh.inHead &&
+      initial.refresh.inHeadTools &&
       initial.refresh.beforePill &&
       initial.refresh.width === initial.refresh.height &&
       initial.refresh.width >= 24 &&
       initial.refresh.width <= 32 &&
       initial.refresh.title.length > 0,
-    `زر التحديث أيقونة دائرية بأعلى يسار الترويسة قبل كبسولة التحديث (${JSON.stringify(initial.refresh)})`
+    `زر التحديث أيقونة دائرية داخل الترويسة الداخلية تحت الشريط (${JSON.stringify(initial.refresh)})`
+  );
+  assert(
+    initial.innerHead &&
+      initial.innerHead.hasHead &&
+      initial.innerHead.hasTools &&
+      initial.innerHead.toolsInHead &&
+      initial.innerHead.toolsBelowTitlebar &&
+      initial.innerHead.refreshInsideTools &&
+      initial.innerHead.pillInsideTools &&
+      initial.innerHead.refreshInsideHead &&
+      initial.innerHead.pillInsideHead &&
+      initial.innerHead.refreshBeforePill &&
+      initial.innerHead.refreshNotInTitlebar &&
+      initial.innerHead.pillNotInTitlebar &&
+      initial.innerHead.refreshNoDrag &&
+      initial.innerHead.pillNoDrag &&
+      initial.innerHead.refreshRound &&
+      initial.innerHead.pillContainsVersion &&
+      initial.innerHead.pillContainsButton &&
+      initial.innerHead.pillHeight >= 24 &&
+      initial.innerHead.pillHeight <= 31 &&
+      initial.innerHead.headNoOverflow &&
+      initial.innerHead.brandStillInTitlebar &&
+      initial.innerHead.brandNotInTools,
+    `كبسولة التحديث [الإصدار • الحالة] وزر الأيقونة انتقلوا للترويسة الداخلية بدون قص أو تصادم (${JSON.stringify(initial.innerHead)})`
   );
   assert(
     initial.titlebar && initial.titlebar.left &&
       initial.titlebar.left.hasLeft &&
-      initial.titlebar.left.refreshInsideLeft &&
-      initial.titlebar.left.pillInsideLeft &&
-      initial.titlebar.left.refreshInsideBar &&
-      initial.titlebar.left.pillInsideBar &&
-      initial.titlebar.left.refreshBeforePill &&
-      initial.titlebar.left.pillContainsVersion &&
-      initial.titlebar.left.pillContainsButton &&
-      initial.titlebar.left.refreshNoDrag === 'no-drag' &&
-      initial.titlebar.left.pillNoDrag === 'no-drag' &&
-      initial.titlebar.left.refreshRound &&
-      initial.titlebar.left.pillHeight >= 24 &&
-      initial.titlebar.left.pillHeight <= 31 &&
       initial.titlebar.left.brandVisible &&
       initial.titlebar.left.brandNoOverlap &&
       initial.titlebar.left.leftNoOverflow,
-    `كبسولة التحديث [الإصدار • الحالة] وزر الأيقونة والعنوان داخل يسار الترويسة بدون تصادم (${JSON.stringify(initial.titlebar && initial.titlebar.left)})`
+    `شعار البرنامج واسمه داخل يسار شريط العنوان بدون تصادم (${JSON.stringify(initial.titlebar && initial.titlebar.left)})`
   );
   assert(!initial.oldUpdatePanel && !initial.oldRefreshInFooter, 'لوحة التحديث السفلية القديمة وزر Refresh النصي بالفوتر انشالوا');
   assert(initial.versionText === 'v0.3.0', `إصدار البرنامج: ${initial.versionText}`);
@@ -377,7 +454,6 @@ function assert(cond, label) {
   assert(initial.names.indexOf('HEIC') >= 0 && initial.names.indexOf('DNG') >= 0, 'HEIC و DNG ظاهرين');
   assert(initial.names.indexOf('تحسين') < 0, 'صيغة التحسين محذوفة');
   assert(initial.checked.join(',') === 'pdf,png,zip,mp3', `المحدد مبدئياً: ${initial.checked.join(',')}`);
-  assert(initial.counter.indexOf('4') >= 0, `العدّاد: ${initial.counter}`);
   assert(initial.errorHidden, 'ما في رسالة خطأ بالبداية');
   assert(
     initial.scrollHeight <= initial.innerHeight + 1,
@@ -447,14 +523,28 @@ function assert(cond, label) {
   /* --------------------- نافذة قصيرة (560px) بدون تمرير --------------------- */
   win.setSize(640, 560);
   await sleep(350);
-  const short = await win.webContents.executeJavaScript(`(() => ({
-    innerHeight,
-    scrollHeight: document.documentElement.scrollHeight,
-    footerBottom: Math.round(document.querySelector('.foot').getBoundingClientRect().bottom),
-  }))()`);
+  const short = await win.webContents.executeJavaScript(`(() => {
+    const tools = document.getElementById('headTools');
+    const tr = tools ? tools.getBoundingClientRect() : null;
+    const save = document.getElementById('save');
+    const sr = save ? save.getBoundingClientRect() : null;
+    return {
+      innerHeight,
+      scrollHeight: document.documentElement.scrollHeight,
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth,
+      footerBottom: Math.round(document.querySelector('.foot').getBoundingClientRect().bottom),
+      toolsVisible: !!(tr && tr.width > 100 && tr.height > 16 && tr.left >= 0 && tr.right <= innerWidth + 1),
+      saveVisible: !!(sr && sr.width >= 30 && sr.height >= 24 && sr.bottom <= innerHeight + 1),
+    };
+  })()`);
   assert(
     short.scrollHeight <= short.innerHeight + 1 && short.footerBottom <= short.innerHeight,
     `النافذة القصيرة 560px بدون تمرير (${short.scrollHeight} ≤ ${short.innerHeight}، الأزرار ${short.footerBottom})`
+  );
+  assert(
+    short.toolsVisible && short.saveVisible && short.scrollWidth <= short.innerWidth + 1,
+    `أدوات الترويسة الداخلية وزر الحفظ ظاهرين 560px بدون قص (${JSON.stringify(short)})`
   );
   win.setSize(640, 760);
   await sleep(250);
@@ -744,7 +834,7 @@ function assert(cond, label) {
     checked: document.querySelectorAll('input[data-id]:checked').length,
     error: document.getElementById('error').textContent,
     errorHidden: document.getElementById('error').hidden,
-    counter: document.getElementById('counter').textContent,
+    hasCounter: !!document.getElementById('counter'),
   }))()`);
   assert(cleared.checked === 0, 'مسح الكل بيشيل كل العلامات');
   assert(!cleared.errorHidden && /وحدة على الأقل/.test(cleared.error), 'تنبيه عند مسح الكل');
