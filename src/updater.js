@@ -646,10 +646,8 @@ async function downloadUpdate({
 function helperArgs({
   pid,
   assetPath,
-  mode,
   targetExe,
   runningExe,
-  productName,
   version,
   resultFile,
   logFile,
@@ -672,14 +670,10 @@ function helperArgs({
     String(Number(pid) || 0),
     '-AssetPath',
     assetPath,
-    '-Mode',
-    mode === 'portable' ? 'portable' : 'installed',
     '-TargetExe',
     targetExe || '',
     '-RunningExe',
     runningExe || targetExe || '',
-    '-ProductName',
-    productName || '',
     '-Version',
     normalizeVersion(version || ''),
     '-ResultFile',
@@ -699,20 +693,18 @@ function helperArgs({
 }
 
 /**
+ * Portable build only (the installed build runs its own installer, see autoupdate.js).
  * Launches the real update helper through a short-lived PowerShell bootstrap
  * that calls WMI Win32_Process.Create. A process created by WMI lives outside
  * Electron's Windows Job Object, so it survives app.exit()/app.quit() and can
- * wait for every app process to exit, replace files, repair shortcuts and
- * relaunch the updated build. We wait for the bootstrap to report the helper
- * PID via the spawn-info file before resolving.
+ * wait for every app process to exit, replace the exe and relaunch it. We wait
+ * for the bootstrap to report the helper PID via the spawn-info file before resolving.
  */
 async function applyUpdate({
   version,
   assetPath,
-  mode = 'installed',
   targetExe = '',
   runningExe = '',
-  productName = '',
   pid = process.pid,
   userDataDir,
   integrity,
@@ -750,10 +742,8 @@ async function applyUpdate({
   const args = helperArgs({
     pid,
     assetPath,
-    mode,
     targetExe: targetExe || '',
     runningExe: runningExe || targetExe || '',
-    productName: productName || '',
     version,
     resultFile,
     logFile,
@@ -865,6 +855,7 @@ module.exports = {
   embeddedPublicKey,
   requireSignature,
   hashFile,
+  fileMatches,
   signatureMessage,
   verifySignature,
   REPO,

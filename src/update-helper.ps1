@@ -1,10 +1,10 @@
+# Updates the Portable build only: waits for the app to exit, swaps its exe, and starts it again.
+# The installed build is updated by its own installer (electron-updater, src/autoupdate.js).
 param(
   [int]$WaitPid = 0,
   [string]$AssetPath = '',
-  [string]$Mode = 'installed',
   [string]$TargetExe = '',
   [string]$RunningExe = '',
-  [string]$ProductName = '',
   [string]$Version = '',
   [string]$ResultFile = '',
   [string]$LogFile = '',
@@ -22,9 +22,6 @@ $ErrorActionPreference = 'Stop'
 $script:ScriptPath = $PSCommandPath
 $script:BackupPath = ''
 $script:LastElevationError = ''
-$script:Warnings = New-Object System.Collections.Generic.List[string]
-$script:StaleCopiesUpdated = New-Object System.Collections.Generic.List[string]
-$script:ShortcutsUpdated = New-Object System.Collections.Generic.List[string]
 
 function Write-Log([string]$msg) {
   try {
@@ -56,10 +53,6 @@ function Write-Result([string]$status, [string]$message, [string]$detail = '') {
     logFile = $LogFile
     targetExe = $TargetExe
     runningExe = $RunningExe
-    mode = $Mode
-    staleCopiesUpdated = @($script:StaleCopiesUpdated)
-    shortcutsUpdated = @($script:ShortcutsUpdated)
-    warnings = @($script:Warnings)
   }
   try {
     Write-JsonFile $ResultFile $obj
@@ -136,6 +129,8 @@ function Quote-WinArg([string]$value) {
    Stage 1: launched by the app while it is still alive.
    Starts the real update helper through WMI (Win32_Process.Create) so the
    helper runs outside Electron's Windows Job Object and survives app exit.
+   ShowWindow=0 matters: without it Windows opens a Terminal window for the helper
+   (-WindowStyle Hidden does not stop it), and closing that window kills the update.
 #>
 
 function Invoke-DetachedSpawn {
@@ -150,10 +145,8 @@ function Invoke-DetachedSpawn {
     $pairs = @(
       @('-WaitPid', [string]$WaitPid),
       @('-AssetPath', $AssetPath),
-      @('-Mode', $Mode),
       @('-TargetExe', $TargetExe),
       @('-RunningExe', $RunningExe),
-      @('-ProductName', $ProductName),
       @('-Version', $Version),
       @('-ResultFile', $ResultFile),
       @('-LogFile', $LogFile),
@@ -173,7 +166,8 @@ function Invoke-DetachedSpawn {
     $createdPid = 0
     $lastError = ''
     try {
-      $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmdLine; CurrentDirectory = $cwd } -ErrorAction Stop
+      $startup = New-CimInstance -CimClass (Get-CimClass -ClassName Win32_ProcessStartup) -ClientOnly -Property @{ ShowWindow = [uint16]0 }
+      $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmdLine; CurrentDirectory = $cwd; ProcessStartupInformation = $startup } -ErrorAction Stop
       if ($r -and $r.ReturnValue -eq 0 -and $r.ProcessId) {
         $createdPid = [int]$r.ProcessId
       } else {
@@ -185,7 +179,9 @@ function Invoke-DetachedSpawn {
     if ($createdPid -le 0) {
       try {
         $cls = [wmiclass]'Win32_Process'
-        $r2 = $cls.Create($cmdLine, $cwd)
+        $startup2 = ([wmiclass]'Win32_ProcessStartup').CreateInstance()
+        $startup2.ShowWindow = 0
+        $r2 = $cls.Create($cmdLine, $cwd, $startup2)
         if ($r2 -and $r2.ReturnValue -eq 0 -and $r2.ProcessId) {
           $createdPid = [int]$r2.ProcessId
         } else {
@@ -347,10 +343,6 @@ function Wait-AllAppProcessesExit {
   throw "Could not stop all running app processes."
 }
 
-<#
-   Restart + version metadata helpers
-#>
-
 function Start-TargetApp {
   if ($NoRestart) { return }
   if (-not $TargetExe -or -not (Test-Path -LiteralPath $TargetExe)) {
@@ -366,369 +358,6 @@ function Start-TargetApp {
   }
 }
 
-function Get-ExeVersionInfo([string]$exe) {
-  try {
-    $vi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
-    return [PSCustomObject]@{ Product = [string]$vi.ProductVersion; File = [string]$vi.FileVersion }
-  } catch { return $null }
-}
-
-function Get-MajorMinorBuild([string]$s) {
-  if (-not $s) { return '' }
-  $m = [regex]::Match($s, '(\d+)\.(\d+)\.(\d+)')
-  if ($m.Success) { return ("{0}.{1}.{2}" -f $m.Groups[1].Value, $m.Groups[2].Value, $m.Groups[3].Value) }
-  return ''
-}
-
-function Test-VersionMatches([string]$exe, [string]$expected) {
-  $want = Get-MajorMinorBuild $expected
-  if (-not $want) { return $true }
-  $vi = Get-ExeVersionInfo $exe
-  if (-not $vi) { return $false }
-  $p = Get-MajorMinorBuild $vi.Product
-  $f = Get-MajorMinorBuild $vi.File
-  return ($p -eq $want -or $f -eq $want)
-}
-
-function Get-ExeVersionLabel([string]$exe) {
-  $vi = Get-ExeVersionInfo $exe
-  if (-not $vi) { return 'unknown' }
-  return ("product=" + $vi.Product + " file=" + $vi.File)
-}
-
-<#
-   Install location discovery + stale duplicate cleanup + shortcut repair
-#>
-
-function Get-RegistryInstallDirs {
-  $dirs = New-Object System.Collections.Generic.List[string]
-  $addDir = {
-    param([string]$dir)
-    if (-not $dir) { return }
-    $full = Get-NormalizedFullPath $dir
-    if (-not $full) { return }
-    foreach ($d in $dirs) { if ($d -ieq $full) { return } }
-    $dirs.Add($full)
-  }
-  $leaves = @(Get-KnownExeLeaves)
-  $roots = @(
-    'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall',
-    'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall',
-    'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall'
-  )
-  foreach ($root in $roots) {
-    try {
-      foreach ($key in @(Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue)) {
-        try {
-          $p = Get-ItemProperty -LiteralPath $key.PSPath -ErrorAction SilentlyContinue
-          if (-not $p) { continue }
-          $displayName = [string]$p.DisplayName
-          $icon = [string]$p.DisplayIcon
-          $loc = [string]$p.InstallLocation
-          $appMatch = $false
-          if ($displayName -match '(?i)FileConverter|CyBorg|tasweeq') { $appMatch = $true }
-          if ($ProductName -and $displayName -and $displayName.IndexOf($ProductName, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) { $appMatch = $true }
-          if ($icon) {
-            $iconPath = ($icon -replace ',\s*-?\d+\s*$', '').Trim().Trim('"')
-            if ($iconPath) {
-              $iconLeaf = ''
-              try { $iconLeaf = Split-Path -Leaf $iconPath } catch { }
-              foreach ($l in $leaves) {
-                if ($iconLeaf -and $iconLeaf -ieq $l) { $appMatch = $true; break }
-              }
-              if ($appMatch -and (Test-Path -LiteralPath $iconPath)) {
-                & $addDir (Split-Path -Parent $iconPath)
-              }
-            }
-          }
-          if ($appMatch -and $loc) {
-            $locPath = $loc.Trim().Trim('"')
-            if ($locPath.EndsWith('.exe', [System.StringComparison]::OrdinalIgnoreCase)) { $locPath = Split-Path -Parent $locPath }
-            if ($locPath -and (Test-Path -LiteralPath $locPath)) { & $addDir $locPath }
-          }
-        } catch { }
-      }
-    } catch { }
-  }
-  return $dirs
-}
-
-function Get-StandardInstallDirs {
-  $dirs = New-Object System.Collections.Generic.List[string]
-  $addDir = {
-    param([string]$dir)
-    if (-not $dir) { return }
-    $full = Get-NormalizedFullPath $dir
-    if (-not $full) { return }
-    foreach ($d in $dirs) { if ($d -ieq $full) { return } }
-    $dirs.Add($full)
-  }
-  $leaves = @(Get-KnownExeLeaves)
-  $roots = @()
-  if ($env:LOCALAPPDATA) { $roots += (Join-Path $env:LOCALAPPDATA 'Programs') }
-  if ($env:ProgramFiles) { $roots += $env:ProgramFiles }
-  if (${env:ProgramFiles(x86)}) { $roots += ${env:ProgramFiles(x86)} }
-  foreach ($root in $roots) {
-    if (-not $root -or -not (Test-Path -LiteralPath $root)) { continue }
-    try {
-      foreach ($child in @(Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue)) {
-        foreach ($leaf in $leaves) {
-          $candExe = Join-Path $child.FullName $leaf
-          if (Test-Path -LiteralPath $candExe) { & $addDir $child.FullName; break }
-        }
-      }
-    } catch { }
-  }
-  return $dirs
-}
-
-function Get-InstalledExeCandidates {
-  $candidates = New-Object System.Collections.Generic.List[string]
-  $leaves = @(Get-KnownExeLeaves)
-  $dirs = New-Object System.Collections.Generic.List[string]
-  foreach ($d in @(Get-RegistryInstallDirs)) {
-    if ($d -and -not ($dirs -contains $d)) { $dirs.Add($d) }
-  }
-  foreach ($d in @(Get-StandardInstallDirs)) {
-    if ($d -and -not ($dirs -contains $d)) { $dirs.Add($d) }
-  }
-  foreach ($dir in $dirs) {
-    foreach ($leaf in $leaves) {
-      try {
-        $exe = Join-Path $dir $leaf
-        if (Test-Path -LiteralPath $exe) {
-          $full = Get-NormalizedFullPath $exe
-          if ($candidates -notcontains $full) { $candidates.Add($full) }
-        }
-      } catch { }
-    }
-  }
-  return $candidates
-}
-
-function Find-InstalledExe {
-  if ($TargetExe -and (Test-Path -LiteralPath $TargetExe)) {
-    if (-not $Version -or (Test-VersionMatches $TargetExe $Version)) {
-      return (Get-NormalizedFullPath $TargetExe)
-    }
-  }
-  $candidates = @(Get-InstalledExeCandidates)
-  $rows = @()
-  foreach ($exe in $candidates) {
-    try {
-      if (-not (Test-Path -LiteralPath $exe)) { continue }
-      if ($Version -and -not (Test-VersionMatches $exe $Version)) { continue }
-      $item = Get-Item -LiteralPath $exe -ErrorAction Stop
-      $rows += [PSCustomObject]@{ Path = $item.FullName; Time = $item.LastWriteTimeUtc }
-    } catch { }
-  }
-  if ($rows.Count -gt 0) {
-    $best = $rows | Sort-Object Time -Descending | Select-Object -First 1
-    return $best.Path
-  }
-  if (-not $Version -and $TargetExe -and (Test-Path -LiteralPath $TargetExe)) {
-    return (Get-NormalizedFullPath $TargetExe)
-  }
-  return ''
-}
-
-function Copy-AppTree([string]$srcDir, [string]$dstDir) {
-  try {
-    # /E and never /MIR: the target folder may also hold the user's own files
-    & robocopy.exe $srcDir $dstDir /E /R:2 /W:1 /NFL /NDL /NJH /NJS /NP 2>&1 | Out-Null
-    $code = $LASTEXITCODE
-    if ($code -lt 8) { return $true }
-    Write-Log ("robocopy failed (code " + $code + "): " + $srcDir + " -> " + $dstDir)
-  } catch {
-    Write-Log ("robocopy exception: " + $_.Exception.Message)
-  }
-  try {
-    Copy-Item -Path (Join-Path $srcDir '*') -Destination $dstDir -Recurse -Force -ErrorAction Stop
-    return $true
-  } catch {
-    Write-Log ("Copy-Item fallback failed: " + $_.Exception.Message)
-  }
-  return $false
-}
-
-function Sync-StaleCopies([string]$canonicalExe) {
-  $canonicalExe = Get-NormalizedFullPath $canonicalExe
-  if (-not $canonicalExe -or -not (Test-Path -LiteralPath $canonicalExe)) { return }
-  $canonicalDir = Get-NormalizedFullPath (Split-Path -Parent $canonicalExe)
-  $leaves = @(Get-KnownExeLeaves)
-  $dirs = New-Object System.Collections.Generic.List[string]
-  foreach ($d in @(Get-RegistryInstallDirs)) {
-    $full = Get-NormalizedFullPath $d
-    if ($full -and ($dirs -notcontains $full)) { $dirs.Add($full) }
-  }
-  foreach ($d in @(Get-StandardInstallDirs)) {
-    $full = Get-NormalizedFullPath $d
-    if ($full -and ($dirs -notcontains $full)) { $dirs.Add($full) }
-  }
-  $driveRoot = ''
-  try { $driveRoot = [IO.Path]::GetPathRoot($canonicalDir) } catch { }
-  foreach ($dir in $dirs) {
-    if (-not $dir -or $dir -ieq $canonicalDir) { continue }
-    if ($driveRoot -and $dir -ieq $driveRoot) { continue }
-    foreach ($leaf in $leaves) {
-      $staleExe = ''
-      try { $staleExe = Join-Path $dir $leaf } catch { continue }
-      if (-not $staleExe -or -not (Test-Path -LiteralPath $staleExe)) { continue }
-      $normStale = Get-NormalizedFullPath $staleExe
-      if ($normStale -ieq $canonicalExe) { continue }
-      if ($Version -and (Test-VersionMatches $normStale $Version)) {
-        Write-Log ("Stale copy already current: " + $normStale)
-        continue
-      }
-      Write-Log ("Updating stale copy: " + $dir)
-      if (Copy-AppTree $canonicalDir $dir) {
-        if (-not $Version -or (Test-VersionMatches $normStale $Version)) {
-          if (-not $script:StaleCopiesUpdated.Contains($dir)) { $script:StaleCopiesUpdated.Add($dir) }
-          Write-Log ("Stale copy updated: " + $dir)
-        } else {
-          $w = "Stale copy still reports wrong version: " + $dir
-          if (-not $script:Warnings.Contains($w)) { $script:Warnings.Add($w) }
-          Write-Log $w
-        }
-      } else {
-        $w = "Could not update stale copy: " + $dir
-        if (-not $script:Warnings.Contains($w)) { $script:Warnings.Add($w) }
-        Write-Log $w
-      }
-    }
-  }
-}
-
-function Update-AppShortcuts([string]$canonicalExe) {
-  $canonicalExe = Get-NormalizedFullPath $canonicalExe
-  if (-not $canonicalExe) { return }
-  $canonicalDir = Get-NormalizedFullPath (Split-Path -Parent $canonicalExe)
-  $leaves = @(Get-KnownExeLeaves)
-  $canonicalLeaf = ''
-  try { $canonicalLeaf = Split-Path -Leaf $canonicalExe } catch { }
-  if ($canonicalLeaf -and ($leaves -notcontains $canonicalLeaf)) { $leaves += $canonicalLeaf }
-
-  $roots = New-Object System.Collections.Generic.List[string]
-  $addRoot = {
-    param([string]$root)
-    if (-not $root) { return }
-    $full = ''
-    try { $full = [IO.Path]::GetFullPath($root) } catch { return }
-    if (-not $full -or -not (Test-Path -LiteralPath $full)) { return }
-    foreach ($r in $roots) { if ($r -ieq $full) { return } }
-    $roots.Add($full)
-  }
-  & $addRoot ([Environment]::GetFolderPath('Desktop'))
-  & $addRoot ([Environment]::GetFolderPath('CommonDesktopDirectory'))
-  & $addRoot ([Environment]::GetFolderPath('Programs'))
-  & $addRoot ([Environment]::GetFolderPath('CommonPrograms'))
-  & $addRoot ([Environment]::GetFolderPath('StartMenu'))
-  & $addRoot ([Environment]::GetFolderPath('CommonStartMenu'))
-
-  $shell = $null
-  try { $shell = New-Object -ComObject Shell.Application } catch { Write-Log ("Shell.Application unavailable: " + $_.Exception.Message); return }
-  if (-not $shell) { return }
-  $checked = New-Object System.Collections.Generic.List[string]
-  $programsRoot = ''
-  try { $programsRoot = [IO.Path]::GetFullPath([Environment]::GetFolderPath('Programs')) } catch { }
-  $programsFound = $false
-  foreach ($root in $roots) {
-    $lnks = @()
-    try { $lnks = @(Get-ChildItem -LiteralPath $root -Recurse -Filter '*.lnk' -File -ErrorAction SilentlyContinue) } catch { }
-    foreach ($file in $lnks) {
-      $fullLnk = ''
-      try { $fullLnk = $file.FullName } catch { continue }
-      if (-not $fullLnk -or ($checked -contains $fullLnk)) { continue }
-      $checked.Add($fullLnk)
-      try {
-        $folder = $shell.Namespace($file.DirectoryName)
-        if (-not $folder) { continue }
-        $item = $folder.ParseName($file.Name)
-        if (-not $item) { continue }
-        $lnk = $item.GetLink
-        if (-not $lnk) { continue }
-        $target = [string]$lnk.Path
-        if (-not $target) { continue }
-        $targetLeaf = ''
-        try { $targetLeaf = Split-Path -Leaf $target } catch { }
-        if (-not $targetLeaf) { continue }
-        $matched = $false
-        foreach ($leaf in $leaves) { if ($targetLeaf -ieq $leaf) { $matched = $true; break } }
-        if (-not $matched) { continue }
-        if ($programsRoot -and $root -ieq $programsRoot) { $programsFound = $true }
-        $normTarget = Get-NormalizedFullPath $target
-        $workDir = [string]$lnk.WorkingDirectory
-        $need = ($normTarget -ine $canonicalExe) -or ($workDir -ine $canonicalDir)
-        if (-not $need) { continue }
-        $lnk.Path = $canonicalExe
-        $lnk.WorkingDirectory = $canonicalDir
-        try { $lnk.SetIconLocation($canonicalExe, 0) } catch { }
-        $lnk.Save()
-        if (-not $script:ShortcutsUpdated.Contains($fullLnk)) { $script:ShortcutsUpdated.Add($fullLnk) }
-        Write-Log ("Shortcut repaired: " + $fullLnk)
-      } catch {
-        Write-Log ("Shortcut check failed: " + $fullLnk + " -> " + $_.Exception.Message)
-      }
-    }
-  }
-
-  # تأكد من وجود اختصار في قائمة ابدأ يشير للنسخة المحدّثة (حتى لو Windows Search/Start اعتمد عليه)
-  if ($Mode -ne 'portable' -and -not $programsFound -and $programsRoot -and (Test-Path -LiteralPath $programsRoot)) {
-    try {
-      $name = $ProductName
-      if (-not $name) { $name = [IO.Path]::GetFileNameWithoutExtension($canonicalExe) }
-      $newLnk = Join-Path $programsRoot ($name + '.lnk')
-      $wsh = New-Object -ComObject WScript.Shell
-      $sc = $wsh.CreateShortcut($newLnk)
-      $sc.TargetPath = $canonicalExe
-      $sc.WorkingDirectory = $canonicalDir
-      $sc.IconLocation = ($canonicalExe + ',0')
-      $sc.Description = $name
-      $sc.Save()
-      if (-not $script:ShortcutsUpdated.Contains($newLnk)) { $script:ShortcutsUpdated.Add($newLnk) }
-      Write-Log ("Start Menu shortcut created: " + $newLnk)
-    } catch {
-      $w = "Could not create Start Menu shortcut: " + $_.Exception.Message
-      if (-not $script:Warnings.Contains($w)) { $script:Warnings.Add($w) }
-      Write-Log $w
-    }
-  }
-}
-
-<#
-   Installer + portable replacement
-#>
-
-function Invoke-Setup([string]$installerPath) {
-  $argList = @('--updated', '/S')
-  $proc = $null
-  try {
-    Write-Log ("Running installer directly: " + $installerPath)
-    $proc = Start-Process -FilePath $installerPath -ArgumentList $argList -Wait -PassThru -ErrorAction Stop
-  } catch {
-    $err = $_
-    $native = Get-NativeErrorCode $err
-    Write-Log ("Installer direct run failed: native=" + $native + " " + $err.Exception.Message)
-    if ($native -eq 1223) { throw "Elevation was cancelled by the user." }
-    $needsElevation = ($native -eq 740 -or $native -eq 5 -or $err.Exception -is [System.ComponentModel.Win32Exception] -or $err.Exception -is [System.UnauthorizedAccessException])
-    if (-not $needsElevation) { throw }
-    $proc = $null
-    try {
-      Write-Log "Retrying installer with elevation"
-      $proc = Start-Process -FilePath $installerPath -ArgumentList $argList -Verb RunAs -Wait -PassThru -ErrorAction Stop
-    } catch {
-      $err2 = $_
-      $native2 = Get-NativeErrorCode $err2
-      Write-Log ("Elevated installer failed: native=" + $native2 + " " + $err2.Exception.Message)
-      if ($native2 -eq 1223) { throw "Elevation was cancelled by the user." }
-      throw
-    }
-  }
-  if ($null -ne $proc -and $proc.ExitCode -ne 0) {
-    throw "Installer exited with code $($proc.ExitCode)"
-  }
-}
-
 function Quote-Arg([string]$value) {
   if ($null -eq $value) { $value = '' }
   return '"' + ($value -replace '"', '\"') + '"'
@@ -740,10 +369,8 @@ function Invoke-ElevatedChild {
     '-File', $script:ScriptPath,
     '-WaitPid', [string]$WaitPid,
     '-AssetPath', $AssetPath,
-    '-Mode', 'portable',
     '-TargetExe', $TargetExe,
     '-RunningExe', $RunningExe,
-    '-ProductName', $ProductName,
     '-Version', $Version,
     '-ResultFile', $ResultFile,
     '-LogFile', $LogFile,
@@ -757,7 +384,7 @@ function Invoke-ElevatedChild {
   $argString = ($argList | ForEach-Object { Quote-Arg ([string]$_) }) -join ' '
   try {
     Write-Log "Requesting elevation for portable replacement"
-    $p = Start-Process -FilePath 'powershell.exe' -ArgumentList $argString -Verb RunAs -Wait -PassThru -ErrorAction Stop
+    $p = Start-Process -FilePath 'powershell.exe' -ArgumentList $argString -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ErrorAction Stop
     if ($p.ExitCode -eq 0) { return $true }
     $script:LastElevationError = "Elevated helper exited with code $($p.ExitCode)"
     return $false
@@ -862,7 +489,7 @@ function Assert-UpdateFile {
 }
 
 function Invoke-RealUpdate {
-  Write-Log ("Helper started: mode=" + $Mode + " version=" + $Version + " pid=" + $WaitPid + " target=" + $TargetExe + " running=" + $RunningExe + " asset=" + $AssetPath)
+  Write-Log ("Helper started: version=" + $Version + " pid=" + $WaitPid + " target=" + $TargetExe + " running=" + $RunningExe + " asset=" + $AssetPath)
   Assert-UpdateFile
 
   if (-not (Wait-AllAppProcessesExit)) {
@@ -870,35 +497,13 @@ function Invoke-RealUpdate {
   }
   Write-Log "Previous app processes exited"
 
-  if ($Mode -eq 'portable') {
-    $childHandled = Apply-Portable
-    if ($childHandled) {
-      Write-Log "Elevated helper completed the replacement"
-      exit 0
-    }
-    $TargetExe = Get-NormalizedFullPath $TargetExe
-    Start-TargetApp
-    Remove-BackupIfPresent
-    Write-Result 'success' ("Updated to " + $Version) ''
-  } else {
-    Invoke-Setup $AssetPath
-    Write-Log "Installer completed"
-    $found = ''
-    for ($i = 0; $i -lt 60 -and -not $found; $i++) {
-      Start-Sleep -Milliseconds 500
-      $found = Find-InstalledExe
-    }
-    if (-not $found) { throw "Installed app executable was not found with version $Version after setup." }
-    $TargetExe = Get-NormalizedFullPath $found
-    if ($Version -and -not (Test-VersionMatches $TargetExe $Version)) {
-      throw ("Installed executable version mismatch: " + $TargetExe + " (" + (Get-ExeVersionLabel $TargetExe) + ")")
-    }
-    Write-Log ("Installed executable verified: " + $TargetExe + " (" + (Get-ExeVersionLabel $TargetExe) + ")")
-    Sync-StaleCopies $TargetExe
-    Update-AppShortcuts $TargetExe
-    Start-TargetApp
-    Write-Result 'success' ("Updated to " + $Version) ''
+  if (Apply-Portable) {
+    Write-Log "Elevated helper completed the replacement"
+    exit 0
   }
+  Start-TargetApp
+  Remove-BackupIfPresent
+  Write-Result 'success' ("Updated to " + $Version) ''
   Write-Log ("Update succeeded: " + $TargetExe)
   exit 0
 }
@@ -913,7 +518,7 @@ try {
   $msg = $_.Exception.Message
   Write-Log ("ERROR: " + $msg)
   Write-Log ($_.Exception.ToString())
-  if ($Mode -eq 'portable') { Restore-Backup | Out-Null }
+  Restore-Backup | Out-Null
   Write-Result 'error' $msg ($_.Exception.ToString())
   # The restarted app reads the result file and tells the user; the box is only for when it cannot start
   try {

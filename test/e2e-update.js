@@ -1,0 +1,179 @@
+'use strict';
+
+/* التحديث على البرنامج الحقيقي: رسالة أول تشغيل بعده (زبط، فشل، والمثبّت لسا شغّال)، فشل التنزيل من الإعدادات،
+   والتحديث وفي فيديو عم يتنزّل.
+   (التنزيل وتشغيل المثبّت نفسه بـ test/autoupdate.test.js)
+   التشغيل: npm run test:e2e:update     (SHOTS=مجلد لحفظ لقطات) */
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const { version } = require('../package.json');
+const RUNS = [
+  // [السيناريو، آخر إصدار اشتغل، أثر التحديث، وسائط المثبّت]
+  ['updated', '0.0.1', { from: '0.0.1', to: version }, ['--updated']],
+  ['failed', version, { from: version, to: '99.0.0' }, ['--update-failed']],
+  ['running', version, { from: version, to: '99.0.0' }, []],
+  ['offline', version, null, []],
+  ['busy', version, null, []],
+];
+
+if (!process.versions.electron) {
+  const { spawnSync } = require('child_process');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'converter-e2e-update-'));
+  let failed = 0;
+  for (const [name, lastVersion, mark, args] of RUNS) {
+    const userData = path.join(dir, name);
+    fs.mkdirSync(path.join(userData, 'updates'), { recursive: true });
+    fs.writeFileSync(path.join(userData, 'prefs.json'), JSON.stringify({ seenIntro: true, lastVersion }));
+    if (mark) fs.writeFileSync(path.join(userData, 'updates', 'update-pending.json'), JSON.stringify({ ...mark, at: Date.now() - 40000 }));
+    console.log(`— ${name} —`);
+    const res = spawnSync(require('electron'), [__filename, ...args], {
+      env: { ...process.env, SCENARIO: name, CONVERTER_USER_DATA: userData },
+      encoding: 'utf8',
+      timeout: 40000,
+    });
+    process.stdout.write((res.stdout.match(/^ {2}(OK|FAIL).*$/gm) || []).join('\n') + '\n');
+    if (res.status !== 0) {
+      failed += 1;
+      console.log(`  FAIL خرج بـ ${res.status}\n${res.stderr.slice(0, 2500)}`);
+    }
+  }
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  console.log(failed ? `❌ فشل ${failed}` : '✅ البرنامج بيعرف شو صار بالتحديث');
+  process.exit(failed ? 1 : 0);
+}
+
+const { app, BrowserWindow, ipcMain, dialog, globalShortcut } = require('electron');
+const clipboard = require('../src/clipboard');
+const download = require('../src/download');
+const updater = require('../src/updater');
+
+const { SCENARIO, SHOTS, CONVERTER_USER_DATA } = process.env;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let failures = 0;
+function assert(cond, label) {
+  console.log(`  ${cond ? 'OK ' : 'FAIL'} ${label}`);
+  if (!cond) failures += 1;
+}
+
+app.getVersion = () => version;
+const shortcuts = {};
+globalShortcut.register = (accelerator, press) => {
+  shortcuts[accelerator] = press;
+  return true;
+};
+let pickers = 0;
+dialog.showOpenDialog = async () => {
+  pickers += 1;
+  return { canceled: true, filePaths: [] };
+};
+
+updater.checkForUpdates = async () => ({ current: version, latest: '99.0.0', available: true, mode: 'installed' });
+updater.downloadUpdate = async () => {
+  if (SCENARIO === 'offline') throw new updater.UpdateError('NETWORK', 'net::ERR_INTERNET_DISCONNECTED');
+  return { version: '99.0.0', name: 'update.exe', filePath: 'update.exe', size: 1, integrity: {} };
+};
+let installs = 0;
+updater.applyUpdate = async () => {
+  installs += 1;
+  return { ok: true };
+};
+let finishVideo = null;
+download.fetchTitle = async () => 'فيديو';
+download.downloadVideo = ({ outFile }) => new Promise((resolve) => {
+  finishVideo = () => resolve({ outputs: [outFile] });
+});
+if (SCENARIO === 'busy') {
+  clipboard.readClipboardText = async () => 'https://www.youtube.com/watch?v=dQw4w9WgXcQ';
+  process.env.CONVERTER_SKIP_SAVE_DIALOG = '1';
+  process.env.PORTABLE_EXECUTABLE_FILE = path.join(CONVERTER_USER_DATA, 'portable.exe'); // من المصدر ما في مثبّت، فمنمشي بمسار Portable
+}
+
+require('../src/main.js');
+
+const windowOf = (name) => BrowserWindow.getAllWindows().find((w) => !w.isDestroyed() && w.webContents.getURL().includes(`/ui/${name}/`));
+async function until(fn, ms = 8000) {
+  for (const t0 = Date.now(); Date.now() - t0 < ms; await sleep(80)) {
+    const v = await Promise.resolve().then(fn).catch(() => null);
+    if (v) return v;
+  }
+  return null;
+}
+const notice = (ms) => until(async () => {
+  const w = windowOf('notice');
+  return w && w.isVisible() && (await w.webContents.executeJavaScript('document.body.innerText')).replace(/\s+/g, ' ').trim();
+}, ms);
+async function shot(file) {
+  if (!SHOTS) return;
+  await sleep(500);
+  fs.mkdirSync(SHOTS, { recursive: true });
+  fs.writeFileSync(path.join(SHOTS, `${file}.png`), (await windowOf('notice').webContents.capturePage()).toPNG());
+}
+async function updateFromSettings() {
+  ipcMain.emit('notice:action', {}, 'settings');
+  await until(async () => (await pill('.dataset.phase')) === 'available');
+  await pill('.click()');
+}
+const pill = (code) => windowOf('settings').webContents.executeJavaScript(`document.getElementById('updatePill')${code}`);
+const pending = () => fs.existsSync(path.join(CONVERTER_USER_DATA, 'updates', 'update-pending.json'));
+const openAgain = () => app.emit('second-instance', {}, [], '');
+
+const SCENARIOS = {
+  async updated() {
+    const text = await notice();
+    assert(/تم التحديث/.test(text) && text.includes(`v${version}`), `الإشعار: ${text}`);
+    await shot('notice-updated');
+    assert(!pending(), 'أثر التحديث انمسح');
+    openAgain();
+    await sleep(300);
+    assert(pickers === 0 && /تم التحديث/.test(await notice()), 'فتحة تانية من مساعد النسخ القديمة ما بتطلّع نافذة اختيار ملفات');
+    ipcMain.emit('notice:action', {}, 'settings');
+    assert(await until(() => windowOf('settings') && windowOf('settings').isVisible() && !windowOf('notice')), 'زر الإشعار بيفتح الإعدادات');
+  },
+  async failed() {
+    const text = await notice();
+    assert(/ما تم التحديث/.test(text) && /نسختك الحالية ضلت شغّالة/.test(text) && /جرّب مرة تانية/.test(text), `الإشعار: ${text}`);
+    await shot('notice-failed');
+    assert(!pending(), 'ما بينعاد الإشعار بكل تشغيل');
+    openAgain();
+    assert(await until(() => pickers === 1), 'فتح البرنامج مرة تانية بيطلّع نافذة اختيار الملفات متل العادة');
+  },
+  async running() {
+    assert(!(await notice(2500)) && pending(), 'المثبّت ممكن لسا شغّال: ولا رسالة، ومنرجع نفحص بعدين');
+  },
+  async offline() {
+    await updateFromSettings();
+    const text = await notice();
+    assert(/انقطع الاتصال/.test(text) && /نسختك الحالية ضلت شغّالة/.test(text), `السبب بيبين والإعدادات مفتوحة: ${text}`);
+    assert(/تعذّر التحديث، أعد المحاولة/.test(await pill('.innerText')), 'والكبسولة بتعرض إعادة المحاولة');
+  },
+  async busy() {
+    const { quit } = app;
+    let quits = 0;
+    app.quit = () => {
+      quits += 1;
+    };
+    shortcuts[await until(() => Object.keys(shortcuts).find((k) => k.endsWith('+V')))]();
+    await until(() => windowOf('radial').isVisible());
+    ipcMain.emit('overlay:pick', {}, 'video1080');
+    assert(await until(() => finishVideo), 'في فيديو عم يتنزّل');
+    await updateFromSettings();
+    assert(await until(async () => (await pill('.dataset.phase')) === 'waiting'), `التحديث جاهز والكبسولة: ${(await pill('.innerText')).replace(/\s+/g, ' ')}`);
+    await sleep(1500);
+    assert(installs === 0 && quits === 0, 'ما تثبّت ولا سكّر البرنامج والفيديو شغّال');
+    finishVideo();
+    assert(await until(() => installs === 1 && quits === 1), 'أول ما خلص الفيديو تثبّت وسكّر لحاله');
+    app.quit = quit;
+  },
+};
+
+app.whenReady().then(async () => {
+  await SCENARIOS[SCENARIO]();
+  app.on('will-quit', () => app.exit(failures ? 1 : 0));
+  app.quit();
+}).catch((err) => {
+  console.error(err);
+  app.exit(2);
+});

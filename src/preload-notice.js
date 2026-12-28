@@ -12,7 +12,7 @@ contextBridge.exposeInMainWorld('notice', {
     ipcRenderer.on('notice:state', (_e, state) => cb(state));
   },
   resize: (height) => ipcRenderer.send('notice:resize', height),
-  /** @param {'update'|'later'|'hide'|'page'|'upgrade'} action */
+  /** @param {'update'|'later'|'hide'|'page'|'upgrade'|'settings'} action */
   action(action) {
     ipcRenderer.send('notice:action', action);
   },

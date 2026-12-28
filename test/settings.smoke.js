@@ -931,7 +931,7 @@ function assert(cond, label) {
   const checksOffline = checkCalls;
   await clickPill(win5);
   await sleep(150);
-  assert(offline.phase === 'error' && offline.title === 'ما في إنترنت' && checkCalls === checksOffline + 1 && runCalls === 2, 'فشل الفحص وإعادته من الكبسولة');
+  assert(offline.phase === 'error' && offline.text === 'تعذّر الفحص، أعد المحاولة' && offline.title === 'ما في إنترنت' && checkCalls === checksOffline + 1 && runCalls === 2, 'فشل الفحص وإعادته من الكبسولة');
   win5.destroy();
 
   /* ------------------------------ الاستخدام اليومي ----------------------------- */

@@ -2,13 +2,13 @@
 
 /**
  * تحديث النسخة المثبّتة (Setup) عبر electron-updater: فحص GitHub Releases، تنزيل
- * (الأجزاء المتغيّرة بس إذا أمكن)، والتحقق من sha512.
+ * (الأجزاء المتغيّرة بس إذا أمكن)، التحقق من sha512، وتشغيل المثبّت بصمت.
  * نفس شكل نتائج updater.js، لأن نسخة Portable ما بيدعمها electron-updater وبتضل على المسار القديم.
  */
 
 const fs = require('fs');
 const path = require('path');
-const { REPO, UpdateError, embeddedPublicKey, requireSignature } = require('./updater');
+const { REPO, UpdateError, embeddedPublicKey, fileMatches, requireSignature } = require('./updater');
 
 const NETWORK = /net::|ENOTFOUND|EAI_AGAIN|ECONN|ETIMEDOUT|socket hang up/i;
 
@@ -41,9 +41,10 @@ function plainNotes(notes) {
 class InstalledUpdater {
   /**
    * @param {{autoUpdater: object, CancellationToken: Function, currentVersion: string,
-   *          log?: Function, publicKey?: string, fetchImpl?: Function, checkTimeoutMs?: number, stallTimeoutMs?: number}} deps
+   *          log?: Function, publicKey?: string, fetchImpl?: Function, checkTimeoutMs?: number, stallTimeoutMs?: number,
+   *          installSettleMs?: number}} deps
    */
-  constructor({ autoUpdater, CancellationToken, currentVersion, log = () => {}, publicKey, fetchImpl, checkTimeoutMs = 12000, stallTimeoutMs = 60000 }) {
+  constructor({ autoUpdater, CancellationToken, currentVersion, log = () => {}, publicKey, fetchImpl, checkTimeoutMs = 12000, stallTimeoutMs = 60000, installSettleMs = 500 }) {
     this.updater = autoUpdater;
     this.CancellationToken = CancellationToken;
     this.currentVersion = currentVersion;
@@ -51,6 +52,7 @@ class InstalledUpdater {
     this.fetchImpl = fetchImpl;
     this.checkTimeoutMs = checkTimeoutMs;
     this.stallTimeoutMs = stallTimeoutMs;
+    this.installSettleMs = installSettleMs;
     // المستخدم هو اللي بيقرر، وما منثبّت شي ما تحققنا منه
     autoUpdater.autoDownload = false;
     autoUpdater.autoInstallOnAppQuit = false;
@@ -101,6 +103,19 @@ class InstalledUpdater {
     }
   }
 
+  /**
+   * خريطة الأجزاء المحفوظة (current.blockmap) لازم توصف المثبّت اللي جنبها، بس التثبيت اليدوي بيبدّل المثبّت لحاله.
+   * وقتها التنزيل الجزئي بيكمّل للآخر، بتفشل البصمة، وبيرجع ينزّل كل شي من الأول. بدونها بتتنزّل الخريطة الصح (صغيرة).
+   */
+  async dropCachedBlockmap() {
+    try {
+      const { cacheDir } = await this.updater.getOrCreateDownloadHelper();
+      await fs.promises.rm(path.join(cacheDir, 'current.blockmap'), { force: true });
+    } catch (_) {
+      /* أسوأ شي بيصير تنزيل كامل */
+    }
+  }
+
   async download({ checkResult, onProgress = () => {}, signal } = {}) {
     const token = new this.CancellationToken();
     let stopError = null;
@@ -125,6 +140,8 @@ class InstalledUpdater {
     this.updater.on('download-progress', progress);
     alive();
     try {
+      await this.dropCachedBlockmap();
+      if (stopError) throw stopError; // انلغى قبل ما يبلّش
       const [filePath] = await this.updater.downloadUpdate(token);
       if (stopError) throw stopError;
       clearTimeout(stall);
@@ -149,6 +166,31 @@ class InstalledUpdater {
       clearTimeout(stall);
       this.updater.removeListener('download-progress', progress);
       if (signal) signal.removeEventListener('abort', onAbort);
+    }
+  }
+
+  /**
+   * بيشغّل المثبّت بصمت وبيطلب منه يرجع يفتح البرنامج بعدها (--updated /S --force-run)، والتسكير على اللي بينادينا.
+   * نفس quitAndInstall(true, true)، بس هديك بتسكّر البرنامج حتى لو المثبّت ما اشتغل وبتتركه مسكّر.
+   */
+  async install({ filePath, size, integrity }) {
+    if (!(await fileMatches(filePath, { ...integrity, size }))) {
+      throw new UpdateError('INTEGRITY', `Installer is missing or changed after the download: ${filePath}`);
+    }
+    let failure = null;
+    const onError = (err) => {
+      failure = failure || err;
+    };
+    this.updater.on('error', onError);
+    try {
+      const started = this.updater.install(true, true);
+      // فشل التشغيل بيوصل كحدث بعد ما ترجع install
+      if (started) await new Promise((resolve) => setTimeout(resolve, this.installSettleMs));
+      if (started && !failure) return;
+      this.updater.quitAndInstallCalled = false; // بدونها electron-updater بيتجاهل إعادة المحاولة
+      throw new UpdateError('INSTALLER', `Could not start the installer: ${(failure && failure.message) || 'refused'}`, failure);
+    } finally {
+      this.updater.removeListener('error', onError);
     }
   }
 }

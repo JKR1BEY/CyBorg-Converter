@@ -56,6 +56,7 @@ const {
   REPO,
 } = require('./updater');
 const { InstalledUpdater, UpdateScheduler } = require('./autoupdate');
+const { markUpdate, clearMark, updateOutcome } = require('./updatemark');
 const { createLimits, upgradeUrl } = require('./limits');
 const { resetText, usageText, denialText } = require('./limits/messages');
 const { ModifierTracker } = require('./modifiers');
@@ -103,7 +104,7 @@ let installedUpdater = null; // electron-updater للنسخة المثبّتة
 let updateScheduler = null;
 let noticeWin = null;
 let noticeState = { status: 'idle' };
-let noticeStarted = false; // المستخدم بلّش التحديث من الإشعار، فلازم يعرف إذا فشل
+let updateSettleUntil = 0; // بعد التحديث مباشرة ممكن ينفتح البرنامج مرتين
 /* عنوان تحديثات بديل للاختبار المحلي فقط (مجلد فيه latest.yml والمثبّت) */
 const UPDATE_FEED = process.env.CONVERTER_UPDATE_FEED || '';
 let appQuitting = false;
@@ -351,22 +352,26 @@ function noticeVisible() {
   return !!noticeWin && !noticeWin.isDestroyed() && noticeState.status !== 'idle';
 }
 
-/** إشعار الحدود بيستعمل نفس النافذة، بس ما إله علاقة بحالة التحديث */
+/** إشعار الحدود و«تم التحديث» بيستعملوا نفس النافذة، بس ما إلهم علاقة بتحديث شغّال هلأ */
 function updateNoticeVisible() {
-  return noticeVisible() && noticeState.status !== 'limit';
+  return noticeVisible() && noticeState.status !== 'limit' && noticeState.status !== 'updated';
 }
 
-let limitNoticeTimer = null;
+let noticeTimer = null;
+
+/** بيختفي لحاله إذا المستخدم ما سكّره */
+function showTimedNotice(state) {
+  showNotice(state);
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => {
+    if (noticeState === state) hideNotice();
+  }, 15000);
+}
 
 function showLimitNotice(denial) {
   const { title, message } = denialText(denial);
   testLog('limit-denied', { kind: denial.kind, reason: denial.reason, remaining: denial.remaining, title, message });
-  const state = { status: 'limit', title, message, canUpgrade: !!upgradeUrl() };
-  showNotice(state);
-  clearTimeout(limitNoticeTimer);
-  limitNoticeTimer = setTimeout(() => {
-    if (noticeState === state) hideNotice();
-  }, 15000);
+  showTimedNotice({ status: 'limit', title, message, canUpgrade: !!upgradeUrl() });
 }
 
 /** للعرض بس: الواجهة ما إلها طريق تغيّر الرتبة أو العدّاد */
@@ -424,11 +429,10 @@ function hideNotice() {
 function publishUpdate(data) {
   sendToSettings('update:status', data);
   const failed = data.type === 'error';
-  // الفشل لازم يوصل للمستخدم: من الإشعار إذا بلّش منه، أو إذا سكّر الإعدادات خلال التحديث
-  if (!updateNoticeVisible() && !(failed && (noticeStarted || !capturePaused()))) return;
+  // الفشل بيوصل للمستخدم مع سببه وين ما كان: كبسولة الإعدادات ما بتوسع غير «تعذّر التحديث»
+  if (!failed && !updateNoticeVisible()) return;
   const version = (updateCheckResult && updateCheckResult.latest) || noticeState.version || '';
   if (failed) {
-    noticeStarted = false;
     showNotice({ status: 'error', version, message: `${data.message} نسختك الحالية ضلت شغّالة.` });
   } else if (data.type === 'progress') {
     showNotice({ status: 'downloading', version, percent: data.percent });
@@ -437,39 +441,54 @@ function publishUpdate(data) {
   }
 }
 
-/** المساعد بيكتب نتيجته بملف؛ إذا فشل التثبيت منخبر المستخدم لما يرجع البرنامج يفتح */
-function reportFailedInstall() {
-  const file = path.join(app.getPath('userData'), 'updates', 'update-result.json');
-  let result;
+const updatesDir = () => path.join(app.getPath('userData'), 'updates');
+
+function showUpdatedNotice() {
+  showTimedNotice({ status: 'updated', version: app.getVersion() });
+}
+
+/** مساعد النسخة المحمولة بيكتب نتيجته بملف */
+function takeHelperError() {
+  const file = path.join(updatesDir(), 'update-result.json');
   try {
-    result = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+    const result = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+    fs.rmSync(file, { force: true });
+    return result.status === 'error' ? String(result.message || 'unknown') : '';
   } catch (_) {
-    return; // ما في نتيجة = ما في شي نخبّر عنه
+    return ''; // ما في نتيجة = ما في شي نخبّر عنه
   }
-  if (result.status !== 'error') return;
-  try {
-    fs.unlinkSync(file);
-  } catch (_) {
-    /* تجاهل */
+}
+
+/** أول تشغيل بعد محاولة تحديث: منخبّر المستخدم إذا زبط أو لا، والتفاصيل بالسجل */
+function reportUpdateOutcome() {
+  const version = app.getVersion();
+  const helperError = takeHelperError();
+  const outcome = updateOutcome(updatesDir(), { version, gaveUp: !!helperError || process.argv.includes('--update-failed') });
+  if (outcome) diag('update-result', { ...outcome, error: helperError });
+  if (outcome && outcome.status === 'running') {
+    // إذا ضلينا شغّالين لهداك الوقت، يعني المثبّت مات بدون ما يخبّر حدا
+    setTimeout(reportUpdateOutcome, outcome.waitMs + 1000);
+    return;
   }
-  diag('update-install-result', { version: result.version || '', error: result.message || '' });
-  if (compareVersions(result.version || '0.0.0', app.getVersion()) <= 0) return;
-  showNotice({
-    status: 'error',
-    version: result.version,
-    message: 'تنزّل التحديث بس ما قدرنا نثبّته. نسختك الحالية ضلت شغّالة.',
-  });
+  clearMark(updatesDir());
+  if (outcome && outcome.status === 'failed') {
+    showNotice({
+      status: 'error',
+      version: outcome.to,
+      message: 'تنزّل التحديث بس ما قدرنا نثبّته. نسختك الحالية ضلت شغّالة.',
+    });
+  } else if (prefs.lastVersion && compareVersions(version, prefs.lastVersion) > 0) {
+    updateSettleUntil = Date.now() + 60000;
+    showUpdatedNotice();
+  }
 }
 
 /** رسالة عربية مفهومة لأخطاء التحديث */
 function updateErrorMessage(err) {
   const code = err && err.code ? String(err.code) : '';
   const msg = String((err && err.message) || err || 'خطأ غير معروف');
-  if (code === 'NO_RELEASE' || /404|latest\.yml|Cannot find|no published|not found/i.test(msg)) {
-    return 'ما في تحديث منشور على GitHub بعد.';
-  }
-  if (code === 'NETWORK' || code === 'TIMEOUT' || /ENOTFOUND|EAI_AGAIN|ETIMEDOUT|timed out|network|net::/i.test(msg)) {
-    return 'انقطع الاتصال مع GitHub — تأكد من الإنترنت وجرّب مرة تانية.';
+  if (code === 'INSTALLER') {
+    return 'ما قدرنا نشغّل المثبّت — ممكن برنامج الحماية وقّفه. جرّب مرة تانية.';
   }
   if (code === 'ASSET_MISSING') {
     return 'ما في ملف تحديث مناسب لهذه النسخة (Setup أو Portable) بالإصدار الجديد.';
@@ -491,6 +510,13 @@ function updateErrorMessage(err) {
   }
   if (code === 'DISK' || code === 'ENOSPC' || code === 'EACCES' || code === 'EPERM') {
     return 'ما قدرنا نكتب ملف التحديث — تأكد من المساحة والصلاحيات.';
+  }
+  // النص بعد الرموز: ملف ناقص ("not found") مش معناه إنه ما في إصدار منشور
+  if (code === 'NO_RELEASE' || /404|latest\.yml|Cannot find|no published|not found/i.test(msg)) {
+    return 'ما في تحديث منشور على GitHub بعد.';
+  }
+  if (code === 'NETWORK' || code === 'TIMEOUT' || /ENOTFOUND|EAI_AGAIN|ETIMEDOUT|timed out|network|net::/i.test(msg)) {
+    return 'انقطع الاتصال مع GitHub — تأكد من الإنترنت وجرّب مرة تانية.';
   }
   if (/portable|not supported|app-update\.yml/i.test(msg)) {
     return 'التحديث التلقائي بدّه نسخة Setup مثبّتة على الجهاز.';
@@ -2509,20 +2535,18 @@ function createTray() {
   tray.on('double-click', () => pickFiles());
 
   const firstRun = !prefs.seenIntro;
-  const versionChanged = prefs.lastVersion !== app.getVersion();
-  if (firstRun || versionChanged) {
+  if (firstRun || prefs.lastVersion !== app.getVersion()) {
     prefs.seenIntro = true;
     prefs.lastVersion = app.getVersion();
     savePrefs();
+  }
+  if (firstRun) {
     const convertLabel = formatShortcut(prefs.shortcuts.convert);
-    const downloadLabel = formatShortcut(prefs.shortcuts.download);
     setTimeout(() => {
       try {
         tray.displayBalloon({
-          title: firstRun ? 'محوّل الملفات جاهز' : 'تم تحديث محوّل الملفات',
-          content: firstRun
-            ? `اسحب أي ملف من المستكشف وطبّق ${convertLabel} وأنت بتسحب — بيطلع الدولاب. ومنه بتختار PDF أو DOC أو صورة أو HEIC/DNG أو ZIP/RAR أو صوت.`
-            : `النسخة ${app.getVersion()} شغّالة جنب الساعة. انسخ رابط فيديو واضغط ${downloadLabel}، وبتقدر تختار 1080p أو MP3.`,
+          title: 'محوّل الملفات جاهز',
+          content: `اسحب أي ملف من المستكشف وطبّق ${convertLabel} وأنت بتسحب — بيطلع الدولاب. ومنه بتختار PDF أو DOC أو صورة أو HEIC/DNG أو ZIP/RAR أو صوت.`,
           iconType: 'info',
           noSound: true,
         });
@@ -2794,9 +2818,7 @@ function registerIpc() {
         autoUpdater,
         CancellationToken,
         currentVersion: app.getVersion(),
-        log: (level, message) => {
-          if (level !== 'info') diag('updater-log', { level, message: String((message && message.message) || message).slice(0, 500) });
-        },
+        log: (level, message) => diag('updater-log', { level, message: String((message && message.message) || message).slice(0, 500) }),
       });
     }
     return installedUpdater;
@@ -2868,13 +2890,17 @@ function registerIpc() {
   ipcMain.on('notice:action', (_e, action) => {
     diag('update-notice', { action });
     if (action === 'update') {
-      noticeStarted = true;
       runUpdate().catch((err) => reportError('update-notice', err));
       return;
     }
     if (noticeState.status === 'limit') {
       if (action === 'upgrade') openUpgradePage();
       hideNotice();
+      return;
+    }
+    if (action === 'settings') {
+      hideNotice();
+      openSettings();
       return;
     }
     if (action === 'page') openUpdatePage();
@@ -2904,7 +2930,6 @@ function registerIpc() {
         return;
       }
       if (!res.available) {
-        noticeStarted = false;
         hideNotice();
         sendToSettings('update:status', { ...res, type: 'latest' });
         return;
@@ -2926,7 +2951,7 @@ function registerIpc() {
     firstDelayMs: Number(process.env.CONVERTER_UPDATE_FIRST_DELAY) || undefined,
   });
   if (app.isPackaged || UPDATE_FEED) updateScheduler.start();
-  reportFailedInstall();
+  reportUpdateOutcome();
 
   function openUpdatePage() {
     const url = (updateCheckResult && updateCheckResult.releaseUrl) || '';
@@ -2959,6 +2984,8 @@ function registerIpc() {
     const abort = new AbortController();
     updateAbort = abort;
     updateDownloaded = null;
+    const startedAt = Date.now();
+    diag('update-download-start', { version: updateCheckResult.latest, size: (updateCheckResult.asset || {}).size || 0 });
     const options = {
       checkResult: updateCheckResult,
       signal: abort.signal,
@@ -2977,12 +3004,14 @@ function registerIpc() {
       const installed = installedUpdaterFor(updateCheckResult.mode);
       const downloaded = installed
         ? await installed.download(options)
-        : await downloadUpdate({ ...options, destDir: path.join(app.getPath('userData'), 'updates'), timeoutMs: 30000 });
+        : await downloadUpdate({ ...options, destDir: updatesDir(), timeoutMs: 30000 });
       updateDownloaded = downloaded;
+      // ما منوصل لهون إلا بعد ما تنجح البصمة
       diag('update-downloaded', {
         version: downloaded.version,
         name: downloaded.name,
         size: downloaded.size,
+        ms: Date.now() - startedAt,
       });
       testLog('update-downloaded', {
         version: downloaded.version,
@@ -3032,75 +3061,50 @@ function registerIpc() {
     }
     updateInstallState = 'installing';
     currentJob = 'update'; // ما منبلّش عملية جديدة والبرنامج على وشك يسكّر
-    const installFailed = () => {
+    const mode = updateMode();
+    const { version } = update;
+    diag('update-install', { version, mode, file: update.filePath });
+    publishUpdate({ type: 'installing', version });
+    await wait(1500); // حتى يلحق المستخدم يقرأ إنه البرنامج رح يسكّر ويرجع يفتح
+    try {
+      markUpdate(updatesDir(), { from: app.getVersion(), to: version });
+      await startInstaller(update, mode);
+    } catch (err) {
+      clearMark(updatesDir());
       updateInstallState = '';
       if (currentJob === 'update') currentJob = null;
-    };
-    const mode = updateMode();
-    const targetExe = normalizePath(process.env.PORTABLE_EXECUTABLE_FILE || process.execPath);
-    const version = update.version;
-    diag('update-install', { version, mode, targetExe });
-    publishUpdate({ type: 'installing', version });
-    setImmediate(async () => {
-      try {
-        const res = await applyUpdate({
-          version,
-          assetPath: update.filePath,
-          mode,
-          targetExe,
-          runningExe: normalizePath(process.execPath),
-          productName: app.getName(),
-          pid: process.pid,
-          userDataDir: app.getPath('userData'),
-          integrity: update.integrity,
-          size: update.size,
-          helperPath: path.join(__dirname, 'update-helper.ps1'),
-          env: process.env,
-        });
-        if (!res || !res.ok) {
-          installFailed();
-          const message = (res && res.error) || 'ما قدرنا نشغّل مساعد التحديث.';
-          diag('update-install-failed', { error: message, code: (res && res.errorCode) || '' });
-          publishUpdate({ type: 'error', message });
-          return;
-        }
-        diag('update-install-spawned', {
-          version,
-          mode,
-          helperPid: res.pid || 0,
-          resultFile: res.resultFile || '',
-          logFile: res.logFile || '',
-        });
-        testLog('update-install-spawned', { version, mode, helperPid: res.pid || 0 });
-        publishUpdate({ type: 'installing', version });
-        setTimeout(() => {
-          try {
-            app.quit();
-          } catch (_) {
-            app.exit(0);
-          }
-        }, 250);
-        const force = setTimeout(() => {
-          try {
-            app.exit(0);
-          } catch (_) {
-            /* تجاهل */
-          }
-        }, 1800);
-        if (force.unref) force.unref();
-      } catch (err) {
-        installFailed();
-        const info = reportError('update-install', err, {
-          path: update.filePath,
-          drive: driveLabel(update.filePath),
-          exitCode: '',
-        });
-        publishUpdate({
-          type: 'error',
-          message: updateErrorMessage(err) || info.message,
-        });
-      }
+      diag('update-install-failed', { version, mode, code: (err && err.code) || '', message: String((err && err.message) || err).slice(0, 500) });
+      publishUpdate({ type: 'error', message: updateErrorMessage(err) });
+      return;
+    }
+    diag('update-installer-started', { version, mode });
+    flushDiagSync(); // البرنامج بينتهي قبل ما تخلص الكتابة العادية للسجل
+    testLog('update-installer-started', { version, mode });
+    setTimeout(() => app.exit(0), 1800); // إذا نافذة أو حوار مفتوح منع التسكير العادي
+    app.quit();
+  }
+
+  /** بيرجع بعد ما نتأكد إنه المثبّت (أو مساعد النسخة المحمولة) اشتغل فعلاً */
+  async function startInstaller(update, mode) {
+    if (mode !== 'portable') {
+      const installed = installedUpdaterFor(mode);
+      if (!installed) throw new Error('Update is not supported when running from source');
+      await installed.install(update);
+      return;
+    }
+    const res = await applyUpdate({
+      version: update.version,
+      assetPath: update.filePath,
+      targetExe: normalizePath(process.env.PORTABLE_EXECUTABLE_FILE),
+      runningExe: normalizePath(process.execPath),
+      pid: process.pid,
+      userDataDir: app.getPath('userData'),
+      integrity: update.integrity,
+      size: update.size,
+      helperPath: path.join(__dirname, 'update-helper.ps1'),
+      env: process.env,
     });
+    if (!res.ok) throw Object.assign(new Error(res.error), { code: res.errorCode });
   }
 
   ipcMain.on('app:reveal', (_e, filePath) => revealPath(filePath));
@@ -3216,6 +3220,11 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on('second-instance', () => {
+    // مساعد النسخ القديمة بيرجع يفتح البرنامج بعد ما فتحه المثبّت — هاي مش طلب من المستخدم
+    if (Date.now() < updateSettleUntil) {
+      showUpdatedNotice();
+      return;
+    }
     pickFiles();
     if (currentJob) return;
     try {
@@ -3318,7 +3327,10 @@ if (!app.requestSingleInstanceLock()) {
     appQuitting = true;
   });
 
-  app.on('will-quit', () => {
+  let cleaned = false;
+  function cleanupBeforeQuit() {
+    if (cleaned) return;
+    cleaned = true;
     diag('quit', {});
     if (updateScheduler) updateScheduler.stop();
     if (limits) limits.stop();
@@ -3337,9 +3349,21 @@ if (!app.requestSingleInstanceLock()) {
     }
     unregisterDownloadEscape();
     globalShortcut.unregisterAll();
-    stopGestureWatcher();
     fileProbe.stop();
     flushDiagSync();
+  }
+  app.on('will-quit', cleanupBeforeQuit);
+
+  /*
+   * آخر خطوة بالخروج: مننهي العملية بإيدنا. مكتبة الماوس (uiohook) بتستنى خيطها على الخيط الرئيسي بدون أي مهلة،
+   * سواء بـ hook.stop() أو لما Electron يفكّها. إذا خيطها تأخر البرنامج بيعلّق مسكّر بنص الطريق، وبيعلّق معه التحديث.
+   * ويندوز بيشيل الـ hook لحاله مع نهاية العملية.
+   */
+  app.on('quit', () => {
+    cleanupBeforeQuit(); // app.exit (متل Refresh) ما بيمرق على will-quit
+    if (tray && !tray.isDestroyed()) tray.destroy();
+    if (app.isPackaged) process.kill(process.pid);
+    stopGestureWatcher(); // من المصدر: خروج عادي، لأن npm والاختبارات بيقروا رمز الخروج
   });
 }
 

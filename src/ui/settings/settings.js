@@ -178,7 +178,7 @@ const PHASE_TEXT = {
   downloading: (percent) => `جارٍ التنزيل ${ltr(`${percent}%`, 'pill-percent')}`,
   waiting: () => 'بانتظار انتهاء العملية',
   installing: () => 'جارٍ التثبيت',
-  error: () => 'تعذّر التحديث، أعد المحاولة',
+  error: () => `${latestVersion ? 'تعذّر التحديث' : 'تعذّر الفحص'}، أعد المحاولة`, // بلا إصدار معروف = الفحص نفسه فشل
 };
 const CLICKABLE = new Set(['available', 'manual', 'error']);
 const UPDATING = new Set(['downloading', 'waiting', 'installing']);

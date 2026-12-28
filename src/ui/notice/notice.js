@@ -9,7 +9,8 @@ const VIEWS = {
   manual: { title: 'إصدار جديد متوفر', detail: 'نسخة NoInstall ما بتحدّث حالها — نزّل الجديدة من الصفحة.', primary: ['صفحة التنزيل', 'page'], secondary: ['لاحقاً', 'later'] },
   downloading: { title: 'جارٍ تنزيل التحديث', secondary: ['إخفاء', 'hide'] },
   waiting: { title: 'التحديث جاهز', detail: 'رح يتثبّت أول ما تخلص العملية الحالية.', secondary: ['إخفاء', 'hide'] },
-  installing: { title: 'جارٍ تثبيت التحديث', detail: 'البرنامج رح يسكّر ويرجع يفتح لحاله.' },
+  installing: { title: 'جارٍ تثبيت التحديث', detail: 'البرنامج رح يسكّر ويرجع يفتح لحاله خلال دقيقة تقريباً.' },
+  updated: { title: 'تم التحديث', detail: 'البرنامج شغّال جنب الساعة، وإعداداتك متل ما هي.', primary: ['فتح الإعدادات', 'settings'], secondary: ['حسناً', 'hide'] },
   limit: { secondary: ['حسناً', 'hide'] }, // العنوان والشرح بيجوا من main
   error: { title: 'ما تم التحديث', primary: ['جرّب مرة تانية', 'update'], secondary: ['لاحقاً', 'later'] },
 };

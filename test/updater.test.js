@@ -472,40 +472,14 @@ function sha256Hex(buf) {
     }
   });
 
-  await test('مزامنة نسخة قديمة ما بتمسح ملفات المستخدم من مجلدها', () => {
-    const dir = tempDir();
-    try {
-      const helper = fs.readFileSync(path.join(__dirname, '..', 'src', 'update-helper.ps1'), 'utf8');
-      const start = helper.indexOf('function Copy-AppTree');
-      const fn = helper.slice(start, helper.indexOf('\nfunction ', start + 1));
-      const src = path.join(dir, 'src');
-      const dst = path.join(dir, 'dst');
-      fs.mkdirSync(src);
-      fs.mkdirSync(dst);
-      fs.writeFileSync(path.join(src, 'app.exe'), 'new-version');
-      fs.writeFileSync(path.join(dst, 'app.exe'), 'old');
-      fs.writeFileSync(path.join(dst, 'my-notes.txt'), 'mine');
-      const script = path.join(dir, 't.ps1');
-      fs.writeFileSync(script, `param($s,$d)\nfunction Write-Log($m) { }\n${fn}\nCopy-AppTree $s $d`);
-      const out = require('child_process').execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, src, dst], { encoding: 'utf8', windowsHide: true });
-      assert(/True/.test(out), out);
-      assert.strictEqual(fs.readFileSync(path.join(dst, 'app.exe'), 'utf8'), 'new-version');
-      assert.strictEqual(fs.readFileSync(path.join(dst, 'my-notes.txt'), 'utf8'), 'mine');
-    } finally {
-      removeDir(dir);
-    }
-  });
-
-  console.log('— updater: مساعد التثبيت المنفصل —');
+  console.log('— updater: مساعد النسخة المحمولة —');
 
   await test('helperArgs يبني وسائط PowerShell الصحيحة', () => {
     const args = U.helperArgs({
       pid: 1234,
       assetPath: 'C:\\data\\updates\\setup.exe',
-      mode: 'portable',
       targetExe: 'C:\\apps\\FileConverter.exe',
       runningExe: 'C:\\apps\\FileConverter.exe',
-      productName: 'محوّل الملفات',
       version: 'v0.3.6',
       resultFile: 'C:\\data\\updates\\result.json',
       logFile: 'C:\\data\\updates\\update.log',
@@ -517,9 +491,7 @@ function sha256Hex(buf) {
     });
     assert.strictEqual(args[args.indexOf('-File') + 1], 'C:\\app\\update-helper.ps1');
     assert.strictEqual(args[args.indexOf('-WaitPid') + 1], '1234');
-    assert.strictEqual(args[args.indexOf('-Mode') + 1], 'portable');
     assert.strictEqual(args[args.indexOf('-RunningExe') + 1], 'C:\\apps\\FileConverter.exe');
-    assert.strictEqual(args[args.indexOf('-ProductName') + 1], 'محوّل الملفات');
     assert.strictEqual(args[args.indexOf('-Version') + 1], '0.3.6');
     assert.strictEqual(args[args.indexOf('-IntegrityAlgorithm') + 1], 'sha512');
     assert.strictEqual(args[args.indexOf('-IntegrityValue') + 1], 'f'.repeat(128));
@@ -553,10 +525,8 @@ function sha256Hex(buf) {
       const result = await U.applyUpdate({
         version: '0.3.6',
         assetPath,
-        mode: 'installed',
         targetExe: 'C:\\apps\\FileConverter.exe',
         runningExe: 'C:\\apps\\FileConverter.exe',
-        productName: 'محوّل الملفات',
         userDataDir: dir,
         integrity: { algorithm: 'sha256', hex: sha256Hex(Buffer.from('bytes')) },
         size: 5,
@@ -575,7 +545,6 @@ function sha256Hex(buf) {
       assert(spawnOpts.args.includes('-SpawnInfoFile'), 'بوت WMI يكتب ملف تأكيد التشغيل');
       assert.strictEqual(spawnOpts.args[spawnOpts.args.indexOf('-WaitPid') + 1], '555');
       assert.strictEqual(spawnOpts.args[spawnOpts.args.indexOf('-RunningExe') + 1], 'C:\\apps\\FileConverter.exe');
-      assert.strictEqual(spawnOpts.args[spawnOpts.args.indexOf('-ProductName') + 1], 'محوّل الملفات');
       assert(fs.existsSync(path.join(dir, 'updates')), 'مجلد التحديثات اتعمل');
       assert.strictEqual(result.resultFile, path.join(dir, 'updates', 'update-result.json'));
       assert.strictEqual(result.logFile, path.join(dir, 'updates', 'update.log'));
@@ -584,6 +553,38 @@ function sha256Hex(buf) {
     } finally {
       removeDir(dir);
     }
+  });
+
+  await test('المساعد الحقيقي بيبدّل ملف النسخة المحمولة وبيشغّلها، وبيرجّع القديمة إذا الملف خربان', async () => {
+    const dir = tempDir();
+    try {
+      const tiny = path.join(process.env.SystemRoot, 'System32', 'rundll32.exe'); // بدون وسائط بيطلع فوراً وبلا نافذة
+      const bytes = fs.readFileSync(tiny);
+      const run = async (name, hex) => {
+        const root = path.join(dir, name);
+        fs.mkdirSync(root);
+        const assetPath = path.join(root, 'جديد.exe');
+        const targetExe = path.join(root, `محمول-${name}.exe`);
+        fs.writeFileSync(assetPath, bytes);
+        fs.writeFileSync(targetExe, 'old');
+        const res = await U.applyUpdate({ version: '0.3.6', assetPath, targetExe, pid: 0, userDataDir: root, integrity: { algorithm: 'sha256', hex }, size: bytes.length, extraArgs: ['-NoUi'] });
+        assert.strictEqual(res.ok, true, res.error);
+        for (let i = 0; i < 200 && !fs.existsSync(res.resultFile); i += 1) await new Promise((r) => setTimeout(r, 100));
+        return { status: JSON.parse(fs.readFileSync(res.resultFile, 'utf8')).status, target: fs.readFileSync(targetExe) };
+      };
+      const [good, bad] = await Promise.all([run('good', sha256Hex(bytes)), run('bad', '0'.repeat(64))]);
+      assert.strictEqual(good.status, 'success');
+      assert(good.target.equals(bytes));
+      assert.strictEqual(bad.status, 'error');
+      assert.strictEqual(bad.target.toString(), 'old');
+    } finally {
+      removeDir(dir);
+    }
+  });
+
+  await test('المساعد بيشتغل بدون نافذة: تسكيرها كان بيقتل التحديث بالنص', () => {
+    const helper = fs.readFileSync(path.join(__dirname, '..', 'src', 'update-helper.ps1'), 'utf8');
+    assert(/ProcessStartupInformation = \$startup /.test(helper) && /ShowWindow = \[uint16\]0/.test(helper));
   });
 
   await test('applyUpdate يرجع HELPER_SPAWN إذا فشل بوت WMI أو لم يؤكد التشغيل', async () => {

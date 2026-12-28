@@ -37,10 +37,11 @@ function assert(cond, label) {
   if (!cond) failures += 1;
 }
 
+/** بيسكّر بس النسخ اللي شغّلها هالاختبار (بمنفذه)، مش برنامج المستخدم ولا تطبيقات Electron تانية */
 function killApp() {
   // نضل نقتل وننتظر لحد ما تختفي كل العمليات (النسخة المحمولة بتاخد وقت للتفكيك)
   const ps =
-    "$n = 40; while ($n -gt 0) { $p = Get-Process | Where-Object { $_.ProcessName -match 'FileConverter|electron|محوّل' }; if (-not $p) { break }; $p | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 300; $n-- }";
+    `$n = 40; while ($n -gt 0) { $p = Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*--remote-debugging-port=${PORT}*' }; if (-not $p) { break }; $p | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; Start-Sleep -Milliseconds 300; $n-- }`;
   const encoded = Buffer.from(ps, 'utf16le').toString('base64');
   try {
     execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
