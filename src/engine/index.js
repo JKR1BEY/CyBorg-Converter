@@ -19,6 +19,10 @@ const {
   createJobTemp,
   removeJobTemp,
   tempSibling,
+  ensureDir,
+  assertWritable,
+  isWriteDenied,
+  deniedMessage,
   finalizeTempFile,
   writeFileAtomic,
   logError,
@@ -96,8 +100,17 @@ async function convert(filesInput, targetId, opts = {}) {
   const singleOut = opts.outPath ? normalizePath(opts.outPath) : null;
   const outDir = opts.outDir ? normalizePath(opts.outDir) : null;
   let singleUsed = false;
-  if (singleOut) await fs.mkdir(path.dirname(singleOut), { recursive: true });
-  if (outDir) await fs.mkdir(outDir, { recursive: true });
+  const saveDir = singleOut ? path.dirname(singleOut) : outDir;
+  if (saveDir) {
+    try {
+      await ensureDir(saveDir);
+      await assertWritable(saveDir);
+    } catch (err) {
+      err.writeDenied = await isWriteDenied(err, saveDir);
+      logFileError('save-dir', err, saveDir);
+      throw Object.assign(new Error(await cleanError(err, saveDir)), { cause: err });
+    }
+  }
 
   /**
    * مسار الإخراج حسب اختيار المستخدم:
@@ -131,7 +144,7 @@ async function convert(filesInput, targetId, opts = {}) {
 
       if (extractable) {
         const destRoot = outDir || (singleOut ? path.dirname(singleOut) : path.dirname(files[0]));
-        await fs.mkdir(destRoot, { recursive: true });
+        await ensureDir(destRoot);
 
         for (const file of files) {
           throwIfCancelled(signal);
@@ -153,7 +166,7 @@ async function convert(filesInput, targetId, opts = {}) {
           } catch (err) {
             if (err && err.cancelled) throw err;
             logFileError('extract-file', err, file, { dest: destRoot });
-            errors.push({ file, message: cleanError(err) });
+            errors.push({ file, message: await cleanError(err) });
           }
           done += 1;
           report({ file });
@@ -353,7 +366,7 @@ async function convert(filesInput, targetId, opts = {}) {
       } catch (err) {
         if (err && err.cancelled) throw err;
         logFileError('convert-file', err, file, { targetId });
-        errors.push({ file, message: cleanError(err) });
+        errors.push({ file, message: await cleanError(err) });
       }
       done += 1;
       report({ file });
@@ -368,13 +381,14 @@ async function convert(filesInput, targetId, opts = {}) {
   }
 }
 
-function cleanError(err) {
+async function cleanError(err, dir) {
   const msg = String((err && err.message) || err || 'خطأ غير معروف');
   if (/HEIC|HEIF|DNG|LibRaw|heif-convert|dcraw|ImageMagick/i.test(msg)) return msg;
   if (/unsupported image format|Input file contains unsupported/i.test(msg)) return 'الملف تالف أو غير مدعوم';
   if (/password/i.test(msg)) return 'ملف PDF محمي بكلمة سر';
   if (/ENOENT/.test(msg)) return 'الملف غير موجود';
-  if (/EACCES|EPERM/.test(msg)) return 'ما في صلاحية للكتابة في هذا المجلد';
+  if (err && err.writeDenied) return deniedMessage(dir || (err.path ? path.dirname(err.path) : 'هذا المجلد'));
+  if (/EACCES|EPERM|EBUSY/.test(msg)) return 'ما قدرنا نوصل للملف — ممكن مفتوح ببرنامج تاني. سكّره وجرّب مرة تانية.';
   if (/ENOSPC/i.test(msg)) return 'ما في مساحة كافية على القرص';
   if (/Cannot find module 'mammoth'/.test(msg)) return 'محرّك وورد غير مثبّت';
   return msg;

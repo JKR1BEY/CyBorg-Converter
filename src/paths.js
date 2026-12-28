@@ -13,6 +13,7 @@ const fsp = require('fs/promises');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
+const { execFile } = require('child_process');
 
 /* ------------------------------- المسارات -------------------------------- */
 
@@ -31,6 +32,8 @@ function normalizePath(value) {
   if (!s) return '';
   if (/^\\\\\?\\UNC\\/i.test(s)) s = '\\\\' + s.slice(8);
   else if (/^\\\\\?\\/i.test(s)) s = s.slice(4);
+  // "D:" لحالها معناها عند ويندوز "المجلد الحالي على D" — المستخدم بيقصد جذر القرص
+  if (/^[a-z]:$/i.test(s)) s += '\\';
   // مسارات ويندوز تقبل / و \ — path.resolve بيوحّدهم
   return path.resolve(s);
 }
@@ -186,14 +189,27 @@ function errorInfo(context, err, extra = {}) {
     tool: extra.tool || '',
     stderr: extra.stderr ? String(extra.stderr).trim().slice(-800) : '',
   };
+  // الخطأ الأصلي ورا الرسالة العربية
+  if (e.cause) {
+    const c = e.cause;
+    info.cause = { code: c.code || '', syscall: c.syscall || '', message: String(c.message || c), path: c.path || '', dest: c.dest || '' };
+  }
   for (const key of Object.keys(extra)) {
     if (!(key in info) && extra[key] !== undefined) info[key] = extra[key];
   }
   return info;
 }
 
+let logSink = null;
+
+/** main بيوصل السجل الدائم هون، حتى أخطاء المحرّك والتنزيل ما تضيع مع الـ console */
+function setLogSink(fn) {
+  logSink = fn;
+}
+
 function logError(context, err, extra = {}) {
   const info = errorInfo(context, err, extra);
+  if (logSink) logSink(info);
   try {
     console.error(`[FileConverter] ${JSON.stringify(info)}`);
   } catch (_) {
@@ -202,21 +218,116 @@ function logError(context, err, extra = {}) {
   return info;
 }
 
+/**
+ * يتأكد إن المجلد موجود.
+ * mkdir على جذر قرص (D:\) بيرجع EPERM على ويندوز حتى مع recursive وحتى لو الكتابة مسموحة،
+ * فمنفحص الوجود أول وما منستدعي mkdir إلا لمجلد ناقص.
+ */
+async function ensureDir(dirPath) {
+  const dir = normalizePath(dirPath);
+  try {
+    if ((await fsp.stat(dir)).isDirectory()) return dir;
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw err;
+    await fsp.mkdir(dir, { recursive: true });
+    return dir;
+  }
+  throw Object.assign(new Error(`ENOTDIR: not a directory, mkdir '${dir}'`), { code: 'ENOTDIR', syscall: 'mkdir', path: dir });
+}
+
+const DENIED_CODES = ['EPERM', 'EACCES', 'EROFS'];
+
+/** تجربة كتابة حقيقية: بترمي الخطأ الأصلي إذا ما قدرنا نعمل ملف بالمجلد */
+async function assertWritable(dirPath) {
+  const probe = tempSibling(path.join(normalizePath(dirPath), 'probe.tmp'));
+  const handle = await fsp.open(probe, 'wx');
+  await handle.close();
+  await fsp.unlink(probe).catch(() => {});
+}
+
+/**
+ * هل المشكلة فعلاً صلاحية كتابة بالمجلد؟
+ * EPERM/EACCES على ويندوز بيطلعوا كمان لملف مفتوح ببرنامج تاني أو لاسم مجلد، فما منحكم من الكود لحاله.
+ */
+async function isWriteDenied(err, dirPath) {
+  if (!err || !DENIED_CODES.includes(err.code)) return false;
+  let dir = normalizePath(dirPath);
+  for (;;) {
+    try {
+      await assertWritable(dir);
+      return false;
+    } catch (probeErr) {
+      if (probeErr.code !== 'ENOENT') return DENIED_CODES.includes(probeErr.code);
+      // المجلد نفسه ما انعمل — منفحص أقرب مجلد موجود فوقه
+      const parent = path.dirname(dir);
+      if (parent === dir) return false;
+      dir = parent;
+    }
+  }
+}
+
+/** "الوصول المتحكم به للمجلدات" بويندوز شغّال؟ (بيمنع البرامج غير المسموحة حتى لو الصلاحيات سليمة) */
+function controlledFolderAccess() {
+  const key = 'HKLM\\SOFTWARE\\Microsoft\\Windows Defender\\Windows Defender Exploit Guard\\Controlled Folder Access';
+  return new Promise((resolve) => {
+    execFile('reg.exe', ['query', key, '/v', 'EnableControlledFolderAccess'], { windowsHide: true, timeout: 5000 }, (err, stdout) =>
+      resolve(!err && /REG_DWORD\s+0x1\b/i.test(stdout))
+    );
+  });
+}
+
+/** رسالة منع الكتابة، وبتذكر حماية ويندوز بس إذا كانت شغّالة فعلاً */
+async function deniedMessage(where, protectedFolders = controlledFolderAccess) {
+  const base = `ما عندنا صلاحية نكتب في ${where} — اختر مجلداً ثاني.`;
+  if (!(await protectedFolders())) return base;
+  return `${base} حماية المجلدات بويندوز (Controlled folder access) شغّالة وممكن تكون السبب: اسمح للبرنامج من أمان ويندوز.`;
+}
+
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** نسخ لملف مؤقت جنب الهدف + تحقق من اكتماله، حتى ما يطلع ملف ناقص بالاسم النهائي */
+async function copyVerified(from, to) {
+  const src = await fsp.stat(from);
+  const tmp = tempSibling(to);
+  try {
+    await fsp.copyFile(from, tmp);
+    const handle = await fsp.open(tmp, 'r+');
+    try {
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    const dst = await fsp.stat(tmp);
+    if (dst.size !== src.size) throw new Error(`التحقق من النسخ فشل (${dst.size} ≠ ${src.size}): ${to}`);
+    await renameWithRetry(tmp, to);
+  } catch (err) {
+    await fsp.unlink(tmp).catch(() => {});
+    throw err;
+  }
+}
+
+/** مضاد الفيروسات أو معاينة الملف أحياناً بيمسكوا الملف للحظة */
+async function renameWithRetry(from, to) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await fsp.rename(from, to);
+      return;
+    } catch (err) {
+      if (attempt >= 5 || !['EPERM', 'EACCES', 'EBUSY'].includes(err.code)) throw err;
+      await wait(60 * (attempt + 1));
+    }
+  }
+}
+
 async function replaceFile(from, to) {
   try {
-    await fsp.rename(from, to);
-    return;
+    await renameWithRetry(from, to);
   } catch (err) {
-    if (!['EEXIST', 'EPERM', 'EACCES', 'EXDEV'].includes(err.code)) throw err;
+    if (err.code !== 'EXDEV') throw err;
+    // قرصين مختلفين: نسخ + تحقق، وبعدها بس منحذف المصدر
+    await copyVerified(from, to);
+    await fsp.unlink(from).catch(() => {});
   }
-  // بديل آمن: نسخ فوق الهدف ثم التحقق من الحجم ثم حذف المصدر
-  const src = await fsp.stat(from);
-  await fsp.copyFile(from, to);
-  const dst = await fsp.stat(to);
-  if (!dst.isFile() || dst.size !== src.size) {
-    throw new Error(`التحقق من النسخ فشل: ${to}`);
-  }
-  await fsp.unlink(from).catch(() => {});
 }
 
 /** يكتب ملفاً كاملاً عبر ملف مؤقت بنفس مجلد الهدف ثم يستبدل الهدف بعد التحقق */
@@ -224,7 +335,7 @@ async function writeFileAtomic(targetPath, data, options) {
   const target = normalizePath(targetPath);
   if (!target) throw new Error('مسار الحفظ فاضي');
   const dir = path.dirname(target);
-  await fsp.mkdir(dir, { recursive: true });
+  await ensureDir(dir);
   const tmp = tempSibling(target);
   try {
     await fsp.writeFile(tmp, data, options);
@@ -239,6 +350,7 @@ async function writeFileAtomic(targetPath, data, options) {
     return target;
   } catch (err) {
     await fsp.unlink(tmp).catch(() => {});
+    err.writeDenied = await isWriteDenied(err, dir);
     throw enrichError(err, target);
   }
 }
@@ -276,7 +388,7 @@ async function finalizeTempFile(tempPath, targetPath) {
   try {
     const st = await fsp.stat(from);
     if (!st.isFile() || st.size <= 0) throw new Error('الناتج فاضي أو غير موجود');
-    await fsp.mkdir(path.dirname(target), { recursive: true });
+    await ensureDir(path.dirname(target));
     await replaceFile(from, target);
     const out = await fsp.stat(target);
     if (!out.isFile() || out.size !== st.size) {
@@ -285,11 +397,17 @@ async function finalizeTempFile(tempPath, targetPath) {
     return target;
   } catch (err) {
     await fsp.unlink(from).catch(() => {});
+    err.writeDenied = await isWriteDenied(err, path.dirname(target));
     throw enrichError(err, target);
   }
 }
 
 module.exports = {
+  ensureDir,
+  assertWritable,
+  isWriteDenied,
+  deniedMessage,
+  setLogSink,
   normalizePath,
   normalizePaths,
   driveRoot,

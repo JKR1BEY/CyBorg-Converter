@@ -18,6 +18,7 @@ const {
   driveLabel,
   logError,
   formatCommand,
+  ensureDir,
 } = require('../paths');
 const { trackChild } = require('./children');
 const { cancelError, throwIfCancelled } = require('./cancel');
@@ -243,7 +244,7 @@ async function createRar(pathsInput, outPathInput, opts = {}) {
   }
 
   // مجلد العمل دايماً موجود على قرص الوجهة (أو المصدر لو نفس القرص) — بدون الاعتماد على cwd التطبيق
-  await fsp.mkdir(path.dirname(outPath), { recursive: true });
+  await ensureDir(path.dirname(outPath));
   const cwd = common || path.dirname(outPath);
 
   throwIfCancelled(opts.signal);

@@ -862,6 +862,8 @@ async function applyUpdate({
 
 module.exports = {
   PUBLIC_KEY_FILE,
+  embeddedPublicKey,
+  requireSignature,
   hashFile,
   signatureMessage,
   verifySignature,

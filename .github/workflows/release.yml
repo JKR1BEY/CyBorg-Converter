@@ -1,0 +1,87 @@
+# وسم v1.2.3 = بناء ونشر Release. التشغيل اليدوي (Run workflow) = بناء تجريبي بدون نشر.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Tag must match package.json
+        if: github.ref_type == 'tag'
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match package.json version $version"
+            exit 1
+          fi
+
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: npm run dist -- --publish never
+
+      - name: Collect release files
+        run: |
+          v="$(node -p "require('./package.json').version")"
+          mkdir release
+          cd dist
+          cp "FileConverter-Setup-$v.exe" "FileConverter-Setup-$v.exe.blockmap" \
+             "FileConverter-Portable-$v.exe" "FileConverter-NoInstall-$v.zip" latest.yml ../release/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release
+          path: release/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+          path: release
+      # مسودة أول: المستخدمين ما بيشوفوا الإصدار إلا بعد ما تنرفع كل ملفاته
+      - run: gh release create "$GITHUB_REF_NAME" release/* --draft --verify-tag --generate-notes --title "$GITHUB_REF_NAME"
+      - name: Publish
+        run: |
+          if [ -f assets/update-key.pem ]; then
+            echo "::warning::Signing is enabled: sign these files locally, upload the .sig files, then publish the draft."
+            exit 0
+          fi
+          gh release edit "$GITHUB_REF_NAME" --draft=false --latest

@@ -915,7 +915,12 @@ try {
   Write-Log ($_.Exception.ToString())
   if ($Mode -eq 'portable') { Restore-Backup | Out-Null }
   Write-Result 'error' $msg ($_.Exception.ToString())
-  Show-ErrorBox ("Update failed: " + $msg + "`n`nThe previous version was kept.`nLog: " + $LogFile)
-  try { Start-TargetApp } catch { Write-Log ("Could not restart app: " + $_.Exception.Message) }
+  # The restarted app reads the result file and tells the user; the box is only for when it cannot start
+  try {
+    Start-TargetApp
+  } catch {
+    Write-Log ("Could not restart app: " + $_.Exception.Message)
+    Show-ErrorBox ("Update failed: " + $msg + "`n`nLog: " + $LogFile)
+  }
   exit 1
 }

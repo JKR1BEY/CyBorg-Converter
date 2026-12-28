@@ -2,7 +2,6 @@
 
 /** فيديو/صوت ← MP3 أو WAV عبر ffmpeg المرفق مع البرنامج. */
 
-const fs = require('fs/promises');
 const path = require('path');
 const { spawn } = require('child_process');
 const {
@@ -10,6 +9,7 @@ const {
   driveLabel,
   logError,
   formatCommand,
+  ensureDir,
 } = require('../paths');
 const { trackChild } = require('./children');
 const { cancelError, throwIfCancelled } = require('./cancel');
@@ -159,7 +159,7 @@ async function mediaToAudio(inputPath, target, outPath, { signal, onPercent } = 
   const input = normalizePath(inputPath);
   const output = normalizePath(outPath);
   if (!input || !output) throw new Error('مسار الملف أو الناتج فاضي');
-  await fs.mkdir(path.dirname(output), { recursive: true });
+  await ensureDir(path.dirname(output));
   const base = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-i', input, '-vn'];
   const codec =
     target === 'mp3'

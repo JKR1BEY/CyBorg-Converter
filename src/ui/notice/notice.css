@@ -1,0 +1,154 @@
+* {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  color: #f3f5ff;
+  font-family: var(--app-font, "Thmanyah Sans", "Segoe UI", "Tahoma", "Arial", sans-serif);
+  user-select: none;
+}
+
+body {
+  display: flex;
+  align-items: flex-end;
+  padding: 16px;
+}
+
+.card {
+  width: 100%;
+  padding: 16px;
+  border-radius: 18px;
+  background:
+    radial-gradient(120% 140% at 50% 0%, rgba(124, 96, 255, 0.22), transparent 62%),
+    linear-gradient(170deg, rgb(22, 25, 39), rgb(11, 13, 21));
+  border: 1px solid rgba(164, 146, 255, 0.28);
+  box-shadow: 0 6px 14px rgba(0, 0, 0, 0.5);
+}
+
+.card[data-status="error"] {
+  border-color: rgba(255, 118, 132, 0.46);
+}
+
+.row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.brand {
+  flex: 0 0 auto;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  direction: ltr;
+  font-size: 13px;
+  font-weight: 800;
+  background: linear-gradient(135deg, rgba(97, 145, 255, 0.24), rgba(154, 92, 255, 0.28));
+  border: 1px solid rgba(176, 160, 255, 0.34);
+}
+
+.copy {
+  flex: 1;
+  min-width: 0;
+}
+
+h1 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.5;
+}
+
+p {
+  margin: 2px 0 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: #b9bfd8;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+
+.version {
+  flex: 0 0 auto;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #d9d0ff;
+  background: rgba(132, 92, 255, 0.18);
+}
+
+.bar {
+  height: 6px;
+  margin-top: 14px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+
+.bar i {
+  display: block;
+  height: 100%;
+  width: 0;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #6191ff, #9a5cff);
+  transition: width 160ms linear;
+}
+
+.actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+button {
+  flex: 1;
+  min-height: 36px;
+  border-radius: 11px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: #e8eaf8;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+button:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+button.primary {
+  border-color: transparent;
+  color: #fff;
+  background: linear-gradient(135deg, #4a74e8, #7e45e0);
+}
+
+button.primary:hover {
+  filter: brightness(1.12);
+}
+
+button:focus-visible {
+  outline: 2px solid #b9a6ff;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bar i {
+    transition: none;
+  }
+}

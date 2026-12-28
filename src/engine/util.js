@@ -1,7 +1,6 @@
 'use strict';
 
 const fs = require('fs');
-const fsp = require('fs/promises');
 const path = require('path');
 
 /** اسم الملف بدون الامتداد */
@@ -27,10 +26,6 @@ function uniquePath(dir, base, ext, reserved) {
   return candidate;
 }
 
-async function ensureDir(dir) {
-  await fsp.mkdir(dir, { recursive: true });
-}
-
 /** مسار مجلد إخراج غير موجود: name ثم name (2) ثم name (3) */
 function uniqueDir(dir, base, reserved) {
   let candidate = path.join(dir, base);
@@ -53,4 +48,4 @@ function humanSize(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-module.exports = { baseName, uniquePath, uniqueDir, ensureDir, humanSize };
+module.exports = { baseName, uniquePath, uniqueDir, humanSize };

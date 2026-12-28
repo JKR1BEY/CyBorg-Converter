@@ -16,7 +16,7 @@ const CHAINS = [
   ['zip', 'diagscrub', 'shortcuts', 'wheelsettings', 'prefs'],
   ['ui', 'settings'],
   ['lifecycle', 'clipboard', 'download', 'fonts'],
-  ['updater', 'drives'],
+  ['autoupdate', 'updater', 'drives', 'save'],
 ];
 
 const scripts = require('../package.json').scripts;

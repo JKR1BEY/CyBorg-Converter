@@ -45,14 +45,17 @@ const {
   removeJobTemp,
   logError,
   writeFileAtomicSync,
+  setLogSink,
 } = require('./paths');
 const {
   checkForUpdates,
   downloadUpdate,
   applyUpdate,
+  compareVersions,
   resolveUpdateMode,
   REPO,
 } = require('./updater');
+const { InstalledUpdater, UpdateScheduler } = require('./autoupdate');
 const { ModifierTracker } = require('./modifiers');
 const { StagingRegistry, cleanupJobTemps } = require('./staging');
 const { killChildren } = require('./engine/children');
@@ -91,6 +94,14 @@ let updateDownloaded = null;
 let updateAbort = null;
 let updateDownloadTask = null; // تنزيل واحد بس بنفس الوقت — الطلب التاني بينضم إله
 let updateInstallState = ''; // '' | waiting | installing
+let updateCheckTask = null;
+let installedUpdater = null; // electron-updater للنسخة المثبّتة
+let updateScheduler = null;
+let noticeWin = null;
+let noticeState = { status: 'idle' };
+let noticeStarted = false; // المستخدم بلّش التحديث من الإشعار، فلازم يعرف إذا فشل
+/* عنوان تحديثات بديل للاختبار المحلي فقط (مجلد فيه latest.yml والمثبّت) */
+const UPDATE_FEED = process.env.CONVERTER_UPDATE_FEED || '';
 let appQuitting = false;
 let quitPromptOpen = false;
 
@@ -197,10 +208,14 @@ function flushDiagSync() {
 }
 
 /** يسجّل الخطأ بشكل منظّم (المسار/القرص/الاستثناء/رمز الخروج) بالكونسول وسجل التشخيص */
+/** كل logError (من المحرّك والتنزيل كمان) بينكتب بالسجل الدائم — بدون روابط الفيديوهات */
+setLogSink((info) => {
+  const text = JSON.stringify({ ...info, args: undefined }).replace(/https?:\/\/[^\s"'\\]+/gi, '[رابط]');
+  diag('error-info', JSON.parse(text));
+});
+
 function reportError(context, err, extra = {}) {
-  const info = logError(context, err, extra);
-  diag('error-info', { context, ...info });
-  return info;
+  return logError(context, err, extra);
 }
 
 /* فحص "هل المسكة كانت على ملف؟" — للاختبارات فقط نقدر نلغي الفحص */
@@ -311,6 +326,109 @@ function sendToSettings(channel, data) {
   }
 }
 
+/* --------------------------- إشعار التحديث --------------------------- */
+
+const NOTICE_WIDTH = 392;
+
+function placeNotice(height) {
+  if (!noticeWin || noticeWin.isDestroyed()) return;
+  const { workArea } = screen.getPrimaryDisplay();
+  const h = Math.max(100, Math.min(360, Math.ceil(Number(height) || 0)));
+  noticeWin.setBounds({
+    x: workArea.x + workArea.width - NOTICE_WIDTH,
+    y: workArea.y + workArea.height - h,
+    width: NOTICE_WIDTH,
+    height: h,
+  });
+}
+
+function noticeVisible() {
+  return !!noticeWin && !noticeWin.isDestroyed() && noticeState.status !== 'idle';
+}
+
+/** بيطلع بزاوية الشاشة بدون ما ياخد التركيز من البرنامج اللي المستخدم فيه */
+function showNotice(state) {
+  noticeState = state;
+  if (noticeWin && !noticeWin.isDestroyed()) {
+    noticeWin.webContents.send('notice:state', noticeState);
+    return;
+  }
+  const win = new BrowserWindow({
+    width: NOTICE_WIDTH,
+    height: 200,
+    frame: false,
+    transparent: true,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    hasShadow: false,
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload-notice.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  noticeWin = win;
+  win.setMenu(null);
+  win.on('closed', () => {
+    if (noticeWin === win) {
+      noticeWin = null;
+      noticeState = { status: 'idle' };
+    }
+  });
+  win.loadFile(path.join(__dirname, 'ui', 'notice', 'index.html')).catch((err) => reportError('notice', err));
+}
+
+function hideNotice() {
+  noticeState = { status: 'idle' };
+  if (noticeWin && !noticeWin.isDestroyed()) noticeWin.destroy();
+}
+
+/** حالة التحديث لكل الواجهات: كبسولة الإعدادات والإشعار */
+function publishUpdate(data) {
+  sendToSettings('update:status', data);
+  const failed = data.type === 'error';
+  if (!noticeVisible() && !(noticeStarted && failed)) return;
+  const version = (updateCheckResult && updateCheckResult.latest) || noticeState.version || '';
+  if (failed) {
+    noticeStarted = false;
+    showNotice({ status: 'error', version, message: `${data.message} نسختك الحالية ضلت شغّالة.` });
+  } else if (data.type === 'progress') {
+    showNotice({ status: 'downloading', version, percent: data.percent });
+  } else {
+    showNotice({ status: data.type, version });
+  }
+}
+
+/** المساعد بيكتب نتيجته بملف؛ إذا فشل التثبيت منخبر المستخدم لما يرجع البرنامج يفتح */
+function reportFailedInstall() {
+  const file = path.join(app.getPath('userData'), 'updates', 'update-result.json');
+  let result;
+  try {
+    result = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+  } catch (_) {
+    return; // ما في نتيجة = ما في شي نخبّر عنه
+  }
+  if (result.status !== 'error') return;
+  try {
+    fs.unlinkSync(file);
+  } catch (_) {
+    /* تجاهل */
+  }
+  diag('update-install-result', { version: result.version || '', error: result.message || '' });
+  if (compareVersions(result.version || '0.0.0', app.getVersion()) <= 0) return;
+  showNotice({
+    status: 'error',
+    version: result.version,
+    message: 'تنزّل التحديث بس ما قدرنا نثبّته. نسختك الحالية ضلت شغّالة.',
+  });
+}
+
 /** رسالة عربية مفهومة لأخطاء التحديث */
 function updateErrorMessage(err) {
   const code = err && err.code ? String(err.code) : '';
@@ -345,7 +463,8 @@ function updateErrorMessage(err) {
   if (/portable|not supported|app-update\.yml/i.test(msg)) {
     return 'التحديث التلقائي بدّه نسخة Setup مثبّتة على الجهاز.';
   }
-  return msg;
+  // التفاصيل الأصلية بالسجل
+  return /[\u0600-\u06FF]/.test(msg) ? msg : 'صار خطأ غير متوقع بالتحديث — جرّب مرة تانية.';
 }
 
 /* نافذة الإعدادات — بلا إطار نظام، وعنوان مخصّص منسجم مع الثيم الداكن/البنفسجي */
@@ -2581,19 +2700,41 @@ function registerIpc() {
     ...extra,
   });
 
-  ipcMain.handle('update:check', async () => {
-    // تنزيل شغّال: ما منصفّر حالته، والواجهة بترجع تتابعه
-    if (updateDownloadTask && updateCheckResult) return checkReply(updateCheckResult, { downloading: true });
-    const mode = updateMode();
-    const apiBase = process.env.CONVERTER_UPDATE_API_BASE || undefined;
-    try {
-      const result = await checkForUpdates({
+  /** النسخة المثبّتة على electron-updater؛ Portable و NoInstall ما بيدعمهم فبيضلوا على updater.js */
+  const installedUpdaterFor = (mode) => {
+    if (mode !== 'installed' || process.env.CONVERTER_UPDATE_API_BASE) return null;
+    if (!app.isPackaged && !UPDATE_FEED) return null;
+    if (!installedUpdater) {
+      const { autoUpdater, CancellationToken } = require('electron-updater');
+      if (UPDATE_FEED) {
+        autoUpdater.forceDevUpdateConfig = true;
+        autoUpdater.setFeedURL({ provider: 'generic', url: UPDATE_FEED });
+      }
+      installedUpdater = new InstalledUpdater({
+        autoUpdater,
+        CancellationToken,
         currentVersion: app.getVersion(),
-        mode,
-        apiBase,
-        token: process.env.CONVERTER_UPDATE_TOKEN || undefined,
-        timeoutMs: 12000,
+        log: (level, message) => {
+          if (level !== 'info') diag('updater-log', { level, message: String((message && message.message) || message).slice(0, 500) });
+        },
       });
+    }
+    return installedUpdater;
+  };
+
+  async function runUpdateCheck() {
+    const mode = updateMode();
+    const installed = installedUpdaterFor(mode);
+    try {
+      const result = installed
+        ? await installed.check()
+        : await checkForUpdates({
+            currentVersion: app.getVersion(),
+            mode,
+            apiBase: process.env.CONVERTER_UPDATE_API_BASE || undefined,
+            token: process.env.CONVERTER_UPDATE_TOKEN || undefined,
+            timeoutMs: 12000,
+          });
       updateCheckResult = result;
       updateDownloaded = null;
       diag('update-check', {
@@ -2601,6 +2742,7 @@ function registerIpc() {
         latest: result.latest,
         available: result.available,
         mode,
+        engine: installed ? 'electron-updater' : 'builtin',
         asset: result.asset && result.asset.name,
       });
       return checkReply(result);
@@ -2608,27 +2750,97 @@ function registerIpc() {
       updateCheckResult = null;
       updateDownloaded = null;
       diag('update-check-error', {
-        message: String((err && err.message) || err),
+        message: String((err && err.message) || err).slice(0, 500),
         code: (err && err.code) || '',
       });
       return { ok: false, error: updateErrorMessage(err) };
     }
+  }
+
+  /** فحص واحد بنفس الوقت، سواء طلبه المؤقّت أو الإعدادات أو الإشعار */
+  function checkUpdate() {
+    // تنزيل شغّال: ما منصفّر حالته، والواجهة بترجع تتابعه
+    if (updateDownloadTask && updateCheckResult) return Promise.resolve(checkReply(updateCheckResult, { downloading: true }));
+    if (!updateCheckTask) {
+      updateCheckTask = runUpdateCheck().finally(() => {
+        updateCheckTask = null;
+      });
+    }
+    return updateCheckTask;
+  }
+
+  ipcMain.handle('update:check', checkUpdate);
+
+  ipcMain.handle('notice:ready', () => noticeState);
+
+  ipcMain.on('notice:resize', (_e, height) => {
+    if (!noticeVisible()) return;
+    placeNotice(height);
+    if (!noticeWin.isVisible()) {
+      noticeWin.showInactive();
+      testLog('notice', { status: noticeState.status, version: noticeState.version || '' });
+    }
   });
 
-  ipcMain.on('update:open-page', () => {
+  ipcMain.on('notice:action', (_e, action) => {
+    diag('update-notice', { action });
+    if (action === 'update') {
+      updateFromNotice().catch((err) => reportError('update-notice', err));
+      return;
+    }
+    if (action === 'page') openUpdatePage();
+    if (action !== 'hide' && updateScheduler) updateScheduler.later(noticeState.version || '');
+    hideNotice();
+  });
+
+  async function updateFromNotice() {
+    if (updateInstallState || updateDownloadTask) return;
+    noticeStarted = true;
+    publishUpdate({ type: 'progress', percent: 0 });
+    if (!updateCheckResult || !updateCheckResult.available) {
+      const res = await checkUpdate();
+      if (!res.ok) {
+        publishUpdate({ type: 'error', message: res.error });
+        return;
+      }
+      if (!res.available) {
+        noticeStarted = false;
+        hideNotice();
+        return;
+      }
+    }
+    const res = await startUpdateDownload();
+    if (res.ok) installUpdate();
+  }
+
+  updateScheduler = new UpdateScheduler({
+    check: () => (updateInstallState || updateDownloadTask ? { ok: true, available: false } : checkUpdate()),
+    notify: (result) => {
+      // الإعدادات المفتوحة بتبيّن التحديث بكبسولتها، وما منغطي إشعار ظاهر
+      if (noticeVisible() || updateInstallState || updateDownloadTask) return;
+      showNotice({ status: result.mode === 'manual' ? 'manual' : 'available', version: result.latest });
+    },
+    firstDelayMs: Number(process.env.CONVERTER_UPDATE_FIRST_DELAY) || undefined,
+  });
+  if (app.isPackaged || UPDATE_FEED) updateScheduler.start();
+  reportFailedInstall();
+
+  function openUpdatePage() {
     const url = (updateCheckResult && updateCheckResult.releaseUrl) || '';
     const base = `https://github.com/${REPO.owner}/${REPO.repo}/releases`;
     shell.openExternal(url.startsWith(`${base}/`) ? url : `${base}/latest`).catch((err) => reportError('update-page', err));
-  });
+  }
+  ipcMain.on('update:open-page', openUpdatePage);
 
-  ipcMain.handle('update:download', () => {
+  function startUpdateDownload() {
     if (!updateDownloadTask) {
       updateDownloadTask = runUpdateDownload().finally(() => {
         updateDownloadTask = null;
       });
     }
     return updateDownloadTask;
-  });
+  }
+  ipcMain.handle('update:download', startUpdateDownload);
 
   async function runUpdateDownload() {
     if (!updateCheckResult || !updateCheckResult.available) {
@@ -2640,23 +2852,24 @@ function registerIpc() {
     const abort = new AbortController();
     updateAbort = abort;
     updateDownloaded = null;
-    const destDir = path.join(app.getPath('userData'), 'updates');
+    const options = {
+      checkResult: updateCheckResult,
+      signal: abort.signal,
+      onProgress: (p) => {
+        publishUpdate({
+          type: 'progress',
+          percent: p.percent,
+          transferred: p.transferred,
+          total: p.total,
+          bytesPerSecond: p.bytesPerSecond,
+        });
+      },
+    };
     try {
-      const downloaded = await downloadUpdate({
-        checkResult: updateCheckResult,
-        destDir,
-        signal: abort.signal,
-        timeoutMs: 30000,
-        onProgress: (p) => {
-          sendToSettings('update:status', {
-            type: 'progress',
-            percent: p.percent,
-            transferred: p.transferred,
-            total: p.total,
-            bytesPerSecond: p.bytesPerSecond,
-          });
-        },
-      });
+      const installed = installedUpdaterFor(updateCheckResult.mode);
+      const downloaded = installed
+        ? await installed.download(options)
+        : await downloadUpdate({ ...options, destDir: path.join(app.getPath('userData'), 'updates'), timeoutMs: 30000 });
       updateDownloaded = downloaded;
       diag('update-downloaded', {
         version: downloaded.version,
@@ -2677,22 +2890,24 @@ function registerIpc() {
     } catch (err) {
       updateDownloaded = null;
       diag('update-download-error', {
-        message: String((err && err.message) || err),
+        message: String((err && err.message) || err).slice(0, 500),
         code: (err && err.code) || '',
       });
-      return { ok: false, error: updateErrorMessage(err) };
+      const error = updateErrorMessage(err);
+      publishUpdate({ type: 'error', message: error });
+      return { ok: false, error };
     } finally {
       if (updateAbort === abort) updateAbort = null;
     }
   }
 
-  ipcMain.on('update:install', async () => {
+  async function installUpdate() {
     if (updateInstallState) {
-      sendToSettings('update:status', { type: updateInstallState });
+      publishUpdate({ type: updateInstallState });
       return;
     }
     if (!updateDownloaded || !updateDownloaded.filePath) {
-      sendToSettings('update:status', {
+      publishUpdate({
         type: 'error',
         message: 'ما في تحديث جاهز للتثبيت — نزّل التحديث أولاً.',
       });
@@ -2704,7 +2919,7 @@ function registerIpc() {
     if (busy()) {
       updateInstallState = 'waiting';
       diag('update-install-wait', { job: currentJob });
-      sendToSettings('update:status', { type: 'waiting' });
+      publishUpdate({ type: 'waiting' });
       while (busy()) await wait(500);
     }
     updateInstallState = 'installing';
@@ -2717,7 +2932,7 @@ function registerIpc() {
     const targetExe = normalizePath(process.env.PORTABLE_EXECUTABLE_FILE || process.execPath);
     const version = update.version;
     diag('update-install', { version, mode, targetExe });
-    sendToSettings('update:status', { type: 'installing', version });
+    publishUpdate({ type: 'installing', version });
     setImmediate(async () => {
       try {
         const res = await applyUpdate({
@@ -2738,7 +2953,7 @@ function registerIpc() {
           installFailed();
           const message = (res && res.error) || 'ما قدرنا نشغّل مساعد التحديث.';
           diag('update-install-failed', { error: message, code: (res && res.errorCode) || '' });
-          sendToSettings('update:status', { type: 'error', message });
+          publishUpdate({ type: 'error', message });
           return;
         }
         diag('update-install-spawned', {
@@ -2749,7 +2964,7 @@ function registerIpc() {
           logFile: res.logFile || '',
         });
         testLog('update-install-spawned', { version, mode, helperPid: res.pid || 0 });
-        sendToSettings('update:status', { type: 'installing', version });
+        publishUpdate({ type: 'installing', version });
         setTimeout(() => {
           try {
             app.quit();
@@ -2772,13 +2987,14 @@ function registerIpc() {
           drive: driveLabel(update.filePath),
           exitCode: '',
         });
-        sendToSettings('update:status', {
+        publishUpdate({
           type: 'error',
           message: updateErrorMessage(err) || info.message,
         });
       }
     });
-  });
+  }
+  ipcMain.on('update:install', installUpdate);
 
   ipcMain.on('app:reveal', (_e, filePath) => revealPath(filePath));
 
@@ -2996,6 +3212,7 @@ if (!app.requestSingleInstanceLock()) {
 
   app.on('will-quit', () => {
     diag('quit', {});
+    if (updateScheduler) updateScheduler.stop();
     killChildren();
     clearTimeout(hudAutoHideTimer);
     clearTimeout(hideTimer);

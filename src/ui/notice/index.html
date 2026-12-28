@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' file: data:;" />
+  <title>تحديث — محوّل الملفات</title>
+  <link rel="stylesheet" href="../fonts.css" />
+  <link rel="stylesheet" href="notice.css" />
+  <script src="../font-loader.js"></script>
+</head>
+<body>
+  <section class="card" id="card" role="alertdialog" aria-labelledby="title" aria-describedby="detail" hidden>
+    <div class="row">
+      <span class="brand" aria-hidden="true">c²</span>
+      <div class="copy">
+        <h1 id="title"></h1>
+        <p id="detail" aria-live="polite"></p>
+      </div>
+      <span class="version" id="version" dir="ltr"></span>
+    </div>
+    <div class="bar" id="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" hidden><i id="fill"></i></div>
+    <div class="actions" id="actions">
+      <button type="button" class="primary" id="primary"></button>
+      <button type="button" id="secondary"></button>
+    </div>
+  </section>
+  <script src="notice.js"></script>
+</body>
+</html>

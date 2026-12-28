@@ -17,6 +17,10 @@ const {
   driveLabel,
   logError,
   finalizeTempFile,
+  ensureDir,
+  assertWritable,
+  isWriteDenied,
+  deniedMessage,
 } = require('./paths');
 const { uniquePath } = require('./engine/util');
 
@@ -250,7 +254,7 @@ function buildDownloadArgs(targetId, outFile, opts = {}) {
 }
 
 /** نقرأ آخر سطر خطأ ونحوّله لرسالة عربية مفهومة */
-function friendlyError(text) {
+function friendlyError(text, { writeDenied = true } = {}) {
   const s = String(text || '');
   if (/Sign in to confirm|login required|log in|Log in|requires authentication|cookies/i.test(s)) {
     return 'الفيديو بدّه تسجيل دخول — جرّب رابط فيديو عام.';
@@ -273,7 +277,7 @@ function friendlyError(text) {
   if (/No space left|ENOSPC|disk full|not enough space/i.test(s)) {
     return 'مساحة القرص ما تكفي لحفظ الفيديو — فضِّ مساحة أو اختر قرصاً ثاني.';
   }
-  if (/Permission denied|Access is denied|Errno 13|EACCES|EPERM|unable to open for writing|unable to create directory|Read-only file system/i.test(s)) {
+  if (writeDenied && /Permission denied|Access is denied|Errno 13|EACCES|EPERM|unable to open for writing|unable to create directory|Read-only file system/i.test(s)) {
     return 'ما عندنا صلاحية نكتب في مجلد الحفظ — اختر مجلداً ثاني.';
   }
   if (/File name too long|Errno 36|path too long|Invalid argument|Errno 22/i.test(s)) {
@@ -292,15 +296,16 @@ function friendlyError(text) {
 }
 
 /** رسالة واضحة لأخطاء الحفظ/النقل على قرص الوجهة (صلاحيات، مساحة، مسار) */
-function saveErrorMessage(err, targetPath) {
+async function saveErrorMessage(err, targetPath, dir = targetPath) {
   const code = err && err.code;
   const where = targetPath || '';
   const drive = driveLabel(where);
   if (code === 'ENOSPC' || code === 'EDQUOT') {
     return `مساحة القرص ${drive || ''} ما تكفي لحفظ الفيديو — فضِّ مساحة أو اختر قرصاً ثاني.`.replace(/\s+/g, ' ');
   }
-  if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') {
-    return `ما عندنا صلاحية نكتب في ${where} — اختر مجلداً ثاني.`;
+  if (await isWriteDenied(err, dir)) return deniedMessage(where);
+  if (code === 'EACCES' || code === 'EPERM' || code === 'EBUSY') {
+    return `ويندوز منع حفظ ${where} مع إن المجلد مسموح — ممكن ملف بنفس الاسم مفتوح ببرنامج تاني (${code}).`;
   }
   if (code === 'ENOENT' || code === 'ENOTDIR') {
     return `مجلد الحفظ مش موجود: ${where}`;
@@ -668,14 +673,16 @@ function downloadVideo({ url, outFile: outFileInput, outDir: outDirInput, target
         return;
       }
       try {
-        await fsp.mkdir(destDir, { recursive: true });
+        await ensureDir(destDir);
+        // منكتشف المنع قبل التنزيل، مش بعد ما يخلص
+        await assertWritable(destDir);
       } catch (err) {
         logError('yt-dlp-mkdir', err, {
           tool: bin,
           path: destDir,
           drive: driveLabel(destDir),
         });
-        reject(new Error(saveErrorMessage(err, destDir)));
+        reject(Object.assign(new Error(await saveErrorMessage(err, destDir)), { cause: err }));
         return;
       }
       if (isAborted()) {
@@ -698,7 +705,7 @@ function downloadVideo({ url, outFile: outFileInput, outDir: outDirInput, target
         });
         if (staging) staging.done(stagingDir);
         stagingDir = '';
-        reject(new Error(saveErrorMessage(err, destDir)));
+        reject(Object.assign(new Error(await saveErrorMessage(err, destDir)), { cause: err }));
         return;
       }
       if (isAborted()) {
@@ -768,8 +775,14 @@ function downloadVideo({ url, outFile: outFileInput, outDir: outDirInput, target
           }
           if (code !== 0) {
             await removeStaging();
-            const message = friendlyError(stderr || stdout);
-            const outErr = new Error(message);
+            // رسالة الصلاحية بس إذا المجلد فعلاً ممنوع، مش لأن الكلمة ظهرت بمخرجات yt-dlp
+            const writeDenied = await assertWritable(destDir).then(
+              () => false,
+              (err) => isWriteDenied(err, destDir)
+            );
+            const outErr = new Error(
+              writeDenied ? await deniedMessage(destDir) : friendlyError(stderr || stdout, { writeDenied: false })
+            );
             outErr.exitCode = typeof code === 'number' ? code : -1;
             logError('yt-dlp-failed', outErr, {
               tool: bin,
@@ -851,7 +864,7 @@ function downloadVideo({ url, outFile: outFileInput, outDir: outDirInput, target
               stderr: (stderr || stdout || '').slice(-800),
             });
             await removeStaging();
-            const outErr = new Error(saveErrorMessage(err, finalTarget));
+            const outErr = new Error(await saveErrorMessage(err, finalTarget, path.dirname(finalTarget)));
             outErr.exitCode = typeof code === 'number' ? code : -1;
             outErr.cause = err;
             reject(outErr);
