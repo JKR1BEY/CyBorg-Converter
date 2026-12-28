@@ -130,7 +130,26 @@ function assert(cond, label) {
       counter: document.getElementById('counter').textContent,
       errorHidden: document.getElementById('error').hidden,
       saveText: document.getElementById('save').textContent,
-      refreshText: document.getElementById('refresh').textContent,
+      refresh: (() => {
+        const btn = document.getElementById('refresh');
+        if (!btn) return null;
+        const r = btn.getBoundingClientRect();
+        const svg = btn.querySelector('svg');
+        const sr = svg ? svg.getBoundingClientRect() : null;
+        return {
+          tag: btn.tagName,
+          text: btn.textContent.trim(),
+          hasSvg: !!svg && sr && sr.width > 6 && sr.height > 6,
+          inTitlebar: !!btn.closest('.titlebar-left'),
+          beforePill: !!(btn.nextElementSibling && btn.nextElementSibling.id === 'updatePill'),
+          width: Math.round(r.width),
+          height: Math.round(r.height),
+          radius: getComputedStyle(btn).borderRadius,
+          title: btn.title,
+        };
+      })(),
+      oldUpdatePanel: !!document.querySelector('.update-panel'),
+      oldRefreshInFooter: !!document.querySelector('.foot #refresh'),
       heading: document.querySelector('h1').textContent,
       subtitle: document.querySelector('.head-text p') ? document.querySelector('.head-text p').textContent : '',
       descCount: document.querySelectorAll('.fmt-desc').length,
@@ -150,6 +169,22 @@ function assert(cond, label) {
         const r = tb.getBoundingClientRect();
         const btn = document.getElementById('winClose');
         const br = btn ? btn.getBoundingClientRect() : null;
+        const left = tb.querySelector('.titlebar-left');
+        const brand = tb.querySelector('.titlebar-brand');
+        const controls = tb.querySelector('.titlebar-controls');
+        const refresh = document.getElementById('refresh');
+        const pill = document.getElementById('updatePill');
+        const version = document.getElementById('appVersion');
+        const updateButton = document.getElementById('updateBtn');
+        const rr = refresh ? refresh.getBoundingClientRect() : null;
+        const pr = pill ? pill.getBoundingClientRect() : null;
+        const vr = version ? version.getBoundingClientRect() : null;
+        const ur = updateButton ? updateButton.getBoundingClientRect() : null;
+        const brandRect = brand ? brand.getBoundingClientRect() : null;
+        const controlsRect = controls ? controls.getBoundingClientRect() : null;
+        const inside = (a, b) => !!(a && b && a.left >= b.left - 1 && a.right <= b.right + 1 &&
+          a.top >= b.top - 1 && a.bottom <= b.bottom + 1);
+        const noDrag = (el) => (el ? (getComputedStyle(el).webkitAppRegion || getComputedStyle(el).getPropertyValue('-webkit-app-region')) : '');
         return {
           top: Math.round(r.top),
           height: Math.round(r.height),
@@ -168,6 +203,23 @@ function assert(cond, label) {
             const el = document.getElementById(id);
             return el ? Math.round(el.getBoundingClientRect().left) : -1;
           }),
+          left: {
+            hasLeft: !!left,
+            refreshNoDrag: noDrag(refresh),
+            pillNoDrag: noDrag(pill),
+            refreshInsideLeft: !!(left && refresh && left.contains(refresh)),
+            pillInsideLeft: !!(left && pill && left.contains(pill)),
+            refreshInsideBar: inside(rr, r),
+            pillInsideBar: inside(pr, r),
+            refreshBeforePill: !!(rr && pr && rr.right <= pr.left + 1),
+            pillContainsVersion: !!(pr && vr && inside(vr, pr)),
+            pillContainsButton: !!(pr && ur && inside(ur, pr)),
+            pillHeight: pr ? Math.round(pr.height) : 0,
+            refreshRound: refresh ? parseFloat(getComputedStyle(refresh).borderRadius) >= (rr ? rr.width / 2 - 1 : 999) : false,
+            brandVisible: !!(brandRect && brandRect.width > 40 && brandRect.height > 8),
+            brandNoOverlap: !!(brandRect && controlsRect && brandRect.right <= controlsRect.left + 1),
+            leftNoOverflow: !!(left && left.scrollWidth <= left.clientWidth + 1),
+          },
         };
       })(),
       wheelPreview: (() => {
@@ -207,8 +259,6 @@ function assert(cond, label) {
         const foot = rect('.foot');
         const quick = rect('.quick');
         const actions = rect('.actions');
-        const updateBtnRect = rect('#updateBtn');
-        const badgeRect = rect('#appVersion');
         const tops = [...document.querySelectorAll('.panel-top')];
         const panelRects = panels.map((p) => p.getBoundingClientRect());
         const bw = (el) => parseFloat(getComputedStyle(el).borderTopWidth) || 0;
@@ -225,19 +275,8 @@ function assert(cond, label) {
             Math.abs(bw(fmt) - bw(row)) < 0.05 && bw(fmt) > 0.4 &&
             getComputedStyle(fmt).borderTopColor === getComputedStyle(row).borderTopColor),
           panelTopBorder: tops[0] ? topBw(tops[0]) : 0,
-          samePanelTopStyle: tops.length === 3 && tops.every((t) => Math.abs(topBw(t) - topBw(tops[0])) < 0.05 && topBw(t) > 0.4),
-          updateHeaderHasBadgeAndBtn: !!(document.querySelector('.update-panel .panel-top #appVersion') &&
-            document.querySelector('.update-panel .panel-top #updateBtn')),
-          badgeInsideHeader: !!(badgeRect && updateBtnRect &&
-            badgeRect.right >= updateBtnRect.left && badgeRect.top >= updateBtnRect.top - 2 &&
-            badgeRect.bottom <= updateBtnRect.bottom + 2),
-          updateBtnInsideHeader: (() => {
-            const header = document.querySelector('.update-panel .panel-top');
-            if (!header || !updateBtnRect) return false;
-            const hr = header.getBoundingClientRect();
-            return updateBtnRect.left >= hr.left - 1 && updateBtnRect.right <= hr.right + 1 &&
-              updateBtnRect.top >= hr.top - 1 && updateBtnRect.bottom <= hr.bottom + 1;
-          })(),
+          samePanelTopStyle: tops.length === 2 && tops.every((t) => Math.abs(topBw(t) - topBw(tops[0])) < 0.05 && topBw(t) > 0.4),
+          noUpdatePanel: !document.querySelector('.update-panel'),
           footAligned: !!(foot && quick && actions &&
             Math.abs(quick.right - foot.right) <= 3 && Math.abs(actions.left - foot.left) <= 3 &&
             quick.left >= actions.right + 4),
@@ -296,9 +335,42 @@ function assert(cond, label) {
   assert(/Left Click \+ Shift/.test(initial.shortcutConvert), `اختصار التحويل الافتراضي: ${initial.shortcutConvert}`);
   assert(initial.shortcutDownload.indexOf('Ctrl+Shift+V') >= 0, `اختصار التنزيل الافتراضي: ${initial.shortcutDownload}`);
   assert(initial.saveText.indexOf('حفظ الإعدادات') >= 0, `زر الحفظ: ${initial.saveText}`);
-  assert(initial.refreshText === 'Refresh', `زر التحديث: ${initial.refreshText}`);
+  assert(
+    initial.refresh &&
+      initial.refresh.tag === 'BUTTON' &&
+      initial.refresh.text === '' &&
+      initial.refresh.hasSvg &&
+      initial.refresh.inTitlebar &&
+      initial.refresh.beforePill &&
+      initial.refresh.width === initial.refresh.height &&
+      initial.refresh.width >= 24 &&
+      initial.refresh.width <= 32 &&
+      initial.refresh.title.length > 0,
+    `زر التحديث أيقونة دائرية بأعلى يسار الترويسة قبل كبسولة التحديث (${JSON.stringify(initial.refresh)})`
+  );
+  assert(
+    initial.titlebar && initial.titlebar.left &&
+      initial.titlebar.left.hasLeft &&
+      initial.titlebar.left.refreshInsideLeft &&
+      initial.titlebar.left.pillInsideLeft &&
+      initial.titlebar.left.refreshInsideBar &&
+      initial.titlebar.left.pillInsideBar &&
+      initial.titlebar.left.refreshBeforePill &&
+      initial.titlebar.left.pillContainsVersion &&
+      initial.titlebar.left.pillContainsButton &&
+      initial.titlebar.left.refreshNoDrag === 'no-drag' &&
+      initial.titlebar.left.pillNoDrag === 'no-drag' &&
+      initial.titlebar.left.refreshRound &&
+      initial.titlebar.left.pillHeight >= 24 &&
+      initial.titlebar.left.pillHeight <= 31 &&
+      initial.titlebar.left.brandVisible &&
+      initial.titlebar.left.brandNoOverlap &&
+      initial.titlebar.left.leftNoOverflow,
+    `كبسولة التحديث [الإصدار • الحالة] وزر الأيقونة والعنوان داخل يسار الترويسة بدون تصادم (${JSON.stringify(initial.titlebar && initial.titlebar.left)})`
+  );
+  assert(!initial.oldUpdatePanel && !initial.oldRefreshInFooter, 'لوحة التحديث السفلية القديمة وزر Refresh النصي بالفوتر انشالوا');
   assert(initial.versionText === 'v0.3.0', `إصدار البرنامج: ${initial.versionText}`);
-  assert(initial.versionNextToUpdate, 'شارة الإصدار جنب زر فحص التحديثات');
+  assert(initial.versionNextToUpdate, 'شارة الإصدار بجانب زر فحص التحديثات داخل الكبسولة');
   assert(initial.updateBtnText === 'فحص التحديثات', `زر فحص التحديث: ${initial.updateBtnText}`);
   assert(initial.cards === 10, `10 بطاقات صيغ (${initial.cards})`);
   assert(initial.names.indexOf('PDF') >= 0 && initial.names.indexOf('WAV') >= 0, 'أسماء الصيغ ظاهرة');
@@ -323,26 +395,22 @@ function assert(cond, label) {
   );
 
   assert(
-    initial.geometry.panelCount === 3 &&
+    initial.geometry.panelCount === 2 &&
+      initial.geometry.noUpdatePanel &&
       initial.geometry.samePanelRadius &&
       initial.geometry.samePanelBounds &&
       initial.geometry.panelRadius === '16px',
-    `اللوحات الثلاث بهندسة موحّدة (${JSON.stringify(initial.geometry)})`
+    `اللوحتان بهندسة موحّدة ولوحة التحديث القديمة انحذفت (${JSON.stringify(initial.geometry)})`
   );
   assert(
     initial.geometry.sameCardStyle && initial.geometry.fmtRadius === initial.geometry.rowRadius,
     `بطاقة الصيغة وصف الاختصار بنفس نصف القطر/الحدود (${initial.geometry.fmtRadius} / ${initial.geometry.rowRadius})`
   );
   assert(
-    initial.geometry.samePanelTopStyle &&
-      initial.geometry.updateHeaderHasBadgeAndBtn &&
-      initial.geometry.badgeInsideHeader &&
-      initial.geometry.updateBtnInsideHeader,
-    `ترويسة التحديث (الإصدار + الزر) متحاذية مع باقي الترويسات (${JSON.stringify({
+    initial.geometry.samePanelTopStyle && initial.geometry.noUpdatePanel,
+    `ترويسات اللوحات المتبقية متحاذية بنفس النمط (${JSON.stringify({
       sameTop: initial.geometry.samePanelTopStyle,
-      header: initial.geometry.updateHeaderHasBadgeAndBtn,
-      badge: initial.geometry.badgeInsideHeader,
-      btn: initial.geometry.updateBtnInsideHeader,
+      noUpdatePanel: initial.geometry.noUpdatePanel,
     })})`
   );
   assert(
@@ -630,22 +698,29 @@ function assert(cond, label) {
 
   await win.webContents.executeJavaScript(`document.getElementById('refresh').click(); true`);
   await sleep(400);
-  const refreshed = await win.webContents.executeJavaScript(`(() => ({
-    checked: [...document.querySelectorAll('input[data-id]:checked')].map(i => i.dataset.id).join(','),
-    text: document.getElementById('refresh').textContent,
-    shortcutConvert: document.getElementById('shortcutConvert').textContent,
-  }))()`);
+  const refreshed = await win.webContents.executeJavaScript(`(() => {
+    const btn = document.getElementById('refresh');
+    return {
+      checked: [...document.querySelectorAll('input[data-id]:checked')].map(i => i.dataset.id).join(','),
+      text: btn.textContent.trim(),
+      hasSvg: !!btn.querySelector('svg'),
+      done: btn.classList.contains('is-done'),
+      spinning: btn.classList.contains('is-refreshing'),
+      disabled: btn.disabled,
+      shortcutConvert: document.getElementById('shortcutConvert').textContent,
+    };
+  })()`);
   assert(
     refreshed.checked === 'pdf,png,zip,mp3',
-    `Refresh رجّع الإعدادات المحفوظة (${refreshed.checked})`
+    `زر إعادة القراءة رجّع الإعدادات المحفوظة (${refreshed.checked})`
   );
   assert(
-    refreshed.text === 'تم التحديث' || refreshed.text === 'Refresh',
-    `حالة زر التحديث: ${refreshed.text}`
+    refreshed.text === '' && refreshed.hasSvg && refreshed.done && !refreshed.spinning && !refreshed.disabled,
+    `أيقونة التحديث بتعطي إشعار نجاح بصري بدون نص (${JSON.stringify(refreshed)})`
   );
   assert(
     /Left Click \+ Shift/.test(refreshed.shortcutConvert),
-    `Refresh رجّع الاختصار المحفوظ (${refreshed.shortcutConvert})`
+    `زر إعادة القراءة رجّع الاختصار المحفوظ (${refreshed.shortcutConvert})`
   );
 
   failNext = true;
@@ -782,37 +857,47 @@ function assert(cond, label) {
   });
   await win2.loadFile(PAGE);
   await sleep(1000);
-  const autoUi = await win2.webContents.executeJavaScript(`(() => ({
-    status: document.getElementById('updateStatus').textContent,
-    button: document.getElementById('updateBtn').textContent,
-    buttonDisabled: document.getElementById('updateBtn').disabled,
-    primary: document.getElementById('updateBtn').classList.contains('primary'),
-    notes: document.getElementById('updateNotes').textContent,
-    notesHidden: document.getElementById('updateNotes').hidden,
-    phaseAvailable: !document.getElementById('updateBtn').disabled &&
-      document.getElementById('updateBtn').textContent === 'تحديث',
-  }))()`);
+  const autoUi = await win2.webContents.executeJavaScript(`(() => {
+    const pill = document.getElementById('updatePill');
+    return {
+      status: document.getElementById('updateStatus').textContent,
+      button: document.getElementById('updateBtn').textContent,
+      buttonDisabled: document.getElementById('updateBtn').disabled,
+      primary: document.getElementById('updateBtn').classList.contains('primary'),
+      phase: pill ? pill.dataset.phase : '',
+      title: pill ? pill.title : '',
+      aria: pill ? (pill.getAttribute('aria-label') || '') : '',
+      styleOk: pill ? pill.classList.contains('is-ok') : false,
+      oldNotesPanel: !!document.getElementById('updateNotes'),
+      version: document.getElementById('appVersion').textContent,
+    };
+  })()`);
   assert(
     checkCalls > checksBeforeOpen,
     `الفحص التلقائي اشتغل لحاله عند فتح الإعدادات (${checksBeforeOpen} → ${checkCalls})`
   );
   assert(
-    /0\.3\.10/.test(autoUi.status) && autoUi.button === 'تحديث' && autoUi.primary && !autoUi.buttonDisabled,
-    `إشعار واضح بإصدار جديد وزر واحد «تحديث» (${autoUi.status} / ${autoUi.button})`
+    /0\.3\.10/.test(autoUi.status) && autoUi.button === 'تحديث' && autoUi.primary && !autoUi.buttonDisabled &&
+      autoUi.phase === 'available' && autoUi.version === 'v0.3.0' && !autoUi.oldNotesPanel,
+    `إشعار واضح بإصدار جديد داخل كبسولة الترويسة وزر واحد «تحديث» (${JSON.stringify(autoUi)})`
   );
   assert(
-    !autoUi.notesHidden && autoUi.notes === 'ملاحظات الإصدار الجديد',
-    `ملاحظات الإصدار ظاهرة (${autoUi.notes})`
+    /ملاحظات الإصدار الجديد/.test(autoUi.title) && /ملاحظات الإصدار الجديد/.test(autoUi.aria) && autoUi.styleOk,
+    `ملاحظات الإصدار ظاهرة كتلميح/قارئ شاشة على الكبسولة (${autoUi.title})`
   );
 
   await win2.webContents.executeJavaScript(`document.getElementById('updateBtn').click(); true`);
   await sleep(350);
-  const afterOneClick = await win2.webContents.executeJavaScript(`(() => ({
-    status: document.getElementById('updateStatus').textContent,
-    button: document.getElementById('updateBtn').textContent,
-    buttonDisabled: document.getElementById('updateBtn').disabled,
-    barHidden: document.getElementById('updateBar').hidden,
-  }))()`);
+  const afterOneClick = await win2.webContents.executeJavaScript(`(() => {
+    const pill = document.getElementById('updatePill');
+    return {
+      status: document.getElementById('updateStatus').textContent,
+      button: document.getElementById('updateBtn').textContent,
+      buttonDisabled: document.getElementById('updateBtn').disabled,
+      barHidden: document.getElementById('updateBar').hidden,
+      phase: pill ? pill.dataset.phase : '',
+    };
+  })()`);
   assert(
     downloadCalls >= 1 && installCalls === 1,
     `نقرة «تحديث» وحدة نزّلت وثبّتت بدون خطوة ثانية (تنزيل=${downloadCalls}، تثبيت=${installCalls})`
@@ -821,21 +906,28 @@ function assert(cond, label) {
     /تثبيت|إعادة التشغيل/.test(afterOneClick.status) &&
       afterOneClick.button === 'جارٍ التثبيت…' &&
       afterOneClick.buttonDisabled &&
-      afterOneClick.barHidden,
-    `الواجهة انتقلت تلقائياً لحالة التثبيت (${JSON.stringify(afterOneClick)})`
+      afterOneClick.barHidden &&
+      afterOneClick.phase === 'installing',
+    `الواجهة انتقلت تلقائياً لحالة التثبيت داخل الكبسولة (${JSON.stringify(afterOneClick)})`
   );
 
   // إعادة فتح النافذة الموجودة تبلّغ الواجهة وتعيد الفحص بهدوء لو رجعت idle
   win2.webContents.send('update:status', { type: 'error', message: 'فشل تجريبي' });
   await sleep(120);
-  const afterError = await win2.webContents.executeJavaScript(`(() => ({
-    status: document.getElementById('updateStatus').textContent,
-    button: document.getElementById('updateBtn').textContent,
-    disabled: document.getElementById('updateBtn').disabled,
-  }))()`);
+  const afterError = await win2.webContents.executeJavaScript(`(() => {
+    const pill = document.getElementById('updatePill');
+    return {
+      status: document.getElementById('updateStatus').textContent,
+      button: document.getElementById('updateBtn').textContent,
+      disabled: document.getElementById('updateBtn').disabled,
+      phase: pill ? pill.dataset.phase : '',
+      isErr: pill ? pill.classList.contains('is-err') : false,
+    };
+  })()`);
   assert(
-    /فشل تجريبي/.test(afterError.status) && afterError.button === 'تحديث' && !afterError.disabled,
-    `فشل التثبيت يرجّع زر «تحديث» شغّال مع سبب الخطأ (${JSON.stringify(afterError)})`
+    /فشل تجريبي/.test(afterError.status) && afterError.button === 'تحديث' && !afterError.disabled &&
+      afterError.phase === 'available' && afterError.isErr,
+    `فشل التثبيت يرجّع زر «تحديث» شغّال مع سبب الخطأ داخل الكبسولة (${JSON.stringify(afterError)})`
   );
   win2.destroy();
 

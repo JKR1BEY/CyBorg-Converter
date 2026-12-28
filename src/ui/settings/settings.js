@@ -9,8 +9,8 @@ const cancelBtn = document.getElementById('cancel');
 const saveBtn = document.getElementById('save');
 const refreshBtn = document.getElementById('refresh');
 const appVersionEl = document.getElementById('appVersion');
+const updatePill = document.getElementById('updatePill');
 const updateStatusEl = document.getElementById('updateStatus');
-const updateNotesEl = document.getElementById('updateNotes');
 const updateBtn = document.getElementById('updateBtn');
 const updateBar = document.getElementById('updateBar');
 const updateFill = document.getElementById('updateFill');
@@ -175,15 +175,29 @@ function withTimeout(promise, ms, message) {
   });
 }
 
+let refreshResetTimer = null;
+
+/* الكبسولة بأعلى يسار الترويسة: [الإصدار] • [الحالة/الإجراء]
+   النص التفصيلي + ملاحظات الإصدار بيظهروا كتلميح (title) على الكبسولة،
+   ومنطقة status مخفية لقارئ الشاشة. */
 function setUpdateStatus(text, kind = '', notes = '') {
-  updateStatusEl.textContent = text;
-  updateStatusEl.className = `update-status ${kind}`.trim();
-  updateNotesEl.hidden = !notes;
-  updateNotesEl.textContent = notes || '';
+  const msg = String(text || '');
+  if (updateStatusEl) {
+    updateStatusEl.textContent = msg;
+    updateStatusEl.className = `sr-only ${kind}`.trim();
+  }
+  if (updatePill) {
+    updatePill.classList.toggle('is-ok', kind === 'ok');
+    updatePill.classList.toggle('is-err', kind === 'err');
+    const tip = notes ? `${msg}\n${notes}` : msg;
+    updatePill.title = tip;
+    updatePill.setAttribute('aria-label', `تحديث البرنامج — ${tip}`);
+  }
 }
 
 function setUpdateButton(label, phase, primary = false) {
   updatePhase = phase;
+  if (updatePill) updatePill.dataset.phase = phase;
   updateBtn.textContent = label;
   updateBtn.classList.toggle('primary', !!primary);
   updateBtn.classList.toggle('ghost', !primary && phase === 'idle');
@@ -193,8 +207,8 @@ function setUpdateButton(label, phase, primary = false) {
 }
 
 function resetUpdateBar() {
-  updateBar.hidden = true;
-  updateFill.style.width = '0%';
+  if (updateBar) updateBar.hidden = true;
+  if (updateFill) updateFill.style.width = '0%';
 }
 
 async function loadVersion() {
@@ -213,12 +227,7 @@ function autoInstallFromReady() {
   clearTimeout(autoCheckTimer);
   autoCheckTimer = null;
   resetUpdateBar();
-  updatePhase = 'installing';
-  updateBtn.textContent = 'جارٍ التثبيت…';
-  updateBtn.disabled = true;
-  updateBtn.classList.add('primary');
-  updateBtn.classList.remove('ghost');
-  updateBtn.setAttribute('aria-busy', 'true');
+  setUpdateButton('جارٍ التثبيت…', 'installing', true);
   setUpdateStatus('تم تنزيل التحديث — جارٍ التثبيت وإعادة التشغيل…', 'ok');
   try {
     window.api.installUpdate();
@@ -273,8 +282,7 @@ async function checkUpdates() {
 async function downloadUpdate() {
   if (updatePhase !== 'available' && updatePhase !== 'ready') return;
   installRequested = false;
-  setUpdateButton('جارٍ التنزيل…', 'downloading');
-  updateBtn.classList.add('primary');
+  setUpdateButton('جارٍ التنزيل…', 'downloading', true);
   updateBar.hidden = false;
   updateFill.style.width = '2%';
   setUpdateStatus('جارٍ تنزيل التحديث… 0%', '');
@@ -306,12 +314,7 @@ if (window.api.onUpdateStatus) {
       const p = Math.max(0, Math.min(100, Math.round(s.percent || 0)));
       updateBar.hidden = false;
       updateFill.style.width = `${p}%`;
-      updatePhase = 'downloading';
-      updateBtn.textContent = `جارٍ التنزيل… ${p}%`;
-      updateBtn.disabled = true;
-      updateBtn.classList.add('primary');
-      updateBtn.classList.remove('ghost');
-      updateBtn.setAttribute('aria-busy', 'true');
+      setUpdateButton(`جارٍ التنزيل… ${p}%`, 'downloading', true);
       setUpdateStatus(`جارٍ تنزيل التحديث… ${p}%`, '');
     } else if (s.type === 'downloaded') {
       if (updatePhase === 'installing' || installRequested) {
@@ -322,12 +325,7 @@ if (window.api.onUpdateStatus) {
     } else if (s.type === 'installing') {
       installRequested = true;
       resetUpdateBar();
-      updatePhase = 'installing';
-      updateBtn.textContent = 'جارٍ التثبيت…';
-      updateBtn.disabled = true;
-      updateBtn.classList.add('primary');
-      updateBtn.classList.remove('ghost');
-      updateBtn.setAttribute('aria-busy', 'true');
+      setUpdateButton('جارٍ التثبيت…', 'installing', true);
       setUpdateStatus(
         `جارٍ تثبيت التحديث${s.version ? ` ${s.version}` : ''}… البرنامج رح يعيد التشغيل.`,
         'ok'
@@ -867,6 +865,8 @@ function refresh() {
   selectAllBtn.disabled = saving || refreshing;
   cancelBtn.disabled = saving || refreshing;
   refreshBtn.disabled = saving || refreshing;
+  refreshBtn.classList.toggle('is-refreshing', refreshing);
+  refreshBtn.setAttribute('aria-busy', refreshing ? 'true' : 'false');
   if (wheelPreviewModal && !wheelPreviewModal.hidden) renderFullWheel();
   refreshShortcutsUI();
 }
@@ -945,7 +945,7 @@ async function init(options = {}) {
     showError('ما قدرنا نقرأ الإعدادات. جرّب تسكّر البرنامج وتفتحه من جديد.');
     console.error(err);
   } finally {
-    // عند فتح الإعدادات فقط (مو زر Refresh): فحص تحديث تلقائي هادئ بعد ما الواجهة تجهز
+    // عند فتح الإعدادات فقط: فحص تحديث تلقائي هادئ بعد ما الواجهة تجهز
     if (options && options.autoCheck) scheduleAutoCheck();
   }
 }
@@ -963,9 +963,13 @@ clearAllBtn.addEventListener('click', () => {
 refreshBtn.addEventListener('click', async () => {
   if (saving || refreshing) return;
   refreshing = true;
+  clearTimeout(refreshResetTimer);
+  refreshResetTimer = null;
   stopRecording();
   showError('');
-  refreshBtn.textContent = '…';
+  refreshBtn.classList.remove('is-done');
+  refreshBtn.classList.add('is-refreshing');
+  refreshBtn.setAttribute('aria-busy', 'true');
   refresh();
   let ok = false;
   try {
@@ -973,12 +977,15 @@ refreshBtn.addEventListener('click', async () => {
     ok = errorBox.hidden;
   } finally {
     refreshing = false;
-    refreshBtn.textContent = ok ? 'تم التحديث' : 'Refresh';
+    refreshBtn.classList.remove('is-refreshing');
+    refreshBtn.classList.toggle('is-done', ok);
+    refreshBtn.setAttribute('aria-busy', 'false');
     refresh();
     if (ok) {
-      setTimeout(() => {
-        if (!refreshing) refreshBtn.textContent = 'Refresh';
-      }, 1200);
+      refreshResetTimer = setTimeout(() => {
+        refreshResetTimer = null;
+        refreshBtn.classList.remove('is-done');
+      }, 1400);
     }
   }
 });

@@ -11,10 +11,28 @@
 </head>
 <body>
   <header class="titlebar" id="titlebar">
-    <div class="titlebar-brand">
-      <span class="titlebar-logo" aria-hidden="true"></span>
-      <span class="titlebar-name">الإعدادات — محوّل الملفات</span>
-      <span class="titlebar-c2" aria-hidden="true">c²</span>
+    <div class="titlebar-left">
+      <button type="button" class="icon-btn refresh-btn" id="refresh"
+              title="إعادة قراءة الإعدادات المحفوظة" aria-label="إعادة قراءة الإعدادات المحفوظة">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M20 11a8.1 8.1 0 0 0-15.5-2.5L3 10" />
+          <path d="M3 4v6h6" />
+          <path d="M4 13a8.1 8.1 0 0 0 15.5 2.5L21 14" />
+          <path d="M21 20v-6h-6" />
+        </svg>
+      </button>
+      <div class="update-pill" id="updatePill" data-phase="idle" role="group" aria-label="تحديث البرنامج" title="تحديث البرنامج">
+        <span class="pill-version" id="appVersion">…</span>
+        <span class="pill-dot" aria-hidden="true">•</span>
+        <button type="button" class="pill-action" id="updateBtn">فحص التحديثات</button>
+        <span class="update-bar" id="updateBar" hidden aria-hidden="true"><i id="updateFill"></i></span>
+        <span class="sr-only" id="updateStatus" role="status" aria-live="polite"></span>
+      </div>
+      <div class="titlebar-brand">
+        <span class="titlebar-logo" aria-hidden="true"></span>
+        <span class="titlebar-name">الإعدادات — محوّل الملفات</span>
+        <span class="titlebar-c2" aria-hidden="true">c²</span>
+      </div>
     </div>
     <div class="titlebar-controls" id="titlebarControls">
       <button type="button" class="win-btn" id="winMin" title="تصغير" aria-label="تصغير">
@@ -97,26 +115,10 @@
       </div>
     </section>
 
-    <section class="panel update-panel" aria-label="تحديث البرنامج">
-      <div class="panel-top">
-        <span class="panel-title">تحديث البرنامج</span>
-        <div class="update-actions">
-          <span class="counter version-badge" id="appVersion">…</span>
-          <button type="button" class="btn update-btn" id="updateBtn">فحص التحديثات</button>
-        </div>
-      </div>
-      <div class="update-body">
-        <div class="update-status" id="updateStatus" role="status" aria-live="polite">جارٍ التحقق من آخر إصدار…</div>
-        <div class="update-notes" id="updateNotes" hidden></div>
-        <div class="update-bar" id="updateBar" hidden><i id="updateFill"></i></div>
-      </div>
-    </section>
-
     <div class="error" id="error" role="alert" hidden></div>
 
     <footer class="foot">
       <div class="quick">
-        <button type="button" class="btn ghost" id="refresh" title="إعادة قراءة الإعدادات">Refresh</button>
         <button type="button" class="btn ghost" id="selectAll">تحديد الكل</button>
         <button type="button" class="btn ghost" id="clearAll">مسح الكل</button>
       </div>

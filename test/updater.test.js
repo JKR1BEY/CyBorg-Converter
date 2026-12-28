@@ -351,6 +351,8 @@ function sha256Hex(buf) {
       assetPath: 'C:\\data\\updates\\setup.exe',
       mode: 'portable',
       targetExe: 'C:\\apps\\FileConverter.exe',
+      runningExe: 'C:\\apps\\FileConverter.exe',
+      productName: 'محوّل الملفات',
       version: 'v0.3.6',
       resultFile: 'C:\\data\\updates\\result.json',
       logFile: 'C:\\data\\updates\\update.log',
@@ -363,14 +365,17 @@ function sha256Hex(buf) {
     assert.strictEqual(args[args.indexOf('-File') + 1], 'C:\\app\\update-helper.ps1');
     assert.strictEqual(args[args.indexOf('-WaitPid') + 1], '1234');
     assert.strictEqual(args[args.indexOf('-Mode') + 1], 'portable');
+    assert.strictEqual(args[args.indexOf('-RunningExe') + 1], 'C:\\apps\\FileConverter.exe');
+    assert.strictEqual(args[args.indexOf('-ProductName') + 1], 'محوّل الملفات');
     assert.strictEqual(args[args.indexOf('-Version') + 1], '0.3.6');
     assert.strictEqual(args[args.indexOf('-IntegrityAlgorithm') + 1], 'sha512');
     assert.strictEqual(args[args.indexOf('-IntegrityValue') + 1], 'f'.repeat(128));
     assert.strictEqual(args[args.indexOf('-ExpectedSize') + 1], '42');
     assert(args.includes('-NoRestart') && args.includes('-NoUi'));
+    assert(!args.includes('-SpawnDetached'));
   });
 
-  await test('applyUpdate يشغّل المساعد منفصلاً ويمرّر الإعدادات', async () => {
+  await test('applyUpdate يشغّل بوت WMI ويرجّع PID المساعد المنفصل بعد تأكيد بدء التشغيل', async () => {
     const dir = tempDir();
     try {
       const assetPath = path.join(dir, 'FileConverter-Setup-0.3.6.exe');
@@ -382,28 +387,101 @@ function sha256Hex(buf) {
       fakeChild.unref = () => {};
       const spawnImpl = (cmd, args, options) => {
         spawnOpts = { cmd, args, options };
-        setImmediate(() => fakeChild.emit('spawn'));
+        const infoIndex = args.indexOf('-SpawnInfoFile');
+        const infoFile = infoIndex >= 0 ? args[infoIndex + 1] : '';
+        setTimeout(() => {
+          if (infoFile) {
+            fs.writeFileSync(infoFile, JSON.stringify({ ok: true, pid: 4321, time: 'now' }), 'utf8');
+          }
+          fakeChild.emit('exit', 0, null);
+        }, 15);
         return fakeChild;
       };
       const result = await U.applyUpdate({
         version: '0.3.6',
         assetPath,
         mode: 'installed',
+        targetExe: 'C:\\apps\\FileConverter.exe',
+        runningExe: 'C:\\apps\\FileConverter.exe',
+        productName: 'محوّل الملفات',
         userDataDir: dir,
         integrity: { algorithm: 'sha256', hex: sha256Hex(Buffer.from('bytes')) },
         size: 5,
         helperPath,
         spawnImpl,
+        pid: 555,
+        pollIntervalMs: 10,
+        detachTimeoutMs: 2000,
       });
       assert.strictEqual(result.ok, true);
-      assert.strictEqual(result.pid, 777);
-      assert.strictEqual(spawnOpts.options.detached, true);
+      assert.strictEqual(result.pid, 4321);
+      assert.strictEqual(spawnOpts.options.detached, false, 'بوت WMI يعمل ملتصقاً مؤقتاً لأن detached:true يُخرج PowerShell بدون تنفيذ على ويندوز');
       assert.strictEqual(spawnOpts.options.windowsHide, true);
       assert.strictEqual(spawnOpts.options.stdio, 'ignore');
+      assert(spawnOpts.args.includes('-SpawnDetached'), 'بوت WMI يستخدم وضع SpawnDetached');
+      assert(spawnOpts.args.includes('-SpawnInfoFile'), 'بوت WMI يكتب ملف تأكيد التشغيل');
+      assert.strictEqual(spawnOpts.args[spawnOpts.args.indexOf('-WaitPid') + 1], '555');
+      assert.strictEqual(spawnOpts.args[spawnOpts.args.indexOf('-RunningExe') + 1], 'C:\\apps\\FileConverter.exe');
+      assert.strictEqual(spawnOpts.args[spawnOpts.args.indexOf('-ProductName') + 1], 'محوّل الملفات');
       assert(fs.existsSync(path.join(dir, 'updates')), 'مجلد التحديثات اتعمل');
       assert.strictEqual(result.resultFile, path.join(dir, 'updates', 'update-result.json'));
       assert.strictEqual(result.logFile, path.join(dir, 'updates', 'update.log'));
       assert.strictEqual(result.args[result.args.indexOf('-IntegrityValue') + 1], sha256Hex(Buffer.from('bytes')));
+      assert(!result.args.includes('-SpawnDetached'), 'وسائط المساعد الفعلي بدون SpawnDetached');
+    } finally {
+      removeDir(dir);
+    }
+  });
+
+  await test('applyUpdate يرجع HELPER_SPAWN إذا فشل بوت WMI أو لم يؤكد التشغيل', async () => {
+    const dir = tempDir();
+    try {
+      const assetPath = path.join(dir, 'FileConverter-Setup-0.3.6.exe');
+      fs.writeFileSync(assetPath, 'bytes');
+      const helperPath = path.join(__dirname, '..', 'src', 'update-helper.ps1');
+      const failBoot = (cmd, args) => {
+        const fake = new EventEmitter();
+        fake.pid = 778;
+        fake.unref = () => {};
+        const infoIndex = args.indexOf('-SpawnInfoFile');
+        const infoFile = infoIndex >= 0 ? args[infoIndex + 1] : '';
+        setTimeout(() => {
+          if (infoFile) fs.writeFileSync(infoFile, JSON.stringify({ ok: false, error: 'WMI denied' }), 'utf8');
+          fake.emit('exit', 1, null);
+        }, 10);
+        return fake;
+      };
+      const denied = await U.applyUpdate({
+        version: '0.3.6',
+        assetPath,
+        userDataDir: dir,
+        helperPath,
+        spawnImpl: failBoot,
+        pollIntervalMs: 10,
+        detachTimeoutMs: 1000,
+      });
+      assert.strictEqual(denied.ok, false);
+      assert.strictEqual(denied.errorCode, 'HELPER_SPAWN');
+      assert(/WMI denied/.test(denied.error));
+
+      const silentBoot = (cmd, args) => {
+        const fake = new EventEmitter();
+        fake.pid = 779;
+        fake.unref = () => {};
+        setTimeout(() => fake.emit('exit', 0, null), 10);
+        return fake;
+      };
+      const silent = await U.applyUpdate({
+        version: '0.3.6',
+        assetPath,
+        userDataDir: dir,
+        helperPath,
+        spawnImpl: silentBoot,
+        pollIntervalMs: 10,
+        detachTimeoutMs: 80,
+      });
+      assert.strictEqual(silent.ok, false);
+      assert.strictEqual(silent.errorCode, 'HELPER_SPAWN');
     } finally {
       removeDir(dir);
     }

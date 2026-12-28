@@ -78,13 +78,246 @@ body {
   pointer-events: none;
 }
 
+/* يسار الشريط: زر التحديث الدائري + كبسولة الإصدار/الحالة + اسم التطبيق */
+.titlebar-left {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  direction: ltr;
+}
+
+.titlebar button,
+.titlebar .update-pill {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+.icon-btn.refresh-btn {
+  position: relative;
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  color: #d9ddff;
+  background: radial-gradient(circle at 35% 24%, rgba(82, 88, 144, 0.9), rgba(23, 25, 43, 0.96));
+  border: 1px solid rgba(164, 152, 255, 0.36);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  cursor: pointer;
+  transition: color 130ms ease, border-color 130ms ease, background 130ms ease, box-shadow 130ms ease, transform 90ms ease;
+}
+
+.icon-btn.refresh-btn svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+  transform-origin: 50% 50%;
+}
+
+.icon-btn.refresh-btn:hover {
+  color: #ffffff;
+  border-color: rgba(188, 176, 255, 0.7);
+  background: radial-gradient(circle at 35% 24%, rgba(108, 108, 190, 0.94), rgba(34, 32, 66, 0.98));
+  box-shadow: 0 0 0 3px rgba(140, 120, 255, 0.14), 0 4px 14px rgba(0, 0, 0, 0.34);
+}
+
+.icon-btn.refresh-btn:active {
+  transform: scale(0.93);
+}
+
+.icon-btn.refresh-btn:focus-visible,
+.pill-action:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(150, 160, 255, 0.65);
+}
+
+.icon-btn.refresh-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+  transform: none;
+}
+
+.icon-btn.refresh-btn.is-refreshing svg {
+  animation: refresh-spin 0.7s linear infinite;
+}
+
+.icon-btn.refresh-btn.is-done {
+  color: #86efac;
+  border-color: rgba(134, 239, 172, 0.55);
+  background: radial-gradient(circle at 35% 24%, rgba(40, 108, 82, 0.92), rgba(18, 42, 36, 0.96));
+}
+
+@keyframes refresh-spin {
+  to { transform: rotate(360deg); }
+}
+
+.update-pill {
+  position: relative;
+  flex: 0 1 auto;
+  min-width: 0;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 4px 0 9px;
+  border-radius: 999px;
+  direction: ltr;
+  color: #e6e8ff;
+  background: linear-gradient(180deg, rgba(43, 40, 74, 0.94), rgba(19, 21, 37, 0.97));
+  border: 1px solid rgba(160, 150, 255, 0.3);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 4px 12px rgba(0, 0, 0, 0.28);
+  transition: border-color 150ms ease, box-shadow 150ms ease, background 150ms ease;
+}
+
+.update-pill[data-phase="checking"] {
+  border-color: rgba(140, 160, 255, 0.48);
+}
+
+.update-pill[data-phase="available"],
+.update-pill[data-phase="ready"] {
+  border-color: rgba(178, 154, 255, 0.78);
+  background: linear-gradient(180deg, rgba(92, 76, 182, 0.94), rgba(55, 43, 118, 0.97));
+  box-shadow: 0 0 0 1px rgba(154, 140, 255, 0.18), 0 0 16px rgba(124, 100, 255, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+
+.update-pill[data-phase="downloading"],
+.update-pill[data-phase="installing"] {
+  border-color: rgba(136, 166, 255, 0.7);
+  background: linear-gradient(180deg, rgba(62, 74, 140, 0.94), rgba(33, 39, 82, 0.97));
+}
+
+.update-pill[data-phase="installing"] {
+  animation: pill-pulse 1.1s ease-in-out infinite;
+}
+
+.update-pill.is-err {
+  border-color: rgba(248, 113, 113, 0.55);
+}
+
+@keyframes pill-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(124, 141, 255, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.1); }
+  50% { box-shadow: 0 0 0 4px rgba(124, 141, 255, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.1); }
+}
+
+.pill-version {
+  flex: 0 0 auto;
+  direction: ltr;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.2px;
+  color: #e5e2ff;
+  white-space: nowrap;
+}
+
+.pill-dot {
+  flex: 0 0 auto;
+  font-size: 10px;
+  line-height: 1;
+  color: rgba(198, 188, 255, 0.6);
+}
+
+.pill-action {
+  flex: 0 1 auto;
+  min-width: 0;
+  height: 22px;
+  padding: 0 9px;
+  border: none;
+  border-radius: 999px;
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: #e4e7ff;
+  background: transparent;
+  cursor: pointer;
+  transition: background 130ms ease, color 130ms ease, box-shadow 130ms ease, transform 90ms ease, opacity 130ms ease;
+}
+
+.pill-action:hover:not(:disabled) {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.13);
+}
+
+.pill-action:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.pill-action:disabled {
+  cursor: default;
+  opacity: 0.88;
+}
+
+.update-pill[data-phase="available"] .pill-action,
+.update-pill[data-phase="ready"] .pill-action,
+.update-pill[data-phase="downloading"] .pill-action,
+.update-pill[data-phase="installing"] .pill-action {
+  color: #ffffff;
+  background: linear-gradient(140deg, #6191ff, #9a5cff);
+  box-shadow: 0 2px 9px rgba(90, 84, 220, 0.45);
+}
+
+.update-pill[data-phase="checking"] .pill-action {
+  color: rgba(226, 231, 255, 0.7);
+}
+
+.update-bar {
+  position: absolute;
+  left: 13px;
+  right: 13px;
+  bottom: 1.5px;
+  height: 2px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.update-bar[hidden] {
+  display: none;
+}
+
+.update-bar i {
+  display: block;
+  width: 0;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #7dd3fc, #c084fc);
+  transition: width 0.2s ease;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 .titlebar-brand {
+  flex: 0 1 auto;
   min-width: 0;
   display: flex;
   align-items: center;
   gap: 9px;
   direction: rtl;
   pointer-events: none;
+  overflow: hidden;
 }
 
 .titlebar-logo {
@@ -810,81 +1043,6 @@ h1 {
   border: 1px solid rgba(248, 113, 113, 0.28);
 }
 
-/* -------------------------------- التحديث ------------------------------- */
-
-.update-panel {
-  padding: 7px 10px 8px;
-}
-
-.update-panel .panel-top {
-  margin-bottom: 3px;
-}
-
-.update-body {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  padding: 0 2px;
-  min-width: 0;
-}
-
-.update-text {
-  flex: 1;
-  min-width: 0;
-}
-
-.update-actions {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.version-badge {
-  direction: ltr;
-  white-space: nowrap;
-  font-size: 10.5px;
-  padding: 3px 9px;
-}
-
-.update-status {
-  min-width: 0;
-  font-size: 11.5px;
-  line-height: 1.55;
-  color: var(--geo-muted);
-  overflow-wrap: anywhere;
-}
-
-.update-status.ok { color: #86efac; }
-.update-status.err { color: #fca5a5; }
-
-.update-notes {
-  margin-top: 0;
-  max-height: 54px;
-  overflow: auto;
-  font-size: 10.5px;
-  line-height: 1.55;
-  color: rgba(226, 231, 255, 0.45);
-  white-space: pre-wrap;
-}
-
-.update-bar {
-  margin: 1px 0 0;
-  height: 5px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.08);
-  overflow: hidden;
-}
-
-.update-bar i {
-  display: block;
-  width: 0;
-  height: 100%;
-  border-radius: inherit;
-  background: linear-gradient(90deg, #6191ff, #9a5cff);
-  transition: width 0.2s ease;
-}
-
 /* -------------------------------- الأزرار -------------------------------- */
 
 .foot {
@@ -949,15 +1107,6 @@ h1 {
 }
 
 /* أزرار عناصر الثيم الموحّد: نفس الهندسة/الحدود/المحاذاة */
-.btn.update-btn {
-  min-width: 96px;
-  padding: 5px 12px;
-  border-radius: var(--geo-radius-xs);
-  font-size: 11px;
-  font-weight: 700;
-  white-space: nowrap;
-}
-
 .btn.shortcut-change {
   min-width: 54px;
   padding: 5px 10px;
@@ -1006,6 +1155,9 @@ h1 {
   .quick, .actions { gap: 6px; }
   .foot .btn { padding: 6px 10px; }
   .foot .btn.ghost { padding: 6px 8px; }
+  .titlebar { gap: 8px; padding: 0 8px 0 9px; }
+  .titlebar-left { gap: 5px; }
+  .titlebar-brand { gap: 6px; }
 }
 
 /* نوافذ قصيرة (شاشات صغيرة): منضغط المسافات شوي عشان كل شي يضل ظاهر بدون تمرير */
@@ -1038,14 +1190,13 @@ h1 {
   .shortcut-desc { font-size: 9px; line-height: 1.25; }
   .shortcut-value { min-width: 100px; padding: 4px 9px; border-radius: 8px; font-size: 10.5px; }
   .btn.shortcut-change { padding: 3px 9px; font-size: 10px; min-width: 46px; border-radius: 8px; }
-  .update-panel { padding: 4px 8px; }
-  .update-panel .panel-top { margin-bottom: 2px; }
-  .update-body { gap: 2px; padding: 0 2px; }
-  .update-actions { gap: 5px; }
-  .update-status { font-size: 10px; line-height: 1.4; }
-  .version-badge { font-size: 9.5px; padding: 2px 7px; }
-  .btn.update-btn { min-width: 74px; padding: 3px 9px; border-radius: 8px; font-size: 10px; }
-  .update-notes { font-size: 9.5px; max-height: 28px; }
+  .titlebar { height: 38px; padding: 0 8px 0 10px; }
+  .icon-btn.refresh-btn { width: 26px; height: 26px; }
+  .icon-btn.refresh-btn svg { width: 13px; height: 13px; }
+  .update-pill { height: 26px; padding: 0 3px 0 7px; gap: 4px; }
+  .pill-version { font-size: 9.5px; }
+  .pill-dot { font-size: 9px; }
+  .pill-action { height: 20px; padding: 0 7px; font-size: 9.5px; }
   .btn { padding: 6px 11px; border-radius: 9px; font-size: 11.5px; }
   .btn.ghost { padding: 5px 9px; font-size: 10.5px; }
   .foot { padding-top: 3px; gap: 8px; }

@@ -2468,6 +2468,8 @@ function registerIpc() {
           assetPath: updateDownloaded.filePath,
           mode,
           targetExe,
+          runningExe: normalizePath(process.execPath),
+          productName: app.getName(),
           pid: process.pid,
           userDataDir: app.getPath('userData'),
           integrity: updateDownloaded.integrity,

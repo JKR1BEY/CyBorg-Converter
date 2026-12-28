@@ -538,6 +538,8 @@ function helperArgs({
   assetPath,
   mode,
   targetExe,
+  runningExe,
+  productName,
   version,
   resultFile,
   logFile,
@@ -564,6 +566,10 @@ function helperArgs({
     mode === 'portable' ? 'portable' : 'installed',
     '-TargetExe',
     targetExe || '',
+    '-RunningExe',
+    runningExe || targetExe || '',
+    '-ProductName',
+    productName || '',
     '-Version',
     normalizeVersion(version || ''),
     '-ResultFile',
@@ -583,15 +589,20 @@ function helperArgs({
 }
 
 /**
- * Spawns the detached PowerShell helper that waits for this process to exit,
- * applies the update (installer or portable replacement), rolls back on failure
- * and starts the app again.
+ * Launches the real update helper through a short-lived PowerShell bootstrap
+ * that calls WMI Win32_Process.Create. A process created by WMI lives outside
+ * Electron's Windows Job Object, so it survives app.exit()/app.quit() and can
+ * wait for every app process to exit, replace files, repair shortcuts and
+ * relaunch the updated build. We wait for the bootstrap to report the helper
+ * PID via the spawn-info file before resolving.
  */
 async function applyUpdate({
   version,
   assetPath,
   mode = 'installed',
   targetExe = '',
+  runningExe = '',
+  productName = '',
   pid = process.pid,
   userDataDir,
   integrity,
@@ -599,10 +610,12 @@ async function applyUpdate({
   helperPath = path.join(__dirname, 'update-helper.ps1'),
   resultFile,
   logFile,
+  spawnInfoFile,
   spawnImpl = spawn,
   env = process.env,
   powershell = 'powershell.exe',
-  detachTimeoutMs = 1500,
+  detachTimeoutMs = 8000,
+  pollIntervalMs = 40,
   extraArgs = [],
 } = {}) {
   if (!assetPath || !fs.existsSync(assetPath)) {
@@ -620,17 +633,17 @@ async function applyUpdate({
   }
   resultFile = resultFile || path.join(updatesDir, 'update-result.json');
   logFile = logFile || path.join(updatesDir, 'update.log');
-  try {
-    fs.unlinkSync(resultFile);
-  } catch (_) {
-    /* ignore */
-  }
+  spawnInfoFile = spawnInfoFile || path.join(updatesDir, 'update-spawn.json');
+  unlinkQuiet(resultFile);
+  unlinkQuiet(spawnInfoFile);
 
   const args = helperArgs({
     pid,
     assetPath,
     mode,
     targetExe: targetExe || '',
+    runningExe: runningExe || targetExe || '',
+    productName: productName || '',
     version,
     resultFile,
     logFile,
@@ -638,18 +651,79 @@ async function applyUpdate({
     size,
     helperPath,
   }).concat(Array.isArray(extraArgs) ? extraArgs : []);
+  const bootstrapArgs = args.concat(['-SpawnDetached', '-SpawnInfoFile', spawnInfoFile]);
 
   return new Promise((resolve) => {
     let settled = false;
     let child = null;
+    let timer = null;
+    let exited = false;
+    let exitCode = null;
+    let lastError = 'Detached update helper did not confirm startup';
+
     const finish = (result) => {
       if (settled) return;
       settled = true;
+      if (timer) clearTimeout(timer);
+      if (child) {
+        try {
+          if (typeof child.removeAllListeners === 'function') child.removeAllListeners();
+          if (typeof child.unref === 'function') child.unref();
+        } catch (_) {
+          /* ignore */
+        }
+      }
       resolve(result);
     };
+
+    const readSpawnInfo = () => {
+      try {
+        if (!fs.existsSync(spawnInfoFile)) return null;
+        const raw = fs.readFileSync(spawnInfoFile, 'utf8');
+        if (!raw || !raw.trim()) return null;
+        return JSON.parse(raw);
+      } catch (_) {
+        return null;
+      }
+    };
+
+    const checkSpawnInfo = () => {
+      const info = readSpawnInfo();
+      if (!info) return false;
+      if (info.ok && Number(info.pid) > 0) {
+        finish({ ok: true, pid: Number(info.pid), resultFile, logFile, args, spawnInfoFile });
+        return true;
+      }
+      if (info.ok === false) {
+        lastError = info.error || lastError;
+        finish({ ok: false, errorCode: 'HELPER_SPAWN', error: lastError });
+        return true;
+      }
+      return false;
+    };
+
+    const deadline = Date.now() + Math.max(500, Number(detachTimeoutMs) || 8000);
+    const poll = () => {
+      if (settled) return;
+      if (checkSpawnInfo()) return;
+      if (Date.now() >= deadline) {
+        if (exited && exitCode !== null && exitCode !== 0) {
+          lastError = `${lastError} (launcher exited with code ${exitCode})`;
+        } else if (exited) {
+          lastError = `${lastError} (launcher exited before reporting)`;
+        }
+        finish({ ok: false, errorCode: 'HELPER_SPAWN', error: lastError });
+        return;
+      }
+      timer = setTimeout(poll, Math.max(10, Number(pollIntervalMs) || 40));
+    };
+
     try {
-      child = spawnImpl(powershell, args, {
-        detached: true,
+      child = spawnImpl(powershell, bootstrapArgs, {
+        // Short-lived launcher only: it confirms WMI creation via spawnInfoFile
+        // before Electron quits. detached:true makes powershell.exe on Windows
+        // exit silently without running the script, so keep it attached.
+        detached: false,
         stdio: 'ignore',
         windowsHide: true,
         env,
@@ -663,25 +737,16 @@ async function applyUpdate({
       return;
     }
     child.once('error', (err) => {
-      finish({ ok: false, errorCode: 'HELPER_SPAWN', error: (err && err.message) || String(err) });
+      lastError = (err && err.message) || String(err);
+      finish({ ok: false, errorCode: 'HELPER_SPAWN', error: lastError });
     });
-    child.once('spawn', () => {
-      try {
-        child.unref();
-      } catch (_) {
-        /* ignore */
-      }
-      finish({ ok: true, pid: child.pid, resultFile, logFile, args });
+    child.once('exit', (code) => {
+      exited = true;
+      exitCode = typeof code === 'number' ? code : null;
+      if (!checkSpawnInfo() && settled) return;
+      if (!settled) poll();
     });
-    const timer = setTimeout(() => {
-      try {
-        if (child && child.unref) child.unref();
-      } catch (_) {
-        /* ignore */
-      }
-      finish({ ok: true, pid: child.pid, resultFile, logFile, args });
-    }, detachTimeoutMs);
-    if (timer.unref) timer.unref();
+    timer = setTimeout(poll, Math.max(10, Number(pollIntervalMs) || 40));
   });
 }
 
