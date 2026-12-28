@@ -123,7 +123,9 @@ function launch() {
     CONVERTER_OPEN_SETTINGS: '1',
     CONVERTER_SKIP_SAVE_DIALOG: '1',
   };
-  return spawn(APP_EXE || ELECTRON, APP_EXE ? [`--remote-debugging-port=${PORT}`] : ['.', `--remote-debugging-port=${PORT}`], {
+  // نافذة مغطية بنافذة تانية بتوقف رسمها، فالقياس بيصير حسب شو مفتوح على الشاشة
+  const args = [`--remote-debugging-port=${PORT}`, '--disable-features=CalculateNativeWinOcclusion'];
+  return spawn(APP_EXE || ELECTRON, APP_EXE ? args : ['.', ...args], {
     cwd: ROOT,
     stdio: 'ignore',
     env,
@@ -204,10 +206,9 @@ function readPrefs() {
     const scdp = connect(st.webSocketDebuggerUrl);
     await scdp.ready;
     await sleep(400);
-    // ننتظر ما تخلص قراءة الإعدادات وترسم الصيغ (القراءة عبر IPC غير متزامنة)
+    // ننتظر ما تخلص قراءة الإعدادات وترسم الصيغ (القراءة عبر IPC غير متزامنة)، وتاخد النافذة ارتفاعها النهائي
     for (let i = 0; i < 40; i += 1) {
-      const n = await scdp.eval(`document.querySelectorAll('.fmt').length`);
-      if (n === 10) break;
+      if (await scdp.eval(`document.querySelectorAll('.fmt').length === 10 && outerHeight - innerHeight < 24`)) break;
       await sleep(150);
     }
     const settingsUi = await scdp.eval(`(() => {

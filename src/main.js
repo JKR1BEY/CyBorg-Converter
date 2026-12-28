@@ -57,7 +57,7 @@ const {
 } = require('./updater');
 const { InstalledUpdater, UpdateScheduler } = require('./autoupdate');
 const { createLimits, upgradeUrl } = require('./limits');
-const { resetText, denialText } = require('./limits/messages');
+const { resetText, usageText, denialText } = require('./limits/messages');
 const { ModifierTracker } = require('./modifiers');
 const { StagingRegistry, cleanupJobTemps } = require('./staging');
 const { killChildren } = require('./engine/children');
@@ -373,6 +373,7 @@ function showLimitNotice(denial) {
 async function limitsView() {
   const view = await limits.snapshot();
   if (!view.enabled) return view;
+  if (view.available) for (const kind of ['convert', 'download']) view[kind].text = usageText(kind, view[kind]);
   return { ...view, resetText: view.available ? resetText(view.resetsAt) : '', canUpgrade: !!upgradeUrl() && view.rank === 'member' };
 }
 

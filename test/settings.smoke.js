@@ -5,8 +5,11 @@
 
 const { app, BrowserWindow, ipcMain } = require('electron');
 const path = require('path');
+const { usageText } = require('../src/limits/messages');
 
 app.disableHardwareAcceleration();
+// نافذة مغطية بنافذة تانية بتنحسب مخفية وبتوقف حركتها، فالنتيجة بتصير حسب شو مفتوح على الشاشة
+app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
 
 const PRELOAD = path.join(__dirname, '..', 'src', 'preload.js');
 const PAGE = path.join(__dirname, '..', 'src', 'ui', 'settings', 'index.html');
@@ -932,47 +935,174 @@ function assert(cond, label) {
   /* ------------------------------ الاستخدام اليومي ----------------------------- */
   mockCheck = { ok: true, current: '0.3.0', latest: '0.3.0', available: false };
   const win6 = await openSettingsPage();
-  const readUsage = () => win6.webContents.executeJavaScript(`(() => {
+  const usage = (kind, limit, remaining, reserved = 0) => ({ limit, remaining, reserved, text: usageText(kind, { limit, remaining }) });
+  const limitsOf = (rank, label, convert, download, extra) => ({
+    enabled: true, available: true, rank, label, resetText: 'بيتجدد الساعة 12 منتصف الليل', canUpgrade: false,
+    convert: usage('convert', ...convert), download: usage('download', ...download), ...extra,
+  });
+  const inUsage = (code) => win6.webContents.executeJavaScript(`(() => {
     const panel = document.getElementById('usagePanel');
-    const box = (id) => {
-      const el = document.getElementById(id);
-      const bar = el.querySelector('.usage-bar');
-      return [el.querySelector('.usage-left').textContent, parseInt(bar.firstElementChild.style.width, 10)].join('|');
-    };
-    const inner = [...panel.querySelectorAll('span, button, .usage')].filter((e) => e.offsetWidth);
+    const rows = [...panel.querySelectorAll('.usage-row')];
+    const dotsOf = (row) => [...row.querySelectorAll('.dot')];
+    const states = () => rows.map((row) => dotsOf(row).map((d) => d.dataset.state).join(' '));
+    const motion = () => panel.getAnimations({ subtree: true });
+    ${code}
+  })()`);
+  const readUsage = () => inUsage(`
     const p = panel.getBoundingClientRect();
     return {
       hidden: panel.offsetHeight === 0,
       rank: document.getElementById('usageRank').textContent,
       reset: document.getElementById('usageReset').textContent,
       upgrade: document.getElementById('upgradeBtn').offsetWidth > 0,
-      convert: box('usageConvert'),
-      download: box('usageDownload'),
-      fits: inner.every((e) => { const r = e.getBoundingClientRect(); return r.left >= p.left && r.right <= p.right && e.scrollWidth <= e.clientWidth + 1 || getComputedStyle(e).display === 'inline'; }),
+      states: states(),
+      labels: rows.map((row) => row.getAttribute('aria-label')),
+      sameTips: rows.every((row) => row.title === row.getAttribute('aria-label')),
+      values: rows.map((row) => row.querySelector('.usage-value').textContent),
+      notes: rows.map((row) => row.querySelector('.usage-note').offsetWidth > 0),
+      infinity: panel.querySelectorAll('.infinity').length,
+      fits: [...panel.querySelectorAll('span, button, .usage-row')].filter((e) => e.offsetWidth).every((e) => {
+        const r = e.getBoundingClientRect();
+        return r.left >= p.left && r.right <= p.right && (e.scrollWidth <= e.clientWidth + 1 || getComputedStyle(e).display === 'inline');
+      }),
       oneLine: panel.querySelector('.panel-top').offsetHeight <= 32,
-    };
-  })()`);
-  const showUsage = async (view) => {
+    };`);
+  const setLimits = (view) => {
     limitsView = view;
     win6.webContents.send('limits:changed');
-    await sleep(450);
+  };
+  const showUsage = async (view) => {
+    setLimits(view);
+    await sleep(500);
     return readUsage();
   };
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
   assert((await readUsage()).hidden, 'الحدود مطفية: بطاقة الاستخدام مخفية');
-  const resetText = 'بيتجدد الساعة 12 منتصف الليل';
-  const member = { enabled: true, available: true, rank: 'member', label: 'عضو', convert: { limit: 2, remaining: 1 }, download: { limit: 1, remaining: 0 }, resetText, canUpgrade: false };
+
   win6.setSize(560, 480);
-  const u1 = await showUsage(member);
-  assert(!u1.hidden && u1.rank === 'عضو' && u1.convert === 'باقي 1 من 2|50' && u1.download === 'باقي 0 من 1|0' && u1.reset === resetText && !u1.upgrade && u1.fits && u1.oneLine,
-    `بطاقة العضو على نافذة صغيرة (${JSON.stringify(u1)})`);
-  const u2 = await showUsage({ ...member, canUpgrade: true });
+  win6.showInactive(); // الحركة ما بتمشي بنافذة ما انعرضت
+  const u1 = await showUsage(limitsOf('member', 'عضو', [2, 2], [1, 1]));
+  assert(!u1.hidden && u1.rank === 'عضو' && /منتصف الليل/.test(u1.reset) && !u1.upgrade && same(u1.states, ['ready ready', 'ready']) &&
+    same(u1.labels, ['باقي 2 من تحويلين اليوم', 'باقي 1 من تحميل واحد اليوم']) && u1.sameTips && u1.fits && u1.oneLine,
+    `العضو: نقطتين ونقطة، على نافذة صغيرة (${JSON.stringify(u1)})`);
+
+  const u2 = await showUsage(limitsOf('supporter', 'داعم', [5, 3], [3, 3]));
+  assert(same(u2.states, ['ready ready ready spent spent', 'ready ready ready']) && u2.labels[0] === 'باقي 3 من 5 تحويلات اليوم' && same(u2.notes, [false, false]),
+    `الداعم استعمل تحويلين (${JSON.stringify(u2)})`);
+
+  const shape = await inUsage(`
+    const shortcut = document.querySelector('.shortcut-row');
+    const look = (e) => { const s = getComputedStyle(e); return [e.offsetHeight, s.borderTopWidth, s.borderTopColor, s.borderRadius, s.backgroundColor].join(); };
+    const rects = rows.map((row) => dotsOf(row).map((d) => d.getBoundingClientRect()));
+    const near = (a, b) => Math.abs(a - b) < 0.6;
+    // تباين إطار النقطة المطفية مع خلفية الصف (WCAG)
+    const rgb = (color) => color.match(/[\\d.]+/g).map(Number);
+    const [cr, cg, cb, alpha = 1] = rgb(getComputedStyle(rows[0]).backgroundColor);
+    const base = rgb(getComputedStyle(panel).backgroundColor);
+    const back = [cr, cg, cb].map((v, i) => v * alpha + base[i] * (1 - alpha));
+    const lum = (color) => color.slice(0, 3).map((v) => v / 255).map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+    const ring = lum(rgb(getComputedStyle(panel.querySelector('[data-state="spent"]')).borderTopColor));
+    return {
+      sameRows: rows.every((row) => look(row) === look(shortcut)),
+      stacked: rows[1].getBoundingClientRect().top > rows[0].getBoundingClientRect().bottom,
+      sameNames: rows.map((r) => r.querySelector('.usage-name').textContent).join() === [...document.querySelectorAll('.shortcut-name')].map((n) => n.textContent).join(),
+      size: rects.flat().every((r) => near(r.width, 12) && near(r.height, 12)),
+      gap: rects.every((list) => list.slice(1).every((r, i) => near(list[i].left - r.right, 10))),
+      sameStart: near(rects[0][0].right, rects[1][0].right),
+      nameOnRight: rows.every((row, i) => row.querySelector('.usage-name').getBoundingClientRect().left > rects[i][0].right),
+      dotsOnLeft: rects[0][4].left - rows[0].getBoundingClientRect().left < 20,
+      contrast: Math.round(((ring + 0.05) / (lum(back) + 0.05)) * 10) / 10,
+      oldLook: panel.querySelectorAll('[role="progressbar"], .grid').length,
+    };`);
+  assert(shape.sameRows && shape.stacked && shape.sameNames && shape.oldLook === 0, `صفين بشكل صفوف الاختصارات وأسمائها (${JSON.stringify(shape)})`);
+  assert(shape.size && shape.gap && shape.sameStart && shape.nameOnRight && shape.dotsOnLeft, 'النقاط 12px وبينها 10px، بنفس الخط، والمضيئة جهة الاسم');
+  assert(shape.contrast >= 3, `النقطة المطفية واضحة على الخلفية (${shape.contrast}:1)`);
+
+  const glow = await inUsage(`
+    const timing = (d) => motion().filter((a) => a.effect.target === d.firstElementChild).map((a) => ({ name: a.animationName, ...a.effect.getTiming() }));
+    const list = dotsOf(rows[0]).map(timing);
+    return { cycle: list.slice(0, 3).map((t) => t.length === 1 && t[0].name === 'glow' && t[0].duration), delays: list.slice(0, 3).map((t) => Math.round(t[0].delay)), spent: list[3].length + list[4].length };`);
+  assert(same(glow.cycle, [2500, 2500, 2500]) && same(glow.delays, [-2500, -2300, -2100]) && glow.spent === 0,
+    `التوهج 2.5 ثانية ومتتابع، والمستعملة بدون حركة (${JSON.stringify(glow)})`);
+
+  // محجوزة ← مستعملة ← راجعة
+  const held = await showUsage(limitsOf('supporter', 'داعم', [5, 2, 1], [3, 3]));
+  const pulse = await inUsage(`return motion().filter((a) => a.animationName === 'pulse' && a.effect.target.parentElement === dotsOf(rows[0])[2]).length;`);
+  assert(held.states[0] === 'ready ready held spent spent' && pulse === 1, `المحجوزة بتنبض لحالها (${held.states[0]})`);
+
+  const watchDot = () => inUsage(`
+    const dot = dotsOf(rows[0])[2];
+    const light = dot.firstElementChild;
+    return new Promise((resolve) => {
+      new MutationObserver((_list, observer) => {
+        observer.disconnect();
+        const started = motion().filter((a) => a.id === 'change');
+        const props = [...new Set(motion().flatMap((a) => a.effect.getKeyframes()).flatMap((k) => Object.keys(k)))].filter((k) => !['offset', 'computedOffset', 'easing', 'composite'].includes(k)).sort();
+        const at = (t) => { for (const a of started) a.currentTime = t; return [light, null].map((e) => Math.round(100 * getComputedStyle(e || dot, e ? null : '::after').opacity)); };
+        const frames = [0, 60, 250, 399].map(at);
+        resolve({ durations: started.map((a) => a.effect.getTiming().duration), props, frames });
+      }).observe(dot, { attributes: true });
+    });`);
+  const changeWhileWatching = async (view) => {
+    const result = watchDot();
+    await sleep(60);
+    setLimits(view);
+    return result;
+  };
+  const spend = await changeWhileWatching(limitsOf('supporter', 'داعم', [5, 2], [3, 3]));
+  const [flash0, flashPeak, , flashEnd] = spend.frames;
+  assert(same(spend.durations, [400, 400]) && flash0[1] === 0 && flashPeak[1] >= 90 && flashEnd[0] <= 1 && flashEnd[1] <= 1,
+    `الاستعمال: ومضة وبعدها انطفاء خلال 400ms (${JSON.stringify(spend)})`);
+  await sleep(500);
+  const back = await changeWhileWatching(limitsOf('supporter', 'داعم', [5, 3], [3, 3]));
+  const levels = back.frames.map(([light]) => light);
+  assert(same(back.durations, [400]) && levels[0] === 0 && levels[1] > 0 && levels[1] < levels[2] && levels[3] >= 99 && back.frames.every(([, flash]) => flash === 0),
+    `رجوع المحاولة: بتضوي بنعومة وبدون ومضة (${JSON.stringify(back)})`);
+  assert(same([...new Set([...spend.props, ...back.props])].sort(), ['opacity', 'transform']), `الحركة opacity و transform بس (${spend.props})`);
+  await sleep(500);
+  // التأخير بين نقطتين 200ms، فالفرق المسموح أقل منه، حتى على جهاز بطيء
+  const drift = await inUsage(`const times = motion().filter((a) => a.animationName === 'glow').map((a) => a.currentTime); return { spread: Math.round(Math.max(...times) - Math.min(...times)), time: Math.round(Math.max(...times)) };`);
+  assert(drift.time > 1000 && drift.spread < 150, `اللمعان ضل متتابع بعد رجوع نقطة (${JSON.stringify(drift)})`);
+
+  // النافذة مخفية، وتقليل الحركة
+  const running = () => inUsage(`return { hidden: document.hidden, running: motion().filter((a) => a.playState === 'running').length };`);
+  win6.hide();
+  await sleep(400);
+  const whileHidden = await running();
+  setLimits(limitsOf('supporter', 'داعم', [5, 1], [3, 3]));
+  await sleep(100);
+  const changedHidden = await running();
+  win6.showInactive();
+  await sleep(400);
+  const shownAgain = await running();
+  assert(whileHidden.hidden && whileHidden.running === 0 && changedHidden.running === 0 && shownAgain.running > 0,
+    `الحركة بتوقف والنافذة مخفية وبترجع بعدها (${JSON.stringify([whileHidden, changedHidden, shownAgain])})`);
+  win6.webContents.debugger.attach('1.3');
+  await win6.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+  const calm = await showUsage(limitsOf('supporter', 'داعم', [5, 2, 1], [3, 0]));
+  const calmMotion = await inUsage('return motion().length;');
+  win6.webContents.debugger.detach();
+  assert(calm.states[0] === 'ready ready held spent spent' && calmMotion === 0, 'تقليل الحركة من ويندوز: ولا حركة، والحالات بتضل صح');
+
+  // الحالات الخاصة
+  const u3 = await showUsage(limitsOf('member', 'عضو', [2, 0], [1, 0]));
+  assert(same(u3.states, ['spent spent', 'spent']) && same(u3.notes, [true, true]) && u3.labels[0] === 'باقي 0 من تحويلين اليوم' && (await running()).running === 0,
+    `الرصيد خلص: كله مطفي مع نص (${JSON.stringify(u3)})`);
+  const u4 = await showUsage(limitsOf('member', 'عضو', [2, 0, 1], [1, 0]));
+  assert(same(u4.notes, [false, true]), 'آخر محاولة لسا شغّالة: ما بينكتب إن الرصيد خلص');
+  const u5 = await showUsage(limitsOf('member', 'عضو', [2, 1], [1, 0], { canUpgrade: true }));
   await win6.webContents.executeJavaScript(`document.getElementById('upgradeBtn').click(); true`);
   await sleep(100);
-  assert(u2.upgrade && u2.fits && u2.oneLine && upgradeCalls === 1, `زر الترقية بيظهر لما يكون في رابط (${JSON.stringify(u2)})`);
-  const u3 = await showUsage({ ...member, rank: 'dev', label: 'مطور', convert: { limit: null, remaining: null }, download: { limit: null, remaining: null } });
-  assert(u3.convert === 'غير محدود|100' && u3.download === 'غير محدود|100' && u3.reset === '', `المطور غير محدود (${JSON.stringify(u3)})`);
-  const u4 = await showUsage({ enabled: true, available: false, rank: 'member', label: 'عضو', resetText: '', canUpgrade: false });
-  assert(u4.convert === 'غير متاح|0' && u4.fits, `الرصيد غير متاح (${JSON.stringify(u4)})`);
+  assert(u5.upgrade && u5.fits && u5.oneLine && upgradeCalls === 1, `زر الترقية بيظهر لما يكون في رابط (${JSON.stringify(u5)})`);
+  const u6 = await showUsage(limitsOf('dev', 'مطور', [null, null], [null, null], { resetText: '' }));
+  assert(same(u6.values, ['غير محدود', 'غير محدود']) && u6.infinity === 2 && same(u6.states, ['', '']) && u6.reset === '' && u6.labels[1] === 'تحميلات غير محدودة' && (await running()).running === 2,
+    `المطور: ∞ مضيئة وغير محدود (${JSON.stringify(u6)})`);
+  const u7 = await showUsage(limitsOf('supporter', 'داعم', [10, 0], [11, 7]));
+  assert(u7.states[0].split(' ').length === 10 && u7.notes[0] && same(u7.states.slice(1), ['']) && u7.values[1] === '7 / 11' && u7.fits,
+    `لحد 10 نقاط، وأكتر من 10 رقم (${JSON.stringify(u7)})`);
+  const u8 = await showUsage({ enabled: true, available: false, rank: 'member', label: 'عضو', resetText: '', canUpgrade: false });
+  assert(same(u8.values, ['غير متاح', 'غير متاح']) && same(u8.states, ['', '']) && u8.fits, `الرصيد غير متاح (${JSON.stringify(u8)})`);
   win6.destroy();
 
   console.log(failures === 0 ? '\nالإعدادات سليمة' : `\n${failures} مشكلة`);

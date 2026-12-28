@@ -25,6 +25,12 @@ function resetText(resetsAt, now = Date.now()) {
   return `بيتجدد يوم ${at.getDate()}/${at.getMonth() + 1}/${at.getFullYear()} الساعة 12 منتصف الليل`;
 }
 
+/** وصف صف الاستخدام للتلميح وقارئ الشاشة */
+function usageText(kind, { limit, remaining }) {
+  if (limit === null) return `${NOUNS[kind].few} غير محدودة`;
+  return `باقي ${remaining} من ${countText(limit, kind)} اليوم`;
+}
+
 function denialText(denial, now) {
   const { reason, kind, requested, remaining, resetsAt } = denial;
   if (reason === 'unavailable') {
@@ -38,4 +44,4 @@ function denialText(denial, now) {
   };
 }
 
-module.exports = { countText, resetText, denialText };
+module.exports = { countText, resetText, usageText, denialText };

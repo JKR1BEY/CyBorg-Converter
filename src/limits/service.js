@@ -147,7 +147,8 @@ class LimitsService extends EventEmitter {
     const { rank, expiresAt, result } = read;
     const usage = (kind) => {
       const limit = this.ranks[rank].limits[kind];
-      return { limit, remaining: limit === null ? null : Math.max(0, limit - result.used[kind]) };
+      const reserved = (result.reserved && result.reserved[kind]) || 0;
+      return { limit, remaining: limit === null ? null : Math.max(0, limit - result.used[kind]), reserved };
     };
     this.watch(Math.min(result.resetsAt, expiresAt || Infinity));
     return {

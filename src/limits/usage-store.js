@@ -10,6 +10,7 @@ const { writeFileAtomicSync } = require('../paths');
  *
  * - read(): بترجّع { used: { convert, download }, resetsAt }.
  *     used بيشمل المحجوز حالياً. resetsAt: وقت التجديد بالميلي ثانية.
+ *     وكمان reserved: { convert, download } — المحجوز لحاله، للعرض بس (اختياري).
  * - reserve({ id, kind, count, limit }): بتحجز count دفعة وحدة أو ما بتحجز شي.
  *     limit = null يعني غير محدود. لازم تكون ذرّية: عمليتين بنفس اللحظة ما بيتجاوزوا الحد.
  *     بترجّع { ok, used, resetsAt } (نفس معنى read، بعد الحجز).
@@ -126,8 +127,12 @@ class LocalUsageStore extends UsageStore {
   view() {
     const { day, used, reservations } = this.state;
     const total = { ...used };
-    for (const r of reservations) total[r.kind] += r.count;
-    return { used: total, resetsAt: dayEnd(day) };
+    const reserved = { convert: 0, download: 0 };
+    for (const r of reservations) {
+      total[r.kind] += r.count;
+      reserved[r.kind] += r.count;
+    }
+    return { used: total, reserved, resetsAt: dayEnd(day) };
   }
 
   // جوّا كل دالة ما في await، فما في عمليتين بيتداخلوا

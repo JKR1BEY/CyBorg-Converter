@@ -64,6 +64,8 @@ function assert(cond, label) {
   if (!cond) failures += 1;
 }
 
+// نافذة مغطية بنافذة تانية بتوقف رسمها، فاللقطة بتطلع قديمة
+app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
 app.getVersion = () => require('../package.json').version;
 updater.checkForUpdates = async () => ({ current: app.getVersion(), latest: app.getVersion(), available: false, mode: 'installed' });
 let downloads = 0;
@@ -91,10 +93,11 @@ const windowOf = (name) => BrowserWindow.getAllWindows().find((w) => w.webConten
 const js = (name, code) => windowOf(name).webContents.executeJavaScript(code);
 const card = () => js('settings', `(() => {
   const t = (id) => document.getElementById(id);
+  const row = (id) => [t(id).title, ...[...t(id).querySelectorAll('.dot')].map((d) => d.dataset.state), ...(t(id).querySelector('.usage-note').hidden ? [] : ['خلص'])].join(' | ');
   return {
     hidden: t('usagePanel').hidden, rank: t('usageRank').textContent, reset: t('usageReset').textContent,
-    convert: t('usageConvert').querySelector('.usage-left').textContent,
-    download: t('usageDownload').querySelector('.usage-left').textContent,
+    convert: row('usageConvert'),
+    download: row('usageDownload'),
     upgrade: !t('upgradeBtn').hidden,
   };
 })()`);
@@ -122,9 +125,9 @@ const notice = () => until(async () => {
 });
 async function shot(name, file) {
   if (!SHOTS) return;
+  if (name === 'settings') await until(() => js(name, `document.getElementById('updatePill').dataset.phase === 'latest'`));
   await sleep(500);
-  windowOf(name).moveTop();
-  windowOf(name).webContents.invalidate(); // بدونها ممكن تطلع لقطة قديمة
+  windowOf(name).webContents.invalidate();
   await sleep(400);
   fs.mkdirSync(SHOTS, { recursive: true });
   for (let i = 0; i < 6; i += 1) {
@@ -142,7 +145,7 @@ const idle = (n) => until(() => !usage().reservations.length && (n === undefined
 const SCENARIOS = {
   async member(files) {
     const first = await until(async () => { const c = await card(); return !c.hidden && c; });
-    assert(first.rank === 'عضو' && first.convert === 'باقي 2 من 2' && first.download === 'باقي 1 من 1' && /منتصف الليل/.test(first.reset) && !first.upgrade,
+    assert(first.rank === 'عضو' && first.convert === 'باقي 2 من تحويلين اليوم | ready | ready' && first.download === 'باقي 1 من تحميل واحد اليوم | ready' && /منتصف الليل/.test(first.reset) && !first.upgrade,
       `بطاقة العضو، وزر الترقية مخفي (${JSON.stringify(first)})`);
     await shot('settings', 'member');
 
@@ -158,7 +161,7 @@ const SCENARIOS = {
     drop(files.slice(0, 1));
     assert(await idle(1), 'تحويل ناجح انحسب');
     assert(fs.existsSync(path.join(WORK, '0.jpg')), 'الملف طلع');
-    assert(await until(async () => (await card()).convert === 'باقي 1 من 2'), 'البطاقة تحدّثت لحالها');
+    assert(await until(async () => (await card()).convert === 'باقي 1 من تحويلين اليوم | ready | spent'), 'نقطة انطفت لحالها والنافذة مفتوحة');
 
     downloadResult = 'fail';
     await startDownload();
@@ -166,8 +169,10 @@ const SCENARIOS = {
     downloadResult = 'hang';
     await startDownload();
     assert(await until(() => downloads === 2 && usage().reservations.length === 1), 'التنزيل محجوز وهو شغّال');
+    assert(await until(async () => (await card()).download === 'باقي 0 من تحميل واحد اليوم | held'), 'نقطة التنزيل الشغّال بتبيّن محجوزة');
     ipcMain.emit('hud:cancel', {});
     assert(await until(() => events('download-cancelled') === 1) && await idle() && usage().used.download === 0, 'التنزيل الملغي رجّع الرصيد');
+    assert(await until(async () => (await card()).download === 'باقي 1 من تحميل واحد اليوم | ready'), 'ورجعت نقطته ضوّت');
     downloadResult = 'ok';
     await startDownload();
     assert(await until(() => usage().used.download === 1), 'تنزيل ناجح انحسب');
@@ -185,7 +190,7 @@ const SCENARIOS = {
     await shot('notice', 'notice-exhausted');
     await sleep(300);
     const empty = await card();
-    assert(empty.convert === 'باقي 0 من 2' && empty.download === 'باقي 0 من 1', `البطاقة عند انتهاء الحد (${JSON.stringify(empty)})`);
+    assert(empty.convert === 'باقي 0 من تحويلين اليوم | spent | spent | خلص' && empty.download === 'باقي 0 من تحميل واحد اليوم | spent | خلص', `البطاقة عند انتهاء الحد (${JSON.stringify(empty)})`);
     await shot('settings', 'member-empty');
     const api = await js('settings', `Object.keys(window.api).filter((k) => /limit|rank|usage|upgrade/i.test(k)).sort().join()`);
     assert(api === 'getLimits,onLimitsChanged,openUpgradePage', `الواجهة بتقرأ بس (${api})`);
@@ -203,7 +208,7 @@ const SCENARIOS = {
 
   async recovered() {
     const c = await until(async () => { const v = await card(); return !v.hidden && v; });
-    assert(c.rank === 'داعم' && c.convert === 'باقي 3 من 5' && c.download === 'باقي 3 من 3', `بعد الإغلاق المفاجئ: الحجز رجع والمستخدم محسوب (${JSON.stringify(c)})`);
+    assert(c.rank === 'داعم' && c.convert === 'باقي 3 من 5 تحويلات اليوم | ready | ready | ready | spent | spent' && c.download === 'باقي 3 من 3 تحميلات اليوم | ready | ready | ready', `بعد الإغلاق المفاجئ: الحجز رجع والمستخدم محسوب (${JSON.stringify(c)})`);
     await shot('settings', 'supporter');
   },
 
@@ -211,7 +216,7 @@ const SCENARIOS = {
     drop(files.slice(0, 3));
     assert(await idle(3), 'المطور حوّل 3 ملفات');
     const c = await until(async () => { const v = await card(); return !v.hidden && v; });
-    assert(c.rank === 'مطور' && c.convert === 'غير محدود' && c.download === 'غير محدود' && c.reset === '', `بطاقة المطور (${JSON.stringify(c)})`);
+    assert(c.rank === 'مطور' && c.convert === 'تحويلات غير محدودة' && c.download === 'تحميلات غير محدودة' && c.reset === '', `بطاقة المطور (${JSON.stringify(c)})`);
     await shot('settings', 'dev');
   },
 

@@ -11,7 +11,7 @@ const { createLimits, upgradeUrl } = require('../src/limits');
 const { LimitsService } = require('../src/limits/service');
 const { EntitlementProvider, StaticProvider, LocalProvider } = require('../src/limits/entitlement');
 const { UsageStore, LocalUsageStore } = require('../src/limits/usage-store');
-const { countText, resetText, denialText } = require('../src/limits/messages');
+const { countText, resetText, usageText, denialText } = require('../src/limits/messages');
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'converter-limits-'));
 let n = 0;
@@ -103,6 +103,22 @@ async function use(service, kind, count = 1, completed = count) {
     assert.strictEqual(all.filter((r) => r.ok).length, 5);
     await Promise.all(all.filter((r) => r.ok).map((r) => r.settle(1)));
     assert.deepStrictEqual(await left(service), [0, 3]);
+  });
+
+  await test('العرض بيفصل المحجوز عن المستعمل', async () => {
+    const { service, store } = setup();
+    const shown = async () => {
+      const { convert } = await service.snapshot();
+      service.stop();
+      return convert;
+    };
+    const r = await service.reserve('convert', 1);
+    assert.deepStrictEqual(await shown(), { limit: 2, remaining: 1, reserved: 1 });
+    await r.settle(1);
+    assert.deepStrictEqual(await shown(), { limit: 2, remaining: 1, reserved: 0 });
+    // مخزن ما بيرجّع reserved بيضل شغّال
+    store.read = async () => ({ used: { convert: 1, download: 0 }, resetsAt: at(11, 0) });
+    assert.deepStrictEqual(await shown(), { limit: 2, remaining: 1, reserved: 0 });
   });
 
   await test('إغلاق مفاجئ: الحجز العالق بيرجع، والمستخدم بيضل محسوب', async () => {
@@ -261,6 +277,8 @@ async function use(service, kind, count = 1, completed = count) {
   await test('النصوص', () => {
     assert.deepStrictEqual([1, 2, 3, 10, 11].map((c) => countText(c, 'convert')),
       ['تحويل واحد', 'تحويلين', '3 تحويلات', '10 تحويلات', '11 تحويل']);
+    assert.deepStrictEqual([[5, 3], [2, 1], [1, 0], [20, 7], [null, null]].map(([limit, remaining]) => usageText('convert', { limit, remaining })),
+      ['باقي 3 من 5 تحويلات اليوم', 'باقي 1 من تحويلين اليوم', 'باقي 0 من تحويل واحد اليوم', 'باقي 7 من 20 تحويل اليوم', 'تحويلات غير محدودة']);
     assert.strictEqual(resetText(at(11, 0), at(10)), 'بيتجدد الساعة 12 منتصف الليل');
     assert.ok(resetText(at(11, 0), at(5)).includes('11/6/2027'));
     const denial = { kind: 'convert', requested: 5, remaining: 2, resetsAt: at(11, 0) };

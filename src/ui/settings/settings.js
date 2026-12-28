@@ -304,20 +304,80 @@ if (window.api && typeof window.api.onSettingsShown === 'function') {
 const usagePanel = document.getElementById('usagePanel');
 const upgradeBtn = document.getElementById('upgradeBtn');
 
-function renderUsage(el, usage) {
-  const { limit, remaining } = usage || { limit: 0, remaining: 0 };
-  const unlimited = limit === null;
-  const bar = el.querySelector('.usage-bar');
-  let text = 'غير متاح';
-  if (unlimited) text = 'غير محدود';
-  else if (usage) text = `باقي ${remaining} من ${limit}`;
-  el.querySelector('.usage-left').textContent = text;
-  el.classList.toggle('is-empty', !!usage && !unlimited && remaining === 0);
-  bar.setAttribute('aria-valuemax', unlimited ? '1' : String(limit));
-  bar.setAttribute('aria-valuenow', unlimited ? '1' : String(remaining));
-  bar.setAttribute('aria-valuetext', text);
-  bar.firstElementChild.style.width = unlimited ? '100%' : `${limit ? (remaining / limit) * 100 : 0}%`;
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+const MAX_DOTS = 10; // حد أكبر من هيك بينعرض رقم: «7 / 20»
+
+/** ready = متاحة، held = محجوزة لعملية شغّالة، spent = مستعملة */
+function createDot(index, state) {
+  const dot = document.createElement('span');
+  dot.className = 'dot';
+  dot.style.setProperty('--i', index);
+  dot.dataset.state = state;
+  dot.append(document.createElement('i'));
+  return dot;
 }
+
+function setDot(dot, state) {
+  if (dot.dataset.state === state) return;
+  const light = dot.firstElementChild;
+  const from = getComputedStyle(light).opacity; // من شدّتها الحالية، حتى لو بنص نبضة
+  dot.dataset.state = state;
+  if (document.hidden || reducedMotion.matches) return;
+  for (const a of dot.getAnimations({ subtree: true })) if (a.id === 'change') a.cancel();
+  light.animate({ opacity: [from, getComputedStyle(light).opacity] }, { id: 'change', duration: 400, easing: 'ease' });
+  if (state !== 'spent') return;
+  dot.animate(
+    { opacity: [0, 1, 0], transform: ['scale(1)', 'scale(1.35)', 'scale(1)'], offset: [0, 0.25, 1] },
+    { id: 'change', duration: 400, easing: 'ease-out', pseudoElement: '::after' }
+  );
+}
+
+function renderUsage(row, usage) {
+  const value = row.querySelector('.usage-value');
+  const text = usage ? usage.text : 'الرصيد غير متاح';
+  row.title = text;
+  row.setAttribute('aria-label', text);
+
+  const { limit, remaining, reserved } = usage || { limit: 0 };
+  row.querySelector('.usage-note').hidden = !(limit > 0 && remaining + reserved === 0);
+  if (limit === null) {
+    if (value.querySelector('.infinity')) return;
+    const infinity = document.createElement('span');
+    infinity.className = 'infinity';
+    infinity.append(document.createElement('i'));
+    value.replaceChildren(infinity, 'غير محدود');
+  } else if (limit === 0) {
+    value.textContent = 'غير متاح';
+  } else if (limit > MAX_DOTS) {
+    const count = document.createElement('bdi');
+    count.dir = 'ltr';
+    count.textContent = `${remaining} / ${limit}`;
+    value.replaceChildren(count);
+  } else {
+    // أول نقطة جنب الاسم، فالمستعملة بتنطفي من الطرف التاني
+    const states = Array.from({ length: limit }, (_, i) => {
+      if (i < remaining) return 'ready';
+      return i < remaining + reserved ? 'held' : 'spent';
+    });
+    const dots = value.querySelectorAll('.dot');
+    if (dots.length === limit) dots.forEach((dot, i) => setDot(dot, states[i]));
+    else value.replaceChildren(...states.map((state, i) => createDot(i, state)));
+  }
+}
+
+/** كل اللمعان على نفس الساعة، حتى يضل متتابع بعد ما ترجع نقطة تضوي */
+function alignGlow() {
+  const glows = usagePanel.getAnimations({ subtree: true }).filter((a) => a.animationName === 'glow');
+  const time = Math.max(...glows.map((a) => a.currentTime || 0));
+  for (const a of glows) a.currentTime = time;
+}
+
+function pauseWhileHidden() {
+  usagePanel.classList.toggle('is-paused', document.hidden);
+}
+
+document.addEventListener('visibilitychange', pauseWhileHidden);
+pauseWhileHidden();
 
 let limitsRequest = 0;
 
@@ -335,6 +395,7 @@ async function loadLimits() {
   upgradeBtn.hidden = !view.canUpgrade;
   renderUsage(document.getElementById('usageConvert'), view.convert);
   renderUsage(document.getElementById('usageDownload'), view.download);
+  alignGlow();
 }
 
 if (window.api.onLimitsChanged) window.api.onLimitsChanged(loadLimits);
