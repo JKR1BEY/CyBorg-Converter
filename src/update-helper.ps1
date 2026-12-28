@@ -299,27 +299,51 @@ function Wait-AllAppProcessesExit {
   $remaining = @(Get-AppProcesses)
   $mainAlive = Test-MainProcessAlive
   Write-Log ("App did not exit in time; forcing close (appProcesses=" + $remaining.Count + ", mainAlive=" + $mainAlive + ")")
-  $killIds = New-Object System.Collections.Generic.List[int]
-  foreach ($proc in $remaining) {
-    try {
-      $procId = [int]$proc.Id
-      if ($procId -gt 4 -and $procId -ne $PID -and -not $killIds.Contains($procId)) { $killIds.Add($procId) }
-    } catch { }
-  }
-  if ($mainAlive -and -not $killIds.Contains($WaitPid)) { $killIds.Add($WaitPid) }
-  foreach ($killPid in $killIds) {
-    try { & taskkill.exe /PID $killPid /T /F 2>$null | Out-Null } catch { }
-    try { Stop-Process -Id $killPid -Force -ErrorAction SilentlyContinue } catch { }
-  }
-  $deadline2 = (Get-Date).AddSeconds(8)
-  while ((Get-Date) -lt $deadline2) {
-    $left = @(Get-AppProcesses)
-    if (-not (Test-MainProcessAlive) -and $left.Count -eq 0) {
-      Write-Log "All previous app processes exited"
+  # Electron's main process respawns renderer/GPU children when they die, so the
+  # force-close runs in rounds: kill the main process first, then every child, and
+  # rescan until nothing is left (picking up any child spawned while dying).
+  $deadline2 = (Get-Date).AddSeconds(12)
+  $round = 0
+  while ($true) {
+    $round++
+    $alive = @(Get-AppProcesses)
+    $mainNow = Test-MainProcessAlive
+    if (-not $mainNow -and $alive.Count -eq 0) {
+      Write-Log ("All previous app processes exited (force rounds=" + $round + ")")
       return $true
     }
-    Start-Sleep -Milliseconds 200
+    $ordered = New-Object System.Collections.Generic.List[object]
+    if ($mainNow -and $WaitPid -gt 4) {
+      try {
+        $mp = Get-Process -Id $WaitPid -ErrorAction SilentlyContinue
+        if ($mp) { $ordered.Add($mp) }
+      } catch { }
+    }
+    foreach ($proc in $alive) {
+      try {
+        if ($proc -and [int]$proc.Id -ne $WaitPid) { $ordered.Add($proc) }
+      } catch { }
+    }
+    foreach ($proc in $ordered) {
+      try {
+        $procId = [int]$proc.Id
+        if ($procId -le 4 -or $procId -eq $PID) { continue }
+        Write-Log ("Force closing app process " + $procId)
+        try { & taskkill.exe /PID $procId /T /F 2>$null | Out-Null } catch { }
+        try { Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue } catch { }
+      } catch { }
+    }
+    if ((Get-Date) -ge $deadline2) { break }
+    Start-Sleep -Milliseconds 450
   }
+  $left = @(Get-AppProcesses)
+  if (-not (Test-MainProcessAlive) -and $left.Count -eq 0) {
+    Write-Log "All previous app processes exited"
+    return $true
+  }
+  $leftIds = @()
+  foreach ($proc in $left) { try { $leftIds += [string]$proc.Id } catch { } }
+  Write-Log ("Still running after force close: " + ($leftIds -join ','))
   throw "Could not stop all running app processes."
 }
 
@@ -647,7 +671,7 @@ function Update-AppShortcuts([string]$canonicalExe) {
     }
   }
 
-  // تأكد من وجود اختصار في قائمة ابدأ يشير للنسخة المحدّثة (حتى لو Windows Search/Start اعتمد عليه)
+  # تأكد من وجود اختصار في قائمة ابدأ يشير للنسخة المحدّثة (حتى لو Windows Search/Start اعتمد عليه)
   if ($Mode -ne 'portable' -and -not $programsFound -and $programsRoot -and (Test-Path -LiteralPath $programsRoot)) {
     try {
       $name = $ProductName
