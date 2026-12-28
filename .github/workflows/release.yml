@@ -39,7 +39,14 @@ jobs:
 
       - run: npm ci
       - run: npm run lint
-      - run: npm test
+      # شاشة الخادم الافتراضية 1024×768 أصغر من نوافذ اختبارات الواجهة.
+      # و bash بيفعّل امتيازات بتتخطى صلاحيات المجلدات، فاختبار المجلد الممنوع بدّه pwsh
+      - name: Test
+        shell: pwsh
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          npm test
+          exit $LASTEXITCODE
       - run: npm run dist -- --publish never
 
       - name: Collect release files
