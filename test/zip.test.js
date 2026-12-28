@@ -190,6 +190,25 @@ async function test(name, fn) {
     await cancelDuring([media], 'mp3', { outPath: path.join(o3, 'x.mp3') }, o3);
   });
 
+  await test('الإلغاء بعد أول ملف: بينحسب اللي خلص بس', async () => {
+    const make = (name) => {
+      const file = at(name);
+      execFileSync(getFfmpeg(), ['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', `sine=frequency=440:duration=${name === 'a.wav' ? 1 : 1800}`, file]);
+      return file;
+    };
+    const abort = new AbortController();
+    await assert.rejects(
+      convert([make('a.wav'), make('b.wav')], 'mp3', {
+        outDir: fresh(),
+        signal: abort.signal,
+        onProgress: (p) => {
+          if (p.done === 1) abort.abort();
+        },
+      }),
+      (err) => err.cancelled === true && err.completed === 1 && err.outputs.length === 1
+    );
+  });
+
   fs.rmSync(root, { recursive: true, force: true });
   console.log(process.exitCode ? '❌ فشل' : '✅ ZIP سليم');
 })().catch((e) => {

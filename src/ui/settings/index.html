@@ -11,13 +11,6 @@
 </head>
 <body>
   <header class="titlebar" id="titlebar">
-    <div class="titlebar-left">
-      <div class="titlebar-brand">
-        <span class="titlebar-logo" aria-hidden="true"></span>
-        <span class="titlebar-name">الإعدادات — محوّل الملفات</span>
-        <span class="titlebar-c2" aria-hidden="true">c²</span>
-      </div>
-    </div>
     <div class="titlebar-controls" id="titlebarControls">
       <button type="button" class="win-btn" id="winMin" title="تصغير" aria-label="تصغير">
         <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.2 6h7.6" /></svg>
@@ -31,12 +24,10 @@
   <div class="shell">
     <header class="head">
       <div class="badge" aria-hidden="true"></div>
-      <div class="head-text">
-        <h1>الإعدادات</h1>
-      </div>
+      <h1>الإعدادات</h1>
       <div class="head-tools" id="headTools">
-        <button type="button" class="icon-btn refresh-btn" id="refresh"
-                title="إعادة قراءة الإعدادات المحفوظة" aria-label="إعادة قراءة الإعدادات المحفوظة">
+        <button type="button" class="btn icon-btn refresh-btn" id="refresh"
+                title="فحص التحديثات" aria-label="فحص التحديثات">
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <path d="M20 11a8.1 8.1 0 0 0-15.5-2.5L3 10" />
             <path d="M3 4v6h6" />
@@ -44,23 +35,24 @@
             <path d="M21 20v-6h-6" />
           </svg>
         </button>
-        <div class="update-pill" id="updatePill" data-phase="idle" role="group" aria-label="تحديث البرنامج" title="تحديث البرنامج">
+        <button type="button" class="update-pill" id="updatePill" data-phase="checking" aria-disabled="true">
           <span class="pill-version" id="appVersion">…</span>
-          <span class="pill-dot" aria-hidden="true">•</span>
-          <button type="button" class="pill-action" id="updateBtn">فحص التحديثات</button>
-          <span class="update-bar" id="updateBar" hidden aria-hidden="true"><i id="updateFill"></i></span>
-          <span class="sr-only" id="updateStatus" role="status" aria-live="polite"></span>
-        </div>
+          <span class="pill-dot" aria-hidden="true"></span>
+          <span class="pill-text" id="updateText">جارٍ الفحص</span>
+        </button>
+        <span class="sr-only" id="updateStatus" role="status" aria-live="polite"></span>
       </div>
     </header>
 
+    <main class="scroll" id="scroll">
+      <div class="scroll-body" id="scrollBody">
     <section class="panel" aria-label="صيغ الدولاب">
       <div class="panel-top">
         <span class="panel-title">الصيغ المتاحة</span>
         <div class="panel-head-actions">
-          <button type="button" class="btn ghost order-reset" id="resetOrder"
+          <button type="button" class="btn small" id="resetOrder"
                   title="إرجاع ترتيب الصيغ للترتيب الافتراضي">ترتيب افتراضي</button>
-          <button type="button" class="btn ghost eye-btn" id="previewWheelBtn"
+          <button type="button" class="btn small icon-btn eye-btn" id="previewWheelBtn"
                   title="معاينة الدولاب الكامل" aria-label="معاينة الدولاب الكامل">
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z" />
@@ -77,8 +69,8 @@
     <section class="panel shortcuts-panel" aria-label="تخصيص الاختصارات">
       <div class="panel-top">
         <span class="panel-title">الاختصارات</span>
-        <div class="shortcut-head-actions">
-          <button type="button" class="btn ghost shortcut-reset" id="resetShortcuts"
+        <div class="panel-head-actions">
+          <button type="button" class="btn small" id="resetShortcuts"
                   title="إرجاع الاختصارات الافتراضية">الافتراضي</button>
         </div>
       </div>
@@ -90,7 +82,7 @@
           <div class="shortcut-controls">
             <button type="button" class="shortcut-value" id="shortcutConvert"
                     title="اضغط لتغيير اختصار تحويل الملفات"><bdi>…</bdi></button>
-            <button type="button" class="btn ghost shortcut-change" id="convertChange"
+            <button type="button" class="btn small shortcut-change" id="convertChange"
                     data-action="convert">تغيير</button>
           </div>
         </div>
@@ -101,27 +93,57 @@
           <div class="shortcut-controls">
             <button type="button" class="shortcut-value" id="shortcutDownload"
                     title="اضغط لتغيير اختصار تحميل الفيديوهات"><bdi>…</bdi></button>
-            <button type="button" class="btn ghost shortcut-change" id="downloadChange"
+            <button type="button" class="btn small shortcut-change" id="downloadChange"
                     data-action="download">تغيير</button>
           </div>
         </div>
       </div>
     </section>
 
-    <div class="error" id="error" role="alert" hidden></div>
+    <section class="panel usage-panel" id="usagePanel" aria-label="الاستخدام اليومي" hidden>
+      <div class="panel-top">
+        <span class="panel-title">الاستخدام اليومي <span class="counter" id="usageRank"></span></span>
+        <div class="panel-head-actions">
+          <span class="usage-reset" id="usageReset"></span>
+          <button type="button" class="btn small" id="upgradeBtn" hidden>ترقية إلى داعم</button>
+        </div>
+      </div>
+      <div class="grid">
+        <div class="usage" id="usageConvert">
+          <div class="usage-line"><span>التحويل</span><span class="usage-left"></span></div>
+          <div class="usage-bar" role="progressbar" aria-label="المتبقي من التحويل" aria-valuemin="0"><i></i></div>
+        </div>
+        <div class="usage" id="usageDownload">
+          <div class="usage-line"><span>التحميل</span><span class="usage-left"></span></div>
+          <div class="usage-bar" role="progressbar" aria-label="المتبقي من التحميل" aria-valuemin="0"><i></i></div>
+        </div>
+      </div>
+    </section>
+      </div>
+    </main>
 
-    <footer class="foot">
-      <div class="quick">
-        <button type="button" class="btn ghost" id="selectAll">تحديد الكل</button>
-        <button type="button" class="btn ghost" id="clearAll">مسح الكل</button>
+    <footer class="foot" id="foot">
+      <div class="foot-row">
+        <div class="quick">
+          <button type="button" class="btn" id="selectAll">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M3 7V5.5A2.5 2.5 0 0 1 5.5 3h2M10 3h3M15.5 3h2A2.5 2.5 0 0 1 20 5.5V7M3 9.5V12M20 9.5V12M3 14.5V16a2.5 2.5 0 0 0 2.5 2.5h2M10 18.5h2" stroke="#4C9DFF" stroke-width="1.8" stroke-linecap="round"/><path d="M13 11.5l8.5 5-3.6.9 1.9 3.2-1.8 1.1-1.9-3.2-2.2 2.8z" fill="#F1F3FF"/></svg>
+            <span>تحديد الكل</span>
+          </button>
+          <button type="button" class="btn" id="clearAll">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" aria-hidden="true"><mask id="cut" maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24"><path fill="#fff" d="M0 0h24v24H0z"/><path d="M12.5 11l9 10.5" stroke="#000" stroke-width="3.4" stroke-linecap="round"/></mask><path d="M3 7V5.5A2.5 2.5 0 0 1 5.5 3h2M10 3h3M15.5 3h2A2.5 2.5 0 0 1 20 5.5V7M3 9.5V12M20 9.5V12M3 14.5V16a2.5 2.5 0 0 0 2.5 2.5h2M10 18.5h2" stroke="#A9ADC1" stroke-width="1.8" stroke-linecap="round"/><path d="M13 11.5l8.5 5-3.6.9 1.9 3.2-1.8 1.1-1.9-3.2-2.2 2.8z" fill="#D5D8E6" mask="url(#cut)"/><path d="M12.5 11l9 10.5" stroke="#A9ADC1" stroke-width="1.5" stroke-linecap="round"/></svg>
+            <span>مسح الكل</span>
+          </button>
+        </div>
+        <div class="actions">
+          <button type="button" class="btn" id="cancel" title="إلغاء" aria-label="إلغاء">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="#FF4D55" stroke-width="3.4" stroke-linecap="round"/></svg>
+          </button>
+          <button type="button" class="btn save-btn" id="save" title="حفظ" aria-label="حفظ">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 12.5l5 5L19.5 7" stroke="#4ADE80" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+        </div>
       </div>
-      <div class="actions">
-        <button type="button" class="btn" id="cancel">إلغاء</button>
-        <button type="button" class="btn primary save-btn" id="save"
-                title="حفظ الإعدادات" aria-label="حفظ الإعدادات">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5" /></svg>
-        </button>
-      </div>
+      <div class="error" id="error" role="alert" hidden></div>
     </footer>
   </div>
 
@@ -132,7 +154,7 @@
           <h2 class="wheel-modal-title" id="wheelModalTitle">معاينة الدولاب الكامل</h2>
           <span class="counter" id="wheelModalCount">…</span>
         </div>
-        <button type="button" class="btn ghost wheel-modal-close" id="closeWheelModal" aria-label="إغلاق المعاينة" title="إغلاق">
+        <button type="button" class="btn small icon-btn wheel-modal-close" id="closeWheelModal" aria-label="إغلاق المعاينة" title="إغلاق">
           <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.6 2.6l6.8 6.8M9.4 2.6L2.6 9.4" /></svg>
         </button>
       </div>

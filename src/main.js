@@ -56,6 +56,8 @@ const {
   REPO,
 } = require('./updater');
 const { InstalledUpdater, UpdateScheduler } = require('./autoupdate');
+const { createLimits, upgradeUrl } = require('./limits');
+const { resetText, denialText } = require('./limits/messages');
 const { ModifierTracker } = require('./modifiers');
 const { StagingRegistry, cleanupJobTemps } = require('./staging');
 const { killChildren } = require('./engine/children');
@@ -78,6 +80,7 @@ let overlayWin = null;
 let overlayMode = null; // 'drop' | 'menu'
 let pending = null;
 let currentJob = null;
+let limits = null; // LimitsService — كل تحويل أو تنزيل لازم يحجز منه
 let hideTimer = null;
 let keepOpen = false;
 let downloadAbort = null;
@@ -94,6 +97,7 @@ let updateDownloaded = null;
 let updateAbort = null;
 let updateDownloadTask = null; // تنزيل واحد بس بنفس الوقت — الطلب التاني بينضم إله
 let updateInstallState = ''; // '' | waiting | installing
+let updatePercent = 0;
 let updateCheckTask = null;
 let installedUpdater = null; // electron-updater للنسخة المثبّتة
 let updateScheduler = null;
@@ -304,6 +308,7 @@ function menuTargets(files) {
 
 let settingsWin = null;
 let settingsRecording = false;
+let settingsWidth = 640; // ثابت: getBounds مع تكبير الشاشة بيرجّع عرض مقرّب بيكبر مع كل تعديل
 
 /** هل نافذة الإعدادات مفتوحة وظاهرة؟ (بنوقف الالتقاط العام وقتها) */
 function capturePaused() {
@@ -344,6 +349,31 @@ function placeNotice(height) {
 
 function noticeVisible() {
   return !!noticeWin && !noticeWin.isDestroyed() && noticeState.status !== 'idle';
+}
+
+/** إشعار الحدود بيستعمل نفس النافذة، بس ما إله علاقة بحالة التحديث */
+function updateNoticeVisible() {
+  return noticeVisible() && noticeState.status !== 'limit';
+}
+
+let limitNoticeTimer = null;
+
+function showLimitNotice(denial) {
+  const { title, message } = denialText(denial);
+  testLog('limit-denied', { kind: denial.kind, reason: denial.reason, remaining: denial.remaining, title, message });
+  const state = { status: 'limit', title, message, canUpgrade: !!upgradeUrl() };
+  showNotice(state);
+  clearTimeout(limitNoticeTimer);
+  limitNoticeTimer = setTimeout(() => {
+    if (noticeState === state) hideNotice();
+  }, 15000);
+}
+
+/** للعرض بس: الواجهة ما إلها طريق تغيّر الرتبة أو العدّاد */
+async function limitsView() {
+  const view = await limits.snapshot();
+  if (!view.enabled) return view;
+  return { ...view, resetText: view.available ? resetText(view.resetsAt) : '', canUpgrade: !!upgradeUrl() && view.rank === 'member' };
 }
 
 /** بيطلع بزاوية الشاشة بدون ما ياخد التركيز من البرنامج اللي المستخدم فيه */
@@ -393,7 +423,8 @@ function hideNotice() {
 function publishUpdate(data) {
   sendToSettings('update:status', data);
   const failed = data.type === 'error';
-  if (!noticeVisible() && !(noticeStarted && failed)) return;
+  // الفشل لازم يوصل للمستخدم: من الإشعار إذا بلّش منه، أو إذا سكّر الإعدادات خلال التحديث
+  if (!updateNoticeVisible() && !(failed && (noticeStarted || !capturePaused()))) return;
   const version = (updateCheckResult && updateCheckResult.latest) || noticeState.version || '';
   if (failed) {
     noticeStarted = false;
@@ -467,6 +498,22 @@ function updateErrorMessage(err) {
   return /[\u0600-\u06FF]/.test(msg) ? msg : 'صار خطأ غير متوقع بالتحديث — جرّب مرة تانية.';
 }
 
+const SETTINGS_MARGIN = 16;
+
+/** ارتفاع النافذة = ارتفاع محتواها، وإذا الشاشة ما بتكفي بيصير التمرير جوّاها */
+function fitSettings(contentHeight) {
+  if (!settingsWin || settingsWin.isDestroyed() || !(contentHeight > 0)) return;
+  const now = settingsWin.getBounds();
+  const { workArea } = screen.getDisplayMatching(now);
+  const height = Math.min(Math.ceil(contentHeight), workArea.height - SETTINGS_MARGIN);
+  // قبل ما تظهر منوسّطها؛ وبعدها بتطول لتحت، وبترتفع بس إذا ما ضل محل
+  const y = settingsWin.isVisible()
+    ? Math.max(workArea.y, Math.min(now.y, workArea.y + workArea.height - height))
+    : Math.round(workArea.y + (workArea.height - height) / 2);
+  if (height !== now.height || y !== now.y) settingsWin.setBounds({ x: now.x, y, width: settingsWidth, height });
+  testLog('settings-fit', { contentHeight, height, y });
+}
+
 /* نافذة الإعدادات — بلا إطار نظام، وعنوان مخصّص منسجم مع الثيم الداكن/البنفسجي */
 function openSettings() {
   if (settingsWin && !settingsWin.isDestroyed()) {
@@ -482,7 +529,8 @@ function openSettings() {
     return;
   }
 
-  // نافذة ثابتة الحجم: بلا تكبير/تحجيم أو Snap، وبتتوسط الشاشة الحالية
+  // نافذة ثابتة الحجم: بلا تكبير/تحجيم أو Snap، وبتتوسط الشاشة الحالية.
+  // الارتفاع هون تقديري؛ الواجهة بتقيس محتواها وبتبعته قبل ما تظهر النافذة (fitSettings)
   let display;
   try {
     display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
@@ -491,17 +539,14 @@ function openSettings() {
   }
   const workArea = display.workArea || display.bounds;
   const width = Math.min(640, Math.max(560, workArea.width - 40));
-  const settingsHeight = Math.min(840, Math.max(560, workArea.height - 60));
+  settingsWidth = width;
+  const settingsHeight = Math.min(680, workArea.height - SETTINGS_MARGIN);
   const posX = Math.round(workArea.x + Math.max(0, (workArea.width - width) / 2));
   const posY = Math.round(workArea.y + Math.max(0, (workArea.height - settingsHeight) / 2));
 
   settingsWin = new BrowserWindow({
     width,
     height: settingsHeight,
-    minWidth: width,
-    maxWidth: width,
-    minHeight: settingsHeight,
-    maxHeight: settingsHeight,
     x: posX,
     y: posY,
     show: false,
@@ -533,8 +578,6 @@ function openSettings() {
     settingsWin.setMaximizable(false);
     settingsWin.setMinimizable(true);
     settingsWin.setFullScreenable(false);
-    settingsWin.setMinimumSize(width, settingsHeight);
-    settingsWin.setMaximumSize(width, settingsHeight);
   } catch (_) {
     /* تجاهل */
   }
@@ -1355,7 +1398,17 @@ async function runJob(filesInput, targetId) {
   let jobTemp = null;
   let hudTimer = null;
   let hudShown = false;
+  let reservation = null;
+  let completed = 0; // كم ملف نجح؛ الباقي بيرجع للرصيد
   try {
+    reservation = await limits.reserve('convert', files.length);
+    if (!reservation.ok) {
+      keepOpen = false;
+      hideOverlay();
+      showLimitNotice(reservation);
+      return;
+    }
+
     if (overlayWin && !overlayWin.isDestroyed()) {
       overlayWin.focus();
       overlayWin.setAlwaysOnTop(true, 'screen-saver');
@@ -1410,6 +1463,7 @@ async function runJob(filesInput, targetId) {
       },
     });
     clearTimeout(hudTimer);
+    if (result.outputs.length) completed = files.length - result.errors.length;
 
     // ولا ملف طلع = فشل، حتى لو المحرّك ما رمى استثناء (الأخطاء بترجع بـ result.errors)
     if (!result.outputs.length) {
@@ -1452,6 +1506,7 @@ async function runJob(filesInput, targetId) {
     clearTimeout(hudTimer);
     if (err && err.cancelled) {
       const saved = (err.outputs || []).length;
+      completed = Math.max(err.completed || 0, saved ? 1 : 0);
       diag('job-cancelled', { target: targetId, outputs: saved });
       testLog('job-cancelled', { target: targetId, outputs: saved });
       if (hudShown) hideHud();
@@ -1471,6 +1526,7 @@ async function runJob(filesInput, targetId) {
     diag('error', { target: targetId, message: info.message, path: files[0], exitCode: info.exitCode });
   } finally {
     clearTimeout(hudTimer);
+    if (reservation && reservation.ok) await reservation.settle(completed);
     currentJob = null;
     jobAbort = null;
     refreshTrayMenu();
@@ -1588,6 +1644,13 @@ async function runDownloadJob(url, targetId, point) {
   clearTimeout(hideTimer);
   // نتأكد إنه طبقة الدولاب السفلية مخفية تماماً — الـ Dynamic Island العلوي فقط يظهر أثناء التنزيل
   hideOverlay();
+  const reservation = await limits.reserve('download', 1);
+  if (!reservation.ok) {
+    currentJob = null;
+    showLimitNotice(reservation);
+    return;
+  }
+  let completed = 0;
   const controller = new AbortController();
   downloadAbort = controller;
   registerDownloadEscape();
@@ -1717,6 +1780,8 @@ async function runDownloadJob(url, targetId, point) {
       },
     });
 
+    completed = 1;
+
     const outFile = (result.outputs && result.outputs[0]) || dest.outFile;
     updateHud({
       status: 'done',
@@ -1763,6 +1828,7 @@ async function runDownloadJob(url, targetId, point) {
   } finally {
     if (downloadAbort === controller) downloadAbort = null;
     unregisterDownloadEscape();
+    await reservation.settle(completed);
     currentJob = null;
     refreshTrayMenu();
   }
@@ -2663,6 +2729,8 @@ function registerIpc() {
     if (settingsWin && !settingsWin.isDestroyed()) settingsWin.close();
   });
 
+  ipcMain.on('settings:content-height', (_e, height) => fitSettings(Number(height)));
+
   ipcMain.on('settings:window', (_e, action) => {
     if (!settingsWin || settingsWin.isDestroyed()) return;
     try {
@@ -2683,6 +2751,17 @@ function registerIpc() {
       return null;
     }
   });
+
+  /* ---------------------------- حدود الاستخدام ---------------------------- */
+
+  ipcMain.handle('limits:get', limitsView);
+  limits.on('changed', () => sendToSettings('limits:changed'));
+
+  function openUpgradePage() {
+    const url = upgradeUrl();
+    if (url) shell.openExternal(url).catch((err) => reportError('upgrade-page', err));
+  }
+  ipcMain.on('limits:upgrade', openUpgradePage);
 
   ipcMain.handle('update:current', () => app.getVersion());
 
@@ -2760,7 +2839,10 @@ function registerIpc() {
   /** فحص واحد بنفس الوقت، سواء طلبه المؤقّت أو الإعدادات أو الإشعار */
   function checkUpdate() {
     // تنزيل شغّال: ما منصفّر حالته، والواجهة بترجع تتابعه
-    if (updateDownloadTask && updateCheckResult) return Promise.resolve(checkReply(updateCheckResult, { downloading: true }));
+    if ((updateDownloadTask || updateInstallState) && updateCheckResult) {
+      const running = updateInstallState ? { type: updateInstallState } : { type: 'progress', percent: updatePercent };
+      return Promise.resolve(checkReply(updateCheckResult, { running }));
+    }
     if (!updateCheckTask) {
       updateCheckTask = runUpdateCheck().finally(() => {
         updateCheckTask = null;
@@ -2785,7 +2867,13 @@ function registerIpc() {
   ipcMain.on('notice:action', (_e, action) => {
     diag('update-notice', { action });
     if (action === 'update') {
-      updateFromNotice().catch((err) => reportError('update-notice', err));
+      noticeStarted = true;
+      runUpdate().catch((err) => reportError('update-notice', err));
+      return;
+    }
+    if (noticeState.status === 'limit') {
+      if (action === 'upgrade') openUpgradePage();
+      hideNotice();
       return;
     }
     if (action === 'page') openUpdatePage();
@@ -2793,9 +2881,20 @@ function registerIpc() {
     hideNotice();
   });
 
-  async function updateFromNotice() {
-    if (updateInstallState || updateDownloadTask) return;
-    noticeStarted = true;
+  let updateRun = null;
+  /** ضغطة وحدة من الإشعار أو الإعدادات: تنزيل ثم تثبيت ثم إعادة تشغيل. الضغط المكرر بينضم لنفس العملية */
+  function runUpdate() {
+    if (!updateRun) {
+      updateRun = downloadAndInstall().finally(() => {
+        updateRun = null;
+      });
+    }
+    return updateRun;
+  }
+
+  async function downloadAndInstall() {
+    if (updateInstallState) return;
+    updatePercent = 0;
     publishUpdate({ type: 'progress', percent: 0 });
     if (!updateCheckResult || !updateCheckResult.available) {
       const res = await checkUpdate();
@@ -2806,18 +2905,21 @@ function registerIpc() {
       if (!res.available) {
         noticeStarted = false;
         hideNotice();
+        sendToSettings('update:status', { ...res, type: 'latest' });
         return;
       }
     }
     const res = await startUpdateDownload();
-    if (res.ok) installUpdate();
+    if (res.ok) await installUpdate();
   }
+  ipcMain.handle('update:run', runUpdate);
 
   updateScheduler = new UpdateScheduler({
     check: () => (updateInstallState || updateDownloadTask ? { ok: true, available: false } : checkUpdate()),
     notify: (result) => {
+      sendToSettings('update:status', { ...result, type: 'available' });
       // الإعدادات المفتوحة بتبيّن التحديث بكبسولتها، وما منغطي إشعار ظاهر
-      if (noticeVisible() || updateInstallState || updateDownloadTask) return;
+      if (updateNoticeVisible() || updateInstallState || updateDownloadTask) return;
       showNotice({ status: result.mode === 'manual' ? 'manual' : 'available', version: result.latest });
     },
     firstDelayMs: Number(process.env.CONVERTER_UPDATE_FIRST_DELAY) || undefined,
@@ -2840,14 +2942,18 @@ function registerIpc() {
     }
     return updateDownloadTask;
   }
-  ipcMain.handle('update:download', startUpdateDownload);
+
+  function updateRefused(error) {
+    publishUpdate({ type: 'error', message: error });
+    return { ok: false, error };
+  }
 
   async function runUpdateDownload() {
     if (!updateCheckResult || !updateCheckResult.available) {
-      return { ok: false, error: 'اعمل فحص للتحديثات أولاً.' };
+      return updateRefused('اعمل فحص للتحديثات أولاً.');
     }
     if (updateCheckResult.mode === 'manual') {
-      return { ok: false, error: 'نسخة NoInstall ما بتحدّث حالها — نزّل النسخة الجديدة من صفحة التنزيل.' };
+      return updateRefused('نسخة NoInstall ما بتحدّث حالها — نزّل النسخة الجديدة من صفحة التنزيل.');
     }
     const abort = new AbortController();
     updateAbort = abort;
@@ -2856,6 +2962,7 @@ function registerIpc() {
       checkResult: updateCheckResult,
       signal: abort.signal,
       onProgress: (p) => {
+        updatePercent = p.percent;
         publishUpdate({
           type: 'progress',
           percent: p.percent,
@@ -2994,7 +3101,6 @@ function registerIpc() {
       }
     });
   }
-  ipcMain.on('update:install', installUpdate);
 
   ipcMain.on('app:reveal', (_e, filePath) => revealPath(filePath));
 
@@ -3157,6 +3263,7 @@ if (!app.requestSingleInstanceLock()) {
       localAppDataDrive: driveLabel(localAppData),
     });
     loadPrefs();
+    limits = createLimits({ isPackaged: app.isPackaged, userData: app.getPath('userData'), log: diag });
     // بقايا تشغيل سابق انقطع بالنص (تنزيل أو تحويل)
     Promise.all([stagingRegistry().cleanup(), cleanupJobTemps()])
       .then(([staging, temps]) => {
@@ -3213,6 +3320,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on('will-quit', () => {
     diag('quit', {});
     if (updateScheduler) updateScheduler.stop();
+    if (limits) limits.stop();
     killChildren();
     clearTimeout(hudAutoHideTimer);
     clearTimeout(hideTimer);

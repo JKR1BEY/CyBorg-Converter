@@ -76,6 +76,9 @@ contextBridge.exposeInMainWorld('api', {
   windowControl(action) {
     ipcRenderer.send('settings:window', action);
   },
+  setContentHeight(height) {
+    ipcRenderer.send('settings:content-height', height);
+  },
   setShortcutRecording(recording) {
     ipcRenderer.send('settings:recording', !!recording);
   },
@@ -86,6 +89,17 @@ contextBridge.exposeInMainWorld('api', {
     ipcRenderer.on('settings:shown', () => {
       if (typeof cb === 'function') cb();
     });
+  },
+
+  /* حدود الاستخدام — قراءة بس */
+  getLimits() {
+    return ipcRenderer.invoke('limits:get');
+  },
+  onLimitsChanged(cb) {
+    ipcRenderer.on('limits:changed', () => cb());
+  },
+  openUpgradePage() {
+    ipcRenderer.send('limits:upgrade');
   },
 
   /* الخط الموحّد (ثمانية) */
@@ -100,11 +114,8 @@ contextBridge.exposeInMainWorld('api', {
   checkForUpdates() {
     return ipcRenderer.invoke('update:check');
   },
-  downloadUpdate() {
-    return ipcRenderer.invoke('update:download');
-  },
-  installUpdate() {
-    ipcRenderer.send('update:install');
+  runUpdate() {
+    return ipcRenderer.invoke('update:run');
   },
   openUpdatePage() {
     ipcRenderer.send('update:open-page');

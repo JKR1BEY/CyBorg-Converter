@@ -10,9 +10,7 @@ const refreshBtn = document.getElementById('refresh');
 const appVersionEl = document.getElementById('appVersion');
 const updatePill = document.getElementById('updatePill');
 const updateStatusEl = document.getElementById('updateStatus');
-const updateBtn = document.getElementById('updateBtn');
-const updateBar = document.getElementById('updateBar');
-const updateFill = document.getElementById('updateFill');
+const updateTextEl = document.getElementById('updateText');
 const shortcutConvertBtn = document.getElementById('shortcutConvert');
 const shortcutDownloadBtn = document.getElementById('shortcutDownload');
 const convertChangeBtn = document.getElementById('convertChange');
@@ -89,10 +87,9 @@ let recordingAction = null; // 'convert' | 'download' | null
 const heldModifiers = new Set();
 let suppressClick = false;
 let saving = false;
-let refreshing = false;
-let updatePhase = 'idle'; // idle | checking | available | downloading | installing | ready
+let updatePhase = 'checking'; // checking | latest | available | manual | downloading | waiting | installing | error
+let checkInFlight = false;
 let latestVersion = '';
-let installRequested = false;
 let autoCheckTimer = null;
 let lastAutoCheckAt = 0;
 let updateTimeoutTimer = null;
@@ -171,40 +168,41 @@ function withTimeout(promise, ms, message) {
   });
 }
 
-let refreshResetTimer = null;
+/* كبسولة التحديث: [الإصدار] ● [الحالة]. الكبسولة كلها زر، وبتنضغط بس لما يكون في شي ينعمل.
+   التنزيل والتثبيت بتديرهم العملية الرئيسية، فبيكمّلوا حتى لو تسكّرت الإعدادات. */
+const PHASE_TEXT = {
+  checking: () => 'جارٍ الفحص',
+  latest: () => 'محدّث',
+  available: () => `تحديث إلى ${ltr(`v${latestVersion}`)}`,
+  manual: () => `تنزيل ${ltr(`v${latestVersion}`)}`,
+  downloading: (percent) => `جارٍ التنزيل ${ltr(`${percent}%`, 'pill-percent')}`,
+  waiting: () => 'بانتظار انتهاء العملية',
+  installing: () => 'جارٍ التثبيت',
+  error: () => 'تعذّر التحديث، أعد المحاولة',
+};
+const CLICKABLE = new Set(['available', 'manual', 'error']);
+const UPDATING = new Set(['downloading', 'waiting', 'installing']);
 
-/* الكبسولة بأعلى يسار الترويسة: [الإصدار] • [الحالة/الإجراء]
-   النص التفصيلي + ملاحظات الإصدار بيظهروا كتلميح (title) على الكبسولة،
-   ومنطقة status مخفية لقارئ الشاشة. */
-function setUpdateStatus(text, kind = '', notes = '') {
-  const msg = String(text || '');
-  if (updateStatusEl) {
-    updateStatusEl.textContent = msg;
-    updateStatusEl.className = `sr-only ${kind}`.trim();
-  }
-  if (updatePill) {
-    updatePill.classList.toggle('is-ok', kind === 'ok');
-    updatePill.classList.toggle('is-err', kind === 'err');
-    const tip = notes ? `${msg}\n${notes}` : msg;
-    updatePill.title = tip;
-    updatePill.setAttribute('aria-label', `تحديث البرنامج — ${tip}`);
-  }
+function ltr(text, className = '') {
+  return `<bdi dir="ltr"${className ? ` class="${className}"` : ''}>${esc(text)}</bdi>`;
 }
 
-function setUpdateButton(label, phase, primary = false) {
+/** detail: الشرح الكامل — تلميح على الكبسولة ونص لقارئ الشاشة */
+function setPhase(phase, detail = '', percent = 0) {
+  const changed = phase !== updatePhase;
   updatePhase = phase;
-  if (updatePill) updatePill.dataset.phase = phase;
-  updateBtn.textContent = label;
-  updateBtn.classList.toggle('primary', !!primary);
-  updateBtn.classList.toggle('ghost', !primary && phase === 'idle');
-  const busy = phase === 'checking' || phase === 'downloading' || phase === 'installing';
-  updateBtn.disabled = busy;
-  updateBtn.setAttribute('aria-busy', busy ? 'true' : 'false');
-}
-
-function resetUpdateBar() {
-  if (updateBar) updateBar.hidden = true;
-  if (updateFill) updateFill.style.width = '0%';
+  updatePill.dataset.phase = phase;
+  updatePill.style.setProperty('--progress', phase === 'downloading' ? String(percent / 100) : '0');
+  updateTextEl.innerHTML = PHASE_TEXT[phase](percent);
+  // aria-disabled بدل disabled: التركيز ما بيضيع والتلميح بيضل يظهر
+  updatePill.setAttribute('aria-disabled', CLICKABLE.has(phase) ? 'false' : 'true');
+  updatePill.setAttribute('aria-busy', phase === 'checking' || UPDATING.has(phase) ? 'true' : 'false');
+  updatePill.title = detail;
+  // قارئ الشاشة: مع كل حالة جديدة، مش مع كل 1% من التنزيل
+  if (changed || phase !== 'downloading') updateStatusEl.textContent = detail || updateTextEl.textContent;
+  const checking = phase === 'checking';
+  refreshBtn.disabled = checking || UPDATING.has(phase);
+  refreshBtn.classList.toggle('is-refreshing', checking);
 }
 
 async function loadVersion() {
@@ -216,165 +214,152 @@ async function loadVersion() {
   }
 }
 
-/* تنزيل ناجح → نبدأ التثبيت وإعادة التشغيل تلقائياً بنقرة وحدة على «تحديث» */
-function autoInstallFromReady() {
-  if (installRequested) return;
-  installRequested = true;
-  clearTimeout(autoCheckTimer);
-  autoCheckTimer = null;
-  resetUpdateBar();
-  setUpdateButton('جارٍ التثبيت…', 'installing', true);
-  setUpdateStatus('تم تنزيل التحديث — جارٍ التثبيت وإعادة التشغيل…', 'ok');
-  try {
-    window.api.installUpdate();
-  } catch (_) {
-    installRequested = false;
-    updatePhase = latestVersion ? 'available' : 'idle';
-    setUpdateButton(latestVersion ? 'تحديث' : 'فحص التحديثات', updatePhase, !!latestVersion);
-    setUpdateStatus('تعذّر بدء التثبيت — جرّب مرة تانية.', 'err');
+function showCheckResult(res) {
+  latestVersion = (res.available && res.latest) || '';
+  if (!res.available) {
+    setPhase('latest', `أنت على آخر إصدار (v${res.current || ''}).`);
+    return;
   }
+  const manual = res.mode === 'manual';
+  const text = manual
+    ? `إصدار جديد متوفر: ${latestVersion} — نسخة NoInstall ما بتحدّث حالها، نزّل النسخة الجديدة من الصفحة.`
+    : `إصدار جديد متوفر: ${latestVersion} — ضغطة وحدة بتنزّله وبتثبّته وبتعيد تشغيل البرنامج.`;
+  setPhase(manual ? 'manual' : 'available', res.notes ? `${text}\n${res.notes}` : text);
 }
 
 async function checkUpdates() {
-  if (updatePhase === 'checking' || updatePhase === 'downloading' || updatePhase === 'installing') return;
+  if (checkInFlight || UPDATING.has(updatePhase)) return;
   clearTimeout(autoCheckTimer);
   autoCheckTimer = null;
-  installRequested = false;
-  resetUpdateBar();
-  setUpdateButton('جارٍ الفحص…', 'checking');
-  setUpdateStatus('جارٍ التحقق من آخر إصدار على GitHub…', '');
+  checkInFlight = true;
+  setPhase('checking', 'جارٍ التحقق من آخر إصدار على GitHub…');
+  let res;
   try {
-    const res = await withTimeout(
-      window.api.checkForUpdates(),
-      CHECK_TIMEOUT_MS,
-      'انتهت مهلة فحص التحديثات'
-    );
-    if (!res || !res.ok) {
-      setUpdateStatus((res && res.error) || 'تعذّر فحص التحديثات.', 'err');
-      setUpdateButton('فحص التحديثات', 'idle');
-      return;
-    }
-    if (res.available && res.mode === 'manual') {
-      latestVersion = res.latest || '';
-      setUpdateStatus(
-        `إصدار جديد متوفر: ${latestVersion} — نسخة NoInstall ما بتحدّث حالها، نزّل النسخة الجديدة من الصفحة.`,
-        'ok',
-        res.notes || ''
-      );
-      setUpdateButton('صفحة التنزيل', 'manual', true);
-    } else if (res.available) {
-      latestVersion = res.latest || '';
-      setUpdateStatus(
-        `إصدار جديد متوفر: ${latestVersion} — اضغط «تحديث» للتثبيت التلقائي.`,
-        'ok',
-        res.notes || ''
-      );
-      setUpdateButton('تحديث', 'available', true);
-      // الإعدادات انسكّرت وانفتحت والتنزيل لسا شغّال — منكمّل معه بدل تنزيل تاني
-      if (res.downloading) downloadUpdate();
-    } else {
-      latestVersion = '';
-      setUpdateStatus(`أنت على آخر إصدار (v${res.current || ''}).`, 'ok');
-      setUpdateButton('فحص التحديثات', 'idle');
-    }
+    res = await withTimeout(window.api.checkForUpdates(), CHECK_TIMEOUT_MS, 'انتهت مهلة فحص التحديثات');
   } catch (_) {
-    setUpdateStatus('تعذّر فحص التحديثات — تأكد من الإنترنت وجرّب مرة تانية.', 'err');
-    setUpdateButton('فحص التحديثات', 'idle');
-  } finally {
-    lastAutoCheckAt = Date.now();
+    res = null;
+  }
+  checkInFlight = false;
+  lastAutoCheckAt = Date.now();
+  if (updatePhase !== 'checking') return; // بلّش تحديث من الإشعار خلال الفحص
+  if (!res || !res.ok) {
+    setPhase('error', (res && res.error) || 'تعذّر فحص التحديثات — تأكد من الإنترنت وجرّب مرة تانية.');
+    return;
+  }
+  showCheckResult(res);
+  // الإعدادات انفتحت والتحديث شغّال: منعرض حالته الحالية
+  if (res.running) showUpdateStatus(res.running);
+}
+
+function runUpdate() {
+  setPhase('downloading', 'جارٍ تنزيل التحديث…', 0);
+  // النتيجة والأخطاء بتوصل عبر onUpdateStatus
+  window.api.runUpdate().catch(() => setPhase('error', 'تعذّر التحديث — جرّب مرة تانية.'));
+}
+
+function showUpdateStatus(s) {
+  if (!s) return;
+  if (s.type === 'progress') {
+    const p = Math.max(0, Math.min(100, Math.round(s.percent || 0)));
+    setPhase('downloading', 'جارٍ تنزيل التحديث…', p);
+  } else if (s.type === 'waiting') {
+    setPhase('waiting', 'التحديث جاهز — رح يتثبّت أول ما تخلص العملية الحالية.');
+  } else if (s.type === 'installing') {
+    setPhase('installing', 'جارٍ تثبيت التحديث… البرنامج رح يسكّر ويفتح لحاله.');
+  } else if (s.type === 'error') {
+    setPhase('error', s.message || 'تعذّر التحديث — جرّب مرة تانية.');
+  } else if (s.type === 'latest' || s.type === 'available') {
+    showCheckResult({ ...s, available: s.type === 'available' });
   }
 }
 
-async function downloadUpdate() {
-  if (updatePhase !== 'available' && updatePhase !== 'ready') return;
-  installRequested = false;
-  setUpdateButton('جارٍ التنزيل…', 'downloading', true);
-  updateBar.hidden = false;
-  updateFill.style.width = '2%';
-  setUpdateStatus('جارٍ تنزيل التحديث… 0%', '');
-  try {
-    // بدون مهلة هون: العملية الرئيسية بتوقف لحالها إذا انقطع وصول البيانات
-    const res = await window.api.downloadUpdate();
-    if (!res || !res.ok) {
-      resetUpdateBar();
-      setUpdateStatus((res && res.error) || 'تعذّر تنزيل التحديث — جرّب مرة تانية.', 'err');
-      setUpdateButton('تحديث', latestVersion ? 'available' : 'idle', !!latestVersion);
-      return;
-    }
-    autoInstallFromReady();
-  } catch (_) {
-    resetUpdateBar();
-    setUpdateStatus('تعذّر تنزيل التحديث — تأكد من الإنترنت وجرّب مرة تانية.', 'err');
-    setUpdateButton('تحديث', latestVersion ? 'available' : 'idle', !!latestVersion);
-  }
-}
+if (window.api.onUpdateStatus) window.api.onUpdateStatus(showUpdateStatus);
 
-if (window.api.onUpdateStatus) {
-  window.api.onUpdateStatus((s) => {
-    if (!s) return;
-    if (s.type === 'progress') {
-      if (updatePhase === 'installing') return;
-      const p = Math.max(0, Math.min(100, Math.round(s.percent || 0)));
-      updateBar.hidden = false;
-      updateFill.style.width = `${p}%`;
-      setUpdateButton(`جارٍ التنزيل… ${p}%`, 'downloading', true);
-      setUpdateStatus(`جارٍ تنزيل التحديث… ${p}%`, '');
-    } else if (s.type === 'downloaded') {
-      if (updatePhase === 'installing' || installRequested) {
-        resetUpdateBar();
-        return;
-      }
-      autoInstallFromReady();
-    } else if (s.type === 'waiting') {
-      installRequested = true;
-      resetUpdateBar();
-      setUpdateButton('بانتظار العملية…', 'installing', true);
-      setUpdateStatus('التحديث جاهز — رح يتثبّت أول ما تخلص العملية الحالية.', 'ok');
-    } else if (s.type === 'installing') {
-      installRequested = true;
-      resetUpdateBar();
-      setUpdateButton('جارٍ التثبيت…', 'installing', true);
-      setUpdateStatus(
-        `جارٍ تثبيت التحديث${s.version ? ` ${s.version}` : ''}… البرنامج رح يعيد التشغيل.`,
-        'ok'
-      );
-    } else if (s.type === 'error') {
-      installRequested = false;
-      resetUpdateBar();
-      setUpdateStatus(s.message || 'تعذّر التحديث — جرّب مرة تانية.', 'err');
-      if (latestVersion) setUpdateButton('تحديث', 'available', true);
-      else setUpdateButton('فحص التحديثات', 'idle');
-    }
-  });
-}
-
-updateBtn.addEventListener('click', () => {
-  if (updatePhase === 'idle') checkUpdates();
-  else if (updatePhase === 'available') downloadUpdate();
-  else if (updatePhase === 'ready') autoInstallFromReady();
+updatePill.addEventListener('click', () => {
+  if (updatePhase === 'available') runUpdate();
   else if (updatePhase === 'manual') window.api.openUpdatePage();
+  else if (updatePhase === 'error') {
+    // فشل الفحص نفسه: ما في إصدار معروف نحدّث له
+    if (latestVersion) runUpdate();
+    else checkUpdates();
+  }
 });
+refreshBtn.addEventListener('click', checkUpdates);
 
 /* فحص تلقائي هادئ عند فتح الإعدادات — غير حاجب، مع تأخير بسيط ومنع تكرار */
 function scheduleAutoCheck(delayMs = AUTO_CHECK_DELAY_MS) {
-  if (updatePhase !== 'idle') return;
-  const now = Date.now();
-  if (lastAutoCheckAt && now - lastAutoCheckAt < AUTO_CHECK_DEBOUNCE_MS) return;
+  if (checkInFlight || UPDATING.has(updatePhase)) return;
+  if (lastAutoCheckAt && Date.now() - lastAutoCheckAt < AUTO_CHECK_DEBOUNCE_MS) return;
   clearTimeout(autoCheckTimer);
-  autoCheckTimer = setTimeout(() => {
-    autoCheckTimer = null;
-    if (updatePhase !== 'idle') return;
-    lastAutoCheckAt = Date.now();
-    checkUpdates();
-  }, Math.max(0, Number(delayMs) || 0));
+  autoCheckTimer = setTimeout(checkUpdates, delayMs);
 }
 
 if (window.api && typeof window.api.onSettingsShown === 'function') {
-  window.api.onSettingsShown(() => {
-    // النافذة انفتحت من جديد (كانت موجودة): أعِد الفحص إذا ما في تحديث ظاهر/فحص جارٍ
-    if (updatePhase === 'idle') scheduleAutoCheck();
-  });
+  window.api.onSettingsShown(() => scheduleAutoCheck());
 }
+
+/* ----------------------------- الاستخدام اليومي ---------------------------- */
+
+/* عرض بس: القرار والأرقام من LimitsService بالعملية الرئيسية */
+const usagePanel = document.getElementById('usagePanel');
+const upgradeBtn = document.getElementById('upgradeBtn');
+
+function renderUsage(el, usage) {
+  const { limit, remaining } = usage || { limit: 0, remaining: 0 };
+  const unlimited = limit === null;
+  const bar = el.querySelector('.usage-bar');
+  let text = 'غير متاح';
+  if (unlimited) text = 'غير محدود';
+  else if (usage) text = `باقي ${remaining} من ${limit}`;
+  el.querySelector('.usage-left').textContent = text;
+  el.classList.toggle('is-empty', !!usage && !unlimited && remaining === 0);
+  bar.setAttribute('aria-valuemax', unlimited ? '1' : String(limit));
+  bar.setAttribute('aria-valuenow', unlimited ? '1' : String(remaining));
+  bar.setAttribute('aria-valuetext', text);
+  bar.firstElementChild.style.width = unlimited ? '100%' : `${limit ? (remaining / limit) * 100 : 0}%`;
+}
+
+let limitsRequest = 0;
+
+async function loadLimits() {
+  if (!window.api.getLimits) return;
+  const request = ++limitsRequest;
+  const view = await window.api.getLimits().catch(() => null);
+  if (request !== limitsRequest) return; // وصل تغيير أحدث
+  usagePanel.hidden = !view || !view.enabled;
+  if (usagePanel.hidden) return;
+  usagePanel.dataset.rank = view.rank;
+  document.getElementById('usageRank').textContent = view.label;
+  const unlimited = view.available && view.convert.limit === null && view.download.limit === null;
+  document.getElementById('usageReset').textContent = unlimited ? '' : view.resetText;
+  upgradeBtn.hidden = !view.canUpgrade;
+  renderUsage(document.getElementById('usageConvert'), view.convert);
+  renderUsage(document.getElementById('usageDownload'), view.download);
+}
+
+if (window.api.onLimitsChanged) window.api.onLimitsChanged(loadLimits);
+if (window.api.onSettingsShown) window.api.onSettingsShown(loadLimits);
+upgradeBtn.addEventListener('click', () => window.api.openUpgradePage());
+loadLimits();
+
+/* ------------------------------ ارتفاع النافذة ----------------------------- */
+
+/* النافذة بارتفاع محتواها. إذا الشاشة ما بتكفي، القسم الأوسط بس بيصير فيه تمرير */
+const scrollEl = document.getElementById('scroll');
+let sentHeight = 0;
+
+function syncHeight() {
+  const natural = Math.ceil(
+    document.body.offsetHeight - scrollEl.offsetHeight + document.getElementById('scrollBody').offsetHeight
+  );
+  if (natural === sentHeight || !window.api.setContentHeight) return;
+  sentHeight = natural;
+  window.api.setContentHeight(natural);
+}
+
+const heightObserver = new ResizeObserver(syncHeight);
+heightObserver.observe(document.getElementById('scrollBody'));
+heightObserver.observe(document.getElementById('foot'));
 
 /* ------------------------------- الاختصارات ------------------------------ */
 
@@ -432,7 +417,7 @@ function normalizeShortcuts(value) {
 }
 
 function refreshShortcutsUI() {
-  const busy = saving || refreshing;
+  const busy = saving;
   const recConvert = recordingAction === 'convert';
   const recDownload = recordingAction === 'download';
 
@@ -477,7 +462,7 @@ function modifierNameFromEvent(e) {
 
 function recordingPreview() {
   const mods = MOD_ORDER.filter((m) => heldModifiers.has(m));
-  return mods.length ? `<bdi>${esc(mods.join(' + '))} + …</bdi>` : '<bdi>اضغط الاختصار…</bdi>';
+  return mods.length ? `<bdi>${esc(mods.join(' + '))} + …</bdi>` : 'اضغط الاختصار…';
 }
 
 function syncShortcutRecording() {
@@ -522,7 +507,7 @@ function keyTokenFromEvent(e) {
 }
 
 function startRecording(action) {
-  if (saving || refreshing) return;
+  if (saving) return;
   if (recordingAction === action) {
     stopRecording();
     return;
@@ -692,7 +677,7 @@ shortcutDownloadBtn.addEventListener('click', () => {
 });
 if (resetShortcutsBtn) {
   resetShortcutsBtn.addEventListener('click', () => {
-    if (saving || refreshing) return;
+    if (saving) return;
     stopRecording();
     shortcuts = { ...defaults() };
     showError('');
@@ -712,7 +697,7 @@ function attachDragSource(el, id) {
   el.draggable = true;
   el.setAttribute('draggable', 'true');
   el.addEventListener('dragstart', (e) => {
-    if (saving || refreshing || recordingAction) {
+    if (saving || recordingAction) {
       e.preventDefault();
       return;
     }
@@ -759,7 +744,7 @@ function attachDropTarget(el, id) {
 }
 
 function moveFormat(fromId, toId) {
-  if (saving || refreshing || recordingAction || !fromId || !toId || fromId === toId) return false;
+  if (saving || recordingAction || !fromId || !toId || fromId === toId) return false;
   const from = formats.findIndex((f) => f.id === fromId);
   const to = formats.findIndex((f) => f.id === toId);
   if (from < 0 || to < 0) return false;
@@ -827,7 +812,7 @@ function closeWheelPreview() {
 
 if (previewWheelBtn) {
   previewWheelBtn.addEventListener('click', () => {
-    if (saving || refreshing) return;
+    if (saving) return;
     stopRecording();
     openWheelPreview();
   });
@@ -852,13 +837,10 @@ document.addEventListener('keydown', (e) => {
 });
 
 function refresh() {
-  saveBtn.disabled = saving || refreshing;
-  clearAllBtn.disabled = saving || refreshing;
-  selectAllBtn.disabled = saving || refreshing;
-  cancelBtn.disabled = saving || refreshing;
-  refreshBtn.disabled = saving || refreshing;
-  refreshBtn.classList.toggle('is-refreshing', refreshing);
-  refreshBtn.setAttribute('aria-busy', refreshing ? 'true' : 'false');
+  saveBtn.disabled = saving;
+  clearAllBtn.disabled = saving;
+  selectAllBtn.disabled = saving;
+  cancelBtn.disabled = saving;
   if (wheelPreviewModal && !wheelPreviewModal.hidden) renderFullWheel();
   refreshShortcutsUI();
 }
@@ -905,7 +887,7 @@ function render(items) {
 
 if (resetOrderBtn) {
   resetOrderBtn.addEventListener('click', () => {
-    if (saving || refreshing) return;
+    if (saving) return;
     stopRecording();
     const rank = new Map(defaultOrder.map((id, i) => [id, i]));
     formats = formats.slice().sort((a, b) => {
@@ -949,36 +931,6 @@ selectAllBtn.addEventListener('click', () => {
 clearAllBtn.addEventListener('click', () => {
   setEnabled([]);
   showError('لازم تضل صيغة وحدة على الأقل بالدولاب.');
-});
-
-refreshBtn.addEventListener('click', async () => {
-  if (saving || refreshing) return;
-  refreshing = true;
-  clearTimeout(refreshResetTimer);
-  refreshResetTimer = null;
-  stopRecording();
-  showError('');
-  refreshBtn.classList.remove('is-done');
-  refreshBtn.classList.add('is-refreshing');
-  refreshBtn.setAttribute('aria-busy', 'true');
-  refresh();
-  let ok = false;
-  try {
-    await init();
-    ok = errorBox.hidden;
-  } finally {
-    refreshing = false;
-    refreshBtn.classList.remove('is-refreshing');
-    refreshBtn.classList.toggle('is-done', ok);
-    refreshBtn.setAttribute('aria-busy', 'false');
-    refresh();
-    if (ok) {
-      refreshResetTimer = setTimeout(() => {
-        refreshResetTimer = null;
-        refreshBtn.classList.remove('is-done');
-      }, 1400);
-    }
-  }
 });
 
 cancelBtn.addEventListener('click', () => {

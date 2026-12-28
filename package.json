@@ -17,6 +17,7 @@
     "test:prefs": "node test/prefs.test.js",
     "test:engine": "node test/engine.test.js",
     "test:save": "node test/save.test.js",
+    "test:limits": "node test/limits.test.js",
     "test:zip": "node test/zip.test.js",
     "test:lifecycle": "node test/lifecycle.test.js",
     "test:diagscrub": "node test/diagscrub.test.js",
@@ -38,6 +39,7 @@
     "test:e2e:drive": "node test/e2e-drive.js",
     "test:e2e:explorer": "node test/e2e-explorer.js",
     "test:e2e:settings": "node test/e2e-settings.js",
+    "test:e2e:limits": "node test/e2e-limits.js",
     "test:e2e:download": "node test/download-e2e.js",
     "test:filecheck": "node test/filecheck.js",
     "dist": "electron-builder --win"

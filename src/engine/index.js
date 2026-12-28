@@ -53,7 +53,7 @@ const TARGET_EXT = {
  *           htmlToPdf?: (html: string, opts?: {getTempDir: () => Promise<string>}) => Promise<Buffer>,
  *           signal?: AbortSignal,
  *           onProgress?: (p: {done:number,total:number,file?:string,note?:string,percent?:number}) => void }} opts
- *   الإلغاء (signal) بيرمي خطأ فيه cancelled=true و outputs = اللي خلص قبل الإلغاء
+ *   الإلغاء (signal) بيرمي خطأ فيه cancelled=true و outputs و completed = اللي خلص قبل الإلغاء
  * @returns {Promise<{outputs: string[], errors: {file:string,message:string}[]}>}
  */
 async function convert(filesInput, targetId, opts = {}) {
@@ -374,7 +374,10 @@ async function convert(filesInput, targetId, opts = {}) {
 
     return { outputs, errors };
   } catch (err) {
-    if (err && err.cancelled) err.outputs = outputs;
+    if (err && err.cancelled) {
+      err.outputs = outputs;
+      err.completed = done - errors.length; // كم ملف أصلي نجح قبل الإلغاء
+    }
     throw err;
   } finally {
     if (ownsTemp && jobTemp) await removeJobTemp(jobTemp);

@@ -24,9 +24,10 @@ function assert(cond, label) {
   if (!cond) failures += 1;
 }
 
+/** بيسكّر بس النسخ اللي شغّلها هالاختبار (بمنفذه)، مش برنامج المستخدم ولا تطبيقات Electron تانية */
 function killApp() {
   const ps =
-    "$n = 40; while ($n -gt 0) { $p = Get-Process | Where-Object { $_.ProcessName -match 'FileConverter|electron|محوّل' }; if (-not $p) { break }; $p | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 300; $n-- }";
+    `$n = 40; while ($n -gt 0) { $p = Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*--remote-debugging-port=${PORT}*' }; if (-not $p) { break }; $p | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; Start-Sleep -Milliseconds 300; $n-- }`;
   const encoded = Buffer.from(ps, 'utf16le').toString('base64');
   try {
     execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
@@ -216,7 +217,6 @@ function readPrefs() {
       const cr = closeBtn ? closeBtn.getBoundingClientRect() : null;
       const style = tb ? getComputedStyle(tb) : null;
       const btnStyle = closeBtn ? getComputedStyle(closeBtn) : null;
-      const brand = tb ? tb.querySelector('.titlebar-brand') : null;
       const win = { iw: innerWidth, ih: innerHeight, ow: outerWidth, oh: outerHeight, sx: screenX, sy: screenY };
       return {
         cards: document.querySelectorAll('.fmt').length,
@@ -226,9 +226,9 @@ function readPrefs() {
         hasFmtDesc: !!document.querySelector('.fmt-desc'),
         hasShortcutDesc: !!document.querySelector('.shortcut-desc'),
         hasShortcutTip: !!document.getElementById('shortcutTip'),
-        saveIconOnly: (() => {
+        saveIconNamed: (() => {
           const btn = document.getElementById('save');
-          return !!(btn && btn.textContent.trim() === '' && btn.querySelector('svg') && btn.title && btn.getAttribute('aria-label'));
+          return !!(btn && btn.textContent.trim() === '' && btn.getAttribute('aria-label') === 'حفظ' && btn.querySelector('svg'));
         })(),
         innerHeight,
         innerWidth,
@@ -238,9 +238,7 @@ function readPrefs() {
         win,
         titlebar: tb && tr ? {
           top: Math.round(tr.top), left: Math.round(tr.left), width: Math.round(tr.width), height: Math.round(tr.height),
-          title: brand ? brand.textContent.replace(/\\s+/g, ' ').trim() : '',
-          c2: tb.querySelector('.titlebar-c2') ? tb.querySelector('.titlebar-c2').textContent : '',
-          logo: !!tb.querySelector('.titlebar-logo') && getComputedStyle(tb.querySelector('.titlebar-logo')).backgroundImage.indexOf('logo.png') >= 0,
+          text: tb.textContent.trim(),
           drag: style.webkitAppRegion || style.getPropertyValue('-webkit-app-region'),
           direction: style.direction,
           bg: style.backgroundImage,
@@ -271,14 +269,14 @@ function readPrefs() {
     assert(settingsUi.checked.join(',') === 'pdf,zip', `النافذة بتعرض المختار (${settingsUi.checked.join(',')})`);
     assert(
       !settingsUi.hasCounter && !settingsUi.hasOldNote && !settingsUi.hasFmtDesc &&
-        !settingsUi.hasShortcutDesc && !settingsUi.hasShortcutTip && settingsUi.saveIconOnly,
-      `واجهة الإعدادات نظيفة: بلا عدّاد/أوصاف/تلميحات وزر الحفظ أيقونة ✔ فقط (${JSON.stringify({
+        !settingsUi.hasShortcutDesc && !settingsUi.hasShortcutTip && settingsUi.saveIconNamed,
+      `واجهة الإعدادات نظيفة: بلا عدّاد/أوصاف/تلميحات وزر الحفظ أيقونة بتسمية (${JSON.stringify({
         hasCounter: settingsUi.hasCounter,
         hasOldNote: settingsUi.hasOldNote,
         hasFmtDesc: settingsUi.hasFmtDesc,
         hasShortcutDesc: settingsUi.hasShortcutDesc,
         hasShortcutTip: settingsUi.hasShortcutTip,
-        saveIconOnly: settingsUi.saveIconOnly,
+        saveIconNamed: settingsUi.saveIconNamed,
       })})`
     );
     assert(
@@ -295,8 +293,7 @@ function readPrefs() {
         tb.top === 0 && tb.left === 0 && Math.abs(tb.width - settingsUi.innerWidth) <= 1 && tb.height >= 36 && tb.height <= 52,
         `الشريط ممتد أعلى النافذة (${tb.width}×${tb.height})`
       );
-      assert(/الإعدادات — محوّل الملفات/.test(tb.title) && tb.c2 === 'c²', `عنوان RTL وشارة c²: ${tb.title}`);
-      assert(tb.logo, 'شعار c² بشريط العنوان');
+      assert(tb.text === '', 'الشريط بلا شعار ولا نص');
       assert(tb.drag === 'drag' && tb.btnNoDrag === 'no-drag', `السحب ${tb.drag} / الأزرار ${tb.btnNoDrag}`);
       assert(
         tb.buttons === 2 &&
@@ -308,7 +305,7 @@ function readPrefs() {
           tb.btnOrder[0] < tb.btnOrder[1],
         `زرّي تصغير/إغلاق فقط داخل الشريط بجهة اليمين وبترتيب قياسي (${tb.direction}، هامش ${tb.closeRight}، ${tb.btnOrder.join(' < ')})`
       );
-      assert(/gradient/.test(tb.bg), 'الشريط بخلفية داكنة/بنفسجية متدرّجة');
+      assert(tb.bg === 'none', 'الشريط مدموج مع خلفية النافذة');
       assert(
         settingsUi.win.oh - settingsUi.win.ih < 24 && settingsUi.win.ow - settingsUi.win.iw < 24,
         `نافذة بلا إطار نظام (${settingsUi.win.ow}×${settingsUi.win.oh} / ${settingsUi.win.iw}×${settingsUi.win.ih})`

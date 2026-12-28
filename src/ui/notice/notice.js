@@ -1,6 +1,6 @@
 'use strict';
 
-/* إشعار التحديث: للعرض وإرسال ضغطة الزر بس — كل المنطق بـ main */
+/* إشعار التحديث وانتهاء الحد اليومي: للعرض وإرسال ضغطة الزر بس — كل المنطق بـ main */
 
 const $ = (id) => document.getElementById(id);
 
@@ -10,6 +10,7 @@ const VIEWS = {
   downloading: { title: 'جارٍ تنزيل التحديث', secondary: ['إخفاء', 'hide'] },
   waiting: { title: 'التحديث جاهز', detail: 'رح يتثبّت أول ما تخلص العملية الحالية.', secondary: ['إخفاء', 'hide'] },
   installing: { title: 'جارٍ تثبيت التحديث', detail: 'البرنامج رح يسكّر ويرجع يفتح لحاله.' },
+  limit: { secondary: ['حسناً', 'hide'] }, // العنوان والشرح بيجوا من main
   error: { title: 'ما تم التحديث', primary: ['جرّب مرة تانية', 'update'], secondary: ['لاحقاً', 'later'] },
 };
 
@@ -30,7 +31,7 @@ function render(state) {
   $('card').hidden = !view;
   if (!view) return;
   $('card').dataset.status = state.status;
-  $('title').textContent = view.title;
+  $('title').textContent = view.title || state.title || '';
   $('version').textContent = state.version ? `v${state.version}` : '';
   $('version').hidden = !state.version;
 
@@ -41,7 +42,7 @@ function render(state) {
   $('bar').setAttribute('aria-valuenow', String(percent));
   $('fill').style.width = `${percent}%`;
 
-  setButton($('primary'), view.primary);
+  setButton($('primary'), state.canUpgrade ? ['ترقية إلى داعم', 'upgrade'] : view.primary);
   setButton($('secondary'), view.secondary);
   $('actions').hidden = !view.primary && !view.secondary;
   fit();
