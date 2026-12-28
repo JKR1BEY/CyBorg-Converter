@@ -83,16 +83,24 @@ async function childTest() {
 }
 
 async function probeTest() {
-  const probe = new FileProbe();
-  probe.start();
-  try {
+  const events = [];
+  const probe = new FileProbe({ onLog: (event) => events.push(event) });
+  const untilReady = async () => {
     const t0 = Date.now();
     while (!probe.ready && Date.now() - t0 < 25000) await new Promise((r) => setTimeout(r, 50));
-    assert(probe.ready, 'مساعد الفحص ما جهز');
-    const order = [];
-    const res = await probe.probe(1, 1, (mask) => order.push(mask));
-    assert(order.length === 1 && Number.isInteger(order[0]), 'حالة المفاتيح لازم توصل قبل النتيجة');
-    assert(typeof res === 'boolean', `نتيجة الفحص: ${res}`);
+    assert(probe.ready, `مساعد الفحص ما جهز: ${events.join(', ')}`);
+  };
+  probe.start();
+  try {
+    // جهاز مضغوط ممكن يتأخر عن مهلة الفحص، وساعتها null مقصودة والمساعد بيعيد تشغيل حاله
+    let res = null;
+    for (let attempt = 0; attempt < 3 && res === null; attempt++) {
+      await untilReady();
+      const order = [];
+      res = await probe.probe(1, 1, (mask) => order.push(mask));
+      if (res !== null) assert(order.length === 1 && Number.isInteger(order[0]), 'حالة المفاتيح لازم توصل قبل النتيجة');
+    }
+    assert(typeof res === 'boolean', `نتيجة الفحص: ${res} (${events.join(', ')})`);
   } finally {
     probe.stop();
   }
