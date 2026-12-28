@@ -40,9 +40,9 @@ jobs:
       - run: npm ci
       - run: npm run lint
       # شاشة الخادم الافتراضية 1024×768 أصغر من نوافذ اختبارات الواجهة.
-      # و bash بيفعّل امتيازات بتتخطى صلاحيات المجلدات، فاختبار المجلد الممنوع بدّه pwsh
+      # و bash بيفعّل امتيازات بتتخطى صلاحيات المجلدات، و pwsh 7 بيخرّب وحدات powershell.exe اللي بتستعملها الاختبارات
       - name: Test
-        shell: pwsh
+        shell: powershell
         run: |
           Set-DisplayResolution -Width 1920 -Height 1080 -Force
           npm test
