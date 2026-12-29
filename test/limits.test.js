@@ -248,11 +248,12 @@ async function use(service, kind, count = 1, completed = count) {
     assert.ok(logs.includes('usage-write-error'));
   });
 
-  await test('LIMITS_ENABLED=false: بلا عدّ ولا ملف ولا واجهة', async () => {
+  await test('LIMITS_ENABLED=false: غير محدود للكل، بلا رتبة ولا عدّ ولا ملف', async () => {
     const userData = path.join(root, 'off');
     const service = createLimits({ isPackaged: true, userData, env: {} });
     for (let i = 0; i < 10; i += 1) assert.ok((await use(service, 'convert', 100)).ok);
-    assert.deepStrictEqual(await service.snapshot(), { enabled: false });
+    const free = { limit: null, remaining: null, reserved: 0 };
+    assert.deepStrictEqual(await service.snapshot(), { enabled: false, available: true, convert: free, download: free });
     assert.strictEqual(fs.existsSync(userData), false);
   });
 

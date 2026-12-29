@@ -1,7 +1,7 @@
 'use strict';
 
 /* التحديث على البرنامج الحقيقي: رسالة أول تشغيل بعده (زبط، انفتح مرتين سوا، فشل، والمثبّت لسا شغّال)،
-   فشل التنزيل من الإعدادات، والتحديث وفي فيديو عم يتنزّل.
+   فشل التنزيل من الإعدادات، والتحديث وفي فيديو عم يتنزّل، وكبسولة الإصدار (ما في تحديث، بدون إنترنت، في تحديث).
    (التنزيل وتشغيل المثبّت نفسه بـ test/autoupdate.test.js)
    التشغيل: npm run test:e2e:update     (SHOTS=مجلد لحفظ لقطات) */
 
@@ -18,6 +18,7 @@ const RUNS = [
   ['running', version, { from: version, to: '99.0.0' }, []],
   ['offline', version, null, []],
   ['busy', version, null, []],
+  ['pill', version, null, []],
 ];
 
 if (!process.versions.electron) {
@@ -71,8 +72,16 @@ dialog.showOpenDialog = async () => {
   return { canceled: true, filePaths: [] };
 };
 
-updater.checkForUpdates = async () => ({ current: version, latest: '99.0.0', available: true, mode: 'installed' });
+const NEW_VERSION = { current: version, latest: '99.0.0', available: true, mode: 'installed' };
+let checks = 0;
+let answerCheck = async () => NEW_VERSION;
+updater.checkForUpdates = () => {
+  checks += 1;
+  return answerCheck();
+};
+let downloads = 0;
 updater.downloadUpdate = async () => {
+  downloads += 1;
   if (SCENARIO === 'offline') throw new updater.UpdateError('NETWORK', 'net::ERR_INTERNET_DISCONNECTED');
   return { version: '99.0.0', name: 'update.exe', filePath: 'update.exe', size: 1, integrity: {} };
 };
@@ -89,6 +98,8 @@ download.downloadVideo = ({ outFile }) => new Promise((resolve) => {
 if (SCENARIO === 'busy') {
   clipboard.readClipboardText = async () => 'https://www.youtube.com/watch?v=dQw4w9WgXcQ';
   process.env.CONVERTER_SKIP_SAVE_DIALOG = '1';
+}
+if (SCENARIO === 'busy' || SCENARIO === 'pill') {
   process.env.PORTABLE_EXECUTABLE_FILE = path.join(CONVERTER_USER_DATA, 'portable.exe'); // من المصدر ما في مثبّت، فمنمشي بمسار Portable
 }
 if (SCENARIO === 'twice') {
@@ -178,6 +189,45 @@ const SCENARIOS = {
     assert(installs === 0 && quits === 0, 'ما تثبّت ولا سكّر البرنامج والفيديو شغّال');
     finishVideo();
     assert(await until(() => installs === 1 && quits === 1), 'أول ما خلص الفيديو تثبّت وسكّر لحاله');
+    app.quit = quit;
+  },
+  async pill() {
+    const { quit } = app;
+    let quits = 0;
+    app.quit = () => {
+      quits += 1;
+    };
+    const look = async () => `${await pill('.dataset.phase')} | ${(await pill('.innerText')).replace(/\s+/g, ' ')} | ${await pill('.title')}`;
+    const becomes = (phase) => until(async () => (await pill('.dataset.phase')) === phase && look());
+    const press = () => pill('.click()');
+
+    answerCheck = async () => ({ current: version, latest: version, available: false, mode: 'installed' });
+    ipcMain.emit('notice:action', {}, 'settings');
+    await becomes('latest');
+    const before = checks;
+    let release = null;
+    answerCheck = () => new Promise((resolve) => { release = () => resolve({ current: version, latest: version, available: false, mode: 'installed' }); });
+    await press();
+    const during = await becomes('checking');
+    await press();
+    await sleep(200);
+    release();
+    const latest = await becomes('latest');
+    assert(checks === before + 1 && during && /اضغط للبحث عن تحديثات$/.test(latest), `ما في تحديث: فحص واحد رغم الضغط المكرر (${latest})`);
+
+    answerCheck = async () => { throw new updater.UpdateError('NETWORK', 'net::ERR_INTERNET_DISCONNECTED'); };
+    await press();
+    const offline = await becomes('error');
+    assert(/تعذّر الفحص، أعد المحاولة/.test(offline) && /انقطع الاتصال/.test(offline), `بدون إنترنت: ${offline}`);
+
+    answerCheck = async () => NEW_VERSION;
+    await press();
+    const found = await becomes('available');
+    assert(/تحديث إلى v99\.0\.0/.test(found) && downloads === 0, `رجع الإنترنت: الضغط أعاد الفحص ولقى تحديث (${found})`);
+
+    await Promise.all([press(), press(), press()]);
+    assert(await until(() => installs === 1 && quits === 1), 'ضغطة وحدة: تنزيل ثم تثبيت ثم البرنامج بيسكّر ليرجع يفتح');
+    assert(downloads === 1 && (await pill('.dataset.phase')) === 'installing' && (await pill('.getAttribute("aria-disabled")')) === 'true', 'والضغط المكرر ما عمل تنزيل تاني');
     app.quit = quit;
   },
 };

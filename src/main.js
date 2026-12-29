@@ -108,7 +108,8 @@ let updateSettleUntil = 0; // بعد التحديث مباشرة ممكن ينف
 /* عنوان تحديثات بديل للاختبار المحلي فقط (مجلد فيه latest.yml والمثبّت) */
 const UPDATE_FEED = process.env.CONVERTER_UPDATE_FEED || '';
 let appQuitting = false;
-let quitPromptOpen = false;
+let restarting = false;
+let quitPromptOpen = false; // سؤال قبل الخروج أو إعادة التشغيل
 
 /* سجل أحداث للاختبار الآلي فقط (CONVERTER_TEST_LOG) */
 const TEST_LOG = process.env.CONVERTER_TEST_LOG || null;
@@ -309,6 +310,7 @@ function menuTargets(files) {
 
 let settingsWin = null;
 let settingsRecording = false;
+let settingsDirty = false; // تغييرات ما انحفظت
 let settingsWidth = 640; // ثابت: getBounds مع تكبير الشاشة بيرجّع عرض مقرّب بيكبر مع كل تعديل
 
 /** هل نافذة الإعدادات مفتوحة وظاهرة؟ (بنوقف الالتقاط العام وقتها) */
@@ -377,9 +379,8 @@ function showLimitNotice(denial) {
 /** للعرض بس: الواجهة ما إلها طريق تغيّر الرتبة أو العدّاد */
 async function limitsView() {
   const view = await limits.snapshot();
-  if (!view.enabled) return view;
   if (view.available) for (const kind of ['convert', 'download']) view[kind].text = usageText(kind, view[kind]);
-  return { ...view, resetText: view.available ? resetText(view.resetsAt) : '', canUpgrade: !!upgradeUrl() && view.rank === 'member' };
+  return { ...view, resetText: view.resetsAt ? resetText(view.resetsAt) : '', canUpgrade: !!upgradeUrl() && view.rank === 'member' };
 }
 
 /** بيطلع بزاوية الشاشة بدون ما ياخد التركيز من البرنامج اللي المستخدم فيه */
@@ -567,7 +568,7 @@ function openSettings() {
   const workArea = display.workArea || display.bounds;
   const width = Math.min(640, Math.max(560, workArea.width - 40));
   settingsWidth = width;
-  const settingsHeight = Math.min(680, workArea.height - SETTINGS_MARGIN);
+  const settingsHeight = Math.min(846, workArea.height - SETTINGS_MARGIN);
   const posX = Math.round(workArea.x + Math.max(0, (workArea.width - width) / 2));
   const posY = Math.round(workArea.y + Math.max(0, (workArea.height - settingsHeight) / 2));
 
@@ -630,6 +631,7 @@ function openSettings() {
   });
 
   settingsWin.setMenu(null);
+  watchSettings(settingsWin);
   settingsWin.loadFile(path.join(__dirname, 'ui', 'settings', 'index.html'));
 
   // حماية: ونافذة الإعدادات مفتوحة منوقف الالتقاط العام (اختصارات/خطاف الماوس)
@@ -657,12 +659,81 @@ function openSettings() {
   settingsWin.on('closed', () => {
     settingsWin = null;
     settingsRecording = false;
+    settingsDirty = false;
     // رجّع الاختصارات العالمية بعد ما تسكّر الإعدادات
     registerHotkey();
   });
 
   diag('settings-open', { x: posX, y: posY, width, height: settingsHeight, workArea });
   testLog('settings-open', {});
+}
+
+const SETTINGS_BEAT_MS = 2000;
+const SETTINGS_MISSED_BEATS = 5;
+
+/**
+ * نافذة معلّقة أو منهارة ما بتقدر تخبّر عن حالها، فمن هون منسألها كل ثانيتين.
+ * حدث unresponsive الجاهز بيتأخر ربع دقيقة، وما بيوصل إلا إذا المستخدم كبس على النافذة.
+ */
+function watchSettings(win) {
+  let beat = null;
+  let waiting = false;
+  let missed = 0;
+  let crashed = false;
+  let prompt = null;
+
+  async function ask() {
+    if (prompt || restarting || appQuitting || updateInstallState === 'installing') return;
+    diag('settings-frozen', { crashed });
+    prompt = new AbortController();
+    const { signal } = prompt;
+    const yes = await askRestart({
+      message: crashed ? 'نافذة الإعدادات توقفت فجأة' : 'نافذة الإعدادات معلّقة وما عم تستجيب',
+      detail: [
+        ...unfinishedWork(),
+        crashed ? 'إذا اخترت «انتظار» بتتسكر النافذة بس، والبرنامج بيضل شغّال' : 'إذا رجعت تستجيب، هالرسالة بتختفي لحالها',
+      ],
+      cancelLabel: 'انتظار',
+      signal,
+    });
+    prompt = null;
+    missed = 0;
+    if (signal.aborted) {
+      if (crashed && !win.isDestroyed()) ask(); // كانت معلّقة وانهارت: السؤال القديم انلغى
+      return;
+    }
+    if (yes) await restartApp('frozen', { confirmed: true });
+    else if (crashed && !win.isDestroyed()) win.destroy(); // زر الإغلاق جوّا الصفحة اللي ماتت
+  }
+
+  win.once('ready-to-show', () => {
+    beat = setInterval(() => {
+      if (waiting) {
+        missed += 1;
+        if (missed >= SETTINGS_MISSED_BEATS) ask();
+        return;
+      }
+      waiting = true;
+      win.webContents.executeJavaScript('0').catch(() => {}).finally(() => {
+        waiting = false;
+        missed = 0;
+        if (prompt && !crashed) prompt.abort();
+      });
+    }, SETTINGS_BEAT_MS);
+  });
+
+  win.webContents.on('render-process-gone', (_e, { reason }) => {
+    clearInterval(beat);
+    crashed = true;
+    settingsDirty = false; // راحت مع الصفحة
+    if (restarting || appQuitting) return;
+    diag('settings-gone', { reason });
+    ask();
+  });
+  win.on('closed', () => {
+    clearInterval(beat);
+    if (prompt) prompt.abort();
+  });
 }
 
 /* ------------------------------- النافذة -------------------------------- */
@@ -1270,7 +1341,7 @@ async function showNativeDialog(kind, options, opts = {}) {
     overlayWin &&
     !overlayWin.isDestroyed() &&
     overlayWin.isVisible();
-  const win = canUseOverlayParent ? overlayWin : null;
+  const win = opts.parent || (canUseOverlayParent ? overlayWin : null);
   const show = {
     save: dialog.showSaveDialog,
     open: dialog.showOpenDialog,
@@ -1934,40 +2005,87 @@ async function requestQuit() {
   if (updateInstallState === 'installing') return;
 
   diag('quit-during-job', { job: currentJob });
-  abortCurrentJob('quit');
-  killChildren();
-  for (let i = 0; i < 80 && currentJob; i += 1) await wait(100);
+  await stopCurrentJob('quit');
   app.quit();
 }
 
-/* ------------------------------ Refresh ---------------------------------- */
+/** بتوقف العملية الشغّالة وعملياتها الفرعية، وبتستنى تنظيف ملفاتها */
+async function stopCurrentJob(source) {
+  abortCurrentJob(source);
+  killChildren();
+  for (let i = 0; i < 80 && currentJob; i += 1) await wait(100);
+}
 
-/** نعيد تشغيل البرنامج من قائمة الأيقونة (لتطبيق تحديث أو إعدادات جديدة) */
-function refreshApp() {
-  if (currentJob) {
-    try {
-      if (tray) {
-        tray.displayBalloon({
-          title: 'في عملية شغّالة',
-          content: 'استنّى تخلص العملية الحالية، وبعدها اضغط Refresh.',
-          iconType: 'info',
-          noSound: true,
-        });
-      }
-    } catch (_) {
-      /* تجاهل */
-    }
-    return;
+/* -------------------------- إعادة تشغيل البرنامج -------------------------- */
+
+/** شو بيضيع إذا سكّر البرنامج هلأ؟ */
+function unfinishedWork() {
+  const job = String(currentJob || '');
+  const lost = [];
+  if (job) lost.push(`في ${job.startsWith('download:') ? 'تنزيل' : 'تحويل'} شغّال — رح يتوقف وما بينحفظ ناتجه`);
+  if (updateDownloadTask || updateInstallState) lost.push('في تحديث عم ينزل — رح يتوقف، وبتقدر ترجع تنزّله');
+  if (settingsDirty) lost.push('في تغييرات بالإعدادات ما انحفظت — رح تضيع');
+  return lost;
+}
+
+async function askRestart({ message, detail, cancelLabel, signal }) {
+  const visible = settingsWin && !settingsWin.isDestroyed() && settingsWin.isVisible() && !settingsWin.isMinimized();
+  try {
+    const answer = await showNativeDialog(
+      'message',
+      {
+        type: 'warning',
+        title: 'إعادة تشغيل البرنامج',
+        message,
+        detail: detail.join('\n'),
+        buttons: ['إعادة التشغيل', cancelLabel],
+        defaultId: 1,
+        cancelId: 1,
+        noLink: true,
+        signal,
+      },
+      { parent: visible ? settingsWin : null }
+    );
+    return answer.response === 0;
+  } catch (err) {
+    reportError('restart-prompt', err);
+    return false;
   }
-  diag('refresh', {});
+}
+
+/** بيسكّر البرنامج بالكامل وبيرجع يفتحه، ومعه نافذة الإعدادات إذا كانت مفتوحة. false = ما رح يصير */
+async function restartApp(source, { confirmed = false } = {}) {
+  const blocked = () => restarting || updateInstallState === 'installing'; // التحديث بيعيد تشغيله لحاله
+  if (blocked()) return false;
+  const lost = unfinishedWork();
+  if (lost.length && !confirmed) {
+    if (quitPromptOpen) return false;
+    quitPromptOpen = true;
+    const yes = await askRestart({ message: 'بدك تعيد تشغيل البرنامج هلأ؟', detail: lost, cancelLabel: 'إلغاء' });
+    quitPromptOpen = false;
+    if (!yes || blocked()) return false;
+  }
+
+  restarting = true;
+  diag('restart', { source, job: currentJob });
+  testLog('restart', { source, job: currentJob });
+  sendToSettings('app:restarting');
+  await stopCurrentJob('restart');
+
+  const args = process.argv.slice(1).filter((arg) => !['--open-settings', '--updated', '--update-failed'].includes(arg));
+  if (settingsWin && !settingsWin.isDestroyed()) args.push('--open-settings');
   // النسخة المحمولة لازم تعيد تشغيل ملف الـ exe الأصلي، مش نسخة الـ temp
   const portableExe = normalizePath(process.env.PORTABLE_EXECUTABLE_FILE);
-  if (portableExe && fs.existsSync(portableExe)) {
-    app.relaunch({ execPath: portableExe, args: [] });
-  } else {
-    app.relaunch();
-  }
+  // Electron بيستنى هالعملية تنتهي قبل ما يفتح الجديدة، فقفل النسخة الوحدة بيكون انفك
+  app.relaunch(portableExe && fs.existsSync(portableExe) ? { execPath: portableExe, args } : { args });
+  endPages();
   app.exit(0);
+  return true;
+}
+
+/** صفحة معلّقة بتضل عمليتها شغّالة لحالها بعد ما يسكّر البرنامج، فمننهي الصفحات قبله */
+function endPages() {
+  for (const win of BrowserWindow.getAllWindows()) win.webContents.forcefullyCrashRenderer();
 }
 
 /* --------------------------- اختيار من المستكشف -------------------------- */
@@ -2519,7 +2637,7 @@ function createTray() {
         visible: !!(jobAbort || downloadAbort),
         click: () => abortCurrentJob('tray'),
       },
-      { label: 'Refresh', click: () => refreshApp() },
+      { label: 'إعادة تشغيل البرنامج', enabled: updateInstallState !== 'installing', click: () => restartApp('tray') },
       { type: 'separator' },
       { label: 'الإعدادات', click: () => openSettings() },
       { label: 'الخروج', click: () => requestQuit() },
@@ -2749,6 +2867,12 @@ function registerIpc() {
     settingsRecording = !!recording && !!settingsWin && !settingsWin.isDestroyed();
   });
 
+  ipcMain.on('settings:dirty', (_e, dirty) => {
+    settingsDirty = !!dirty;
+  });
+
+  ipcMain.handle('app:restart', () => restartApp('settings'));
+
   ipcMain.on('settings:close', () => {
     settingsRecording = false;
     if (settingsWin && !settingsWin.isDestroyed()) settingsWin.close();
@@ -2780,7 +2904,7 @@ function registerIpc() {
   /* ---------------------------- حدود الاستخدام ---------------------------- */
 
   ipcMain.handle('limits:get', limitsView);
-  limits.on('changed', () => sendToSettings('limits:changed'));
+  limits.on('changed', (succeeded) => sendToSettings('limits:changed', succeeded));
 
   function openUpgradePage() {
     const url = upgradeUrl();
@@ -3059,8 +3183,10 @@ function registerIpc() {
       publishUpdate({ type: 'waiting' });
       while (busy()) await wait(500);
     }
+    if (restarting) return;
     updateInstallState = 'installing';
     currentJob = 'update'; // ما منبلّش عملية جديدة والبرنامج على وشك يسكّر
+    refreshTrayMenu();
     const mode = updateMode();
     const { version } = update;
     diag('update-install', { version, mode, file: update.filePath });
@@ -3073,6 +3199,7 @@ function registerIpc() {
       clearMark(updatesDir());
       updateInstallState = '';
       if (currentJob === 'update') currentJob = null;
+      refreshTrayMenu();
       diag('update-install-failed', { version, mode, code: (err && err.code) || '', message: String((err && err.message) || err).slice(0, 500) });
       publishUpdate({ type: 'error', message: updateErrorMessage(err) });
       return;
@@ -3323,12 +3450,15 @@ if (!app.requestSingleInstanceLock()) {
       setTimeout(() => openSettings(), 1200);
     }
 
+    if (process.argv.includes('--open-settings')) openSettings(); // بعد إعادة التشغيل من الإعدادات
+
     // التطبيق بيضل شغّال بالخلفية
     app.on('window-all-closed', (e) => e.preventDefault());
   });
 
   app.on('before-quit', () => {
     appQuitting = true;
+    endPages();
   });
 
   let cleaned = false;
@@ -3364,7 +3494,7 @@ if (!app.requestSingleInstanceLock()) {
    * ويندوز بيشيل الـ hook لحاله مع نهاية العملية.
    */
   app.on('quit', () => {
-    cleanupBeforeQuit(); // app.exit (متل Refresh) ما بيمرق على will-quit
+    cleanupBeforeQuit(); // app.exit (متل إعادة التشغيل) ما بيمرق على will-quit
     if (tray && !tray.isDestroyed()) tray.destroy();
     if (app.isPackaged) process.kill(process.pid);
     stopGestureWatcher(); // من المصدر: خروج عادي، لأن npm والاختبارات بيقروا رمز الخروج

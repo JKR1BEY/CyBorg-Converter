@@ -14,14 +14,12 @@ function withTimeout(promise, ms) {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
-/** مسموح بلا عدّ: للحدود المطفية */
-const UNLIMITED = Object.freeze({ ok: true, settle: async () => {} });
-
 /**
  * المكان الوحيد اللي بيقرر: مسموح أو ممنوع.
  *
  * reserve() بتحجز قبل ما تبلّش العملية، وsettle() بتسكّر الحجز بعد ما تخلص.
- * الأحداث: 'changed' لما تتغير الرتبة أو الرصيد (الواجهة بتعيد القراءة).
+ * الأحداث: 'changed' لما تتغير الرتبة أو الرصيد (الواجهة بتعيد القراءة)،
+ * ومعه نوع العملية (convert أو download) إذا نجحت هلأ.
  */
 class LimitsService extends EventEmitter {
   /**
@@ -82,7 +80,7 @@ class LimitsService extends EventEmitter {
    *   { ok: false, reason: 'exhausted'|'insufficient'|'unavailable', kind, requested, remaining, resetsAt }>}
    */
   async reserve(kind, count) {
-    if (!this.enabled) return UNLIMITED;
+    if (!this.enabled) return { ok: true, settle: async (completed) => this.finished(kind, completed) }; // مسموح بلا عدّ
     if (!KINDS.includes(kind) || !Number.isSafeInteger(count) || count < 1) {
       throw new TypeError(`حجز غير صحيح: ${kind} × ${count}`);
     }
@@ -119,13 +117,15 @@ class LimitsService extends EventEmitter {
       settle: (completed) => {
         if (!settled) {
           const done = Number.isFinite(completed) ? Math.min(count, Math.max(0, Math.floor(completed))) : 0;
-          settled = this.settleOn(store, id, done).then(() => {
-            this.emit('changed');
-          });
+          settled = this.settleOn(store, id, done).then(() => this.finished(kind, done));
         }
         return settled;
       },
     };
+  }
+
+  finished(kind, completed) {
+    this.emit('changed', completed > 0 ? kind : null);
   }
 
   settleOn(store, id, count) {
@@ -136,7 +136,10 @@ class LimitsService extends EventEmitter {
 
   /** للعرض بس */
   async snapshot() {
-    if (!this.enabled) return { enabled: false };
+    if (!this.enabled) {
+      const free = () => ({ limit: null, remaining: null, reserved: 0 });
+      return { enabled: false, available: true, convert: free(), download: free() };
+    }
     const entitlement = await this.currentRank();
     let read;
     try {

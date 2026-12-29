@@ -6,7 +6,7 @@ const selectAllBtn = document.getElementById('selectAll');
 const clearAllBtn = document.getElementById('clearAll');
 const cancelBtn = document.getElementById('cancel');
 const saveBtn = document.getElementById('save');
-const refreshBtn = document.getElementById('refresh');
+const restartBtn = document.getElementById('restart');
 const appVersionEl = document.getElementById('appVersion');
 const updatePill = document.getElementById('updatePill');
 const updateStatusEl = document.getElementById('updateStatus');
@@ -87,6 +87,9 @@ let recordingAction = null; // 'convert' | 'download' | null
 const heldModifiers = new Set();
 let suppressClick = false;
 let saving = false;
+let savedState = ''; // الصيغ والاختصارات المحفوظة
+let sentDirty = false;
+let restarting = ''; // '' | asked | going
 let updatePhase = 'checking'; // checking | latest | available | manual | downloading | waiting | installing | error
 let checkInFlight = false;
 let latestVersion = '';
@@ -168,7 +171,7 @@ function withTimeout(promise, ms, message) {
   });
 }
 
-/* كبسولة التحديث: [الإصدار] ● [الحالة]. الكبسولة كلها زر، وبتنضغط بس لما يكون في شي ينعمل.
+/* كبسولة التحديث: [الإصدار] ● [الحالة]. الكبسولة كلها زر: فحص، أو تحديث، أو إعادة محاولة.
    التنزيل والتثبيت بتديرهم العملية الرئيسية، فبيكمّلوا حتى لو تسكّرت الإعدادات. */
 const PHASE_TEXT = {
   checking: () => 'جارٍ الفحص',
@@ -180,15 +183,15 @@ const PHASE_TEXT = {
   installing: () => 'جارٍ التثبيت',
   error: () => `${latestVersion ? 'تعذّر التحديث' : 'تعذّر الفحص'}، أعد المحاولة`, // بلا إصدار معروف = الفحص نفسه فشل
 };
-const CLICKABLE = new Set(['available', 'manual', 'error']);
+const CLICKABLE = new Set(['latest', 'available', 'manual', 'error']);
 const UPDATING = new Set(['downloading', 'waiting', 'installing']);
 
 function ltr(text, className = '') {
   return `<bdi dir="ltr"${className ? ` class="${className}"` : ''}>${esc(text)}</bdi>`;
 }
 
-/** detail: الشرح الكامل — تلميح على الكبسولة ونص لقارئ الشاشة */
-function setPhase(phase, detail = '', percent = 0) {
+/** detail: الشرح الكامل لقارئ الشاشة، وهو نفسه التلميح إلا إذا انبعت title */
+function setPhase(phase, detail = '', { percent = 0, title = detail } = {}) {
   const changed = phase !== updatePhase;
   updatePhase = phase;
   updatePill.dataset.phase = phase;
@@ -197,12 +200,32 @@ function setPhase(phase, detail = '', percent = 0) {
   // aria-disabled بدل disabled: التركيز ما بيضيع والتلميح بيضل يظهر
   updatePill.setAttribute('aria-disabled', CLICKABLE.has(phase) ? 'false' : 'true');
   updatePill.setAttribute('aria-busy', phase === 'checking' || UPDATING.has(phase) ? 'true' : 'false');
-  updatePill.title = detail;
+  updatePill.title = title;
   // قارئ الشاشة: مع كل حالة جديدة، مش مع كل 1% من التنزيل
   if (changed || phase !== 'downloading') updateStatusEl.textContent = detail || updateTextEl.textContent;
-  const checking = phase === 'checking';
-  refreshBtn.disabled = checking || UPDATING.has(phase);
-  refreshBtn.classList.toggle('is-refreshing', checking);
+  syncRestart();
+}
+
+/* إعادة تشغيل البرنامج: القرار والسؤال عند العملية الرئيسية، وهون بس حالة الزر */
+function syncRestart() {
+  restartBtn.disabled = !!restarting || updatePhase === 'installing';
+  restartBtn.classList.toggle('is-restarting', restarting === 'going');
+}
+
+restartBtn.addEventListener('click', async () => {
+  restarting = 'asked';
+  syncRestart();
+  const going = await window.api.restartApp().catch(() => false);
+  if (going) return;
+  restarting = '';
+  syncRestart();
+});
+
+if (window.api.onRestarting) {
+  window.api.onRestarting(() => {
+    restarting = 'going';
+    syncRestart();
+  });
 }
 
 async function loadVersion() {
@@ -217,7 +240,7 @@ async function loadVersion() {
 function showCheckResult(res) {
   latestVersion = (res.available && res.latest) || '';
   if (!res.available) {
-    setPhase('latest', `أنت على آخر إصدار (v${res.current || ''}).`);
+    setPhase('latest', `أنت على آخر إصدار (v${res.current || ''}).`, { title: 'اضغط للبحث عن تحديثات' });
     return;
   }
   const manual = res.mode === 'manual';
@@ -252,7 +275,7 @@ async function checkUpdates() {
 }
 
 function runUpdate() {
-  setPhase('downloading', 'جارٍ تنزيل التحديث…', 0);
+  setPhase('downloading', 'جارٍ تنزيل التحديث…');
   // النتيجة والأخطاء بتوصل عبر onUpdateStatus
   window.api.runUpdate().catch(() => setPhase('error', 'تعذّر التحديث — جرّب مرة تانية.'));
 }
@@ -261,7 +284,7 @@ function showUpdateStatus(s) {
   if (!s) return;
   if (s.type === 'progress') {
     const p = Math.max(0, Math.min(100, Math.round(s.percent || 0)));
-    setPhase('downloading', 'جارٍ تنزيل التحديث…', p);
+    setPhase('downloading', 'جارٍ تنزيل التحديث…', { percent: p });
   } else if (s.type === 'waiting') {
     setPhase('waiting', 'التحديث جاهز — رح يتثبّت أول ما تخلص العملية الحالية.');
   } else if (s.type === 'installing') {
@@ -276,7 +299,8 @@ function showUpdateStatus(s) {
 if (window.api.onUpdateStatus) window.api.onUpdateStatus(showUpdateStatus);
 
 updatePill.addEventListener('click', () => {
-  if (updatePhase === 'available') runUpdate();
+  if (updatePhase === 'latest') checkUpdates();
+  else if (updatePhase === 'available') runUpdate();
   else if (updatePhase === 'manual') window.api.openUpdatePage();
   else if (updatePhase === 'error') {
     // فشل الفحص نفسه: ما في إصدار معروف نحدّث له
@@ -284,7 +308,6 @@ updatePill.addEventListener('click', () => {
     else checkUpdates();
   }
 });
-refreshBtn.addEventListener('click', checkUpdates);
 
 /* فحص تلقائي هادئ عند فتح الإعدادات — غير حاجب، مع تأخير بسيط ومنع تكرار */
 function scheduleAutoCheck(delayMs = AUTO_CHECK_DELAY_MS) {
@@ -302,7 +325,9 @@ if (window.api && typeof window.api.onSettingsShown === 'function') {
 
 /* عرض بس: القرار والأرقام من LimitsService بالعملية الرئيسية */
 const usagePanel = document.getElementById('usagePanel');
+const usageRank = document.getElementById('usageRank');
 const upgradeBtn = document.getElementById('upgradeBtn');
+const usageRows = { convert: document.getElementById('usageConvert'), download: document.getElementById('usageDownload') };
 
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 const MAX_DOTS = 10; // حد أكبر من هيك بينعرض رقم: «7 / 20»
@@ -317,6 +342,15 @@ function createDot(index, state) {
   return dot;
 }
 
+/** ومضة عند نجاح العملية */
+function flash(dot) {
+  if (document.hidden || reducedMotion.matches) return;
+  dot.animate(
+    { opacity: [0, 1, 0], transform: ['scale(1)', 'scale(1.35)', 'scale(1)'], offset: [0, 0.25, 1] },
+    { id: 'change', duration: 400, easing: 'ease-out', pseudoElement: '::after' }
+  );
+}
+
 function setDot(dot, state) {
   if (dot.dataset.state === state) return;
   const light = dot.firstElementChild;
@@ -325,11 +359,7 @@ function setDot(dot, state) {
   if (document.hidden || reducedMotion.matches) return;
   for (const a of dot.getAnimations({ subtree: true })) if (a.id === 'change') a.cancel();
   light.animate({ opacity: [from, getComputedStyle(light).opacity] }, { id: 'change', duration: 400, easing: 'ease' });
-  if (state !== 'spent') return;
-  dot.animate(
-    { opacity: [0, 1, 0], transform: ['scale(1)', 'scale(1.35)', 'scale(1)'], offset: [0, 0.25, 1] },
-    { id: 'change', duration: 400, easing: 'ease-out', pseudoElement: '::after' }
-  );
+  if (state === 'spent') flash(dot);
 }
 
 function renderUsage(row, usage) {
@@ -340,12 +370,12 @@ function renderUsage(row, usage) {
 
   const { limit, remaining, reserved } = usage || { limit: 0 };
   row.querySelector('.usage-note').hidden = !(limit > 0 && remaining + reserved === 0);
+  const unlimited = value.querySelector('.infinity');
   if (limit === null) {
-    if (value.querySelector('.infinity')) return;
+    if (unlimited) return;
     const infinity = document.createElement('span');
     infinity.className = 'infinity';
-    infinity.append(document.createElement('i'));
-    value.replaceChildren(infinity, 'غير محدود');
+    value.replaceChildren(createDot(0, 'ready'), infinity);
   } else if (limit === 0) {
     value.textContent = 'غير متاح';
   } else if (limit > MAX_DOTS) {
@@ -360,7 +390,7 @@ function renderUsage(row, usage) {
       return i < remaining + reserved ? 'held' : 'spent';
     });
     const dots = value.querySelectorAll('.dot');
-    if (dots.length === limit) dots.forEach((dot, i) => setDot(dot, states[i]));
+    if (dots.length === limit && !unlimited) dots.forEach((dot, i) => setDot(dot, states[i]));
     else value.replaceChildren(...states.map((state, i) => createDot(i, state)));
   }
 }
@@ -384,21 +414,28 @@ let limitsRequest = 0;
 async function loadLimits() {
   if (!window.api.getLimits) return;
   const request = ++limitsRequest;
-  const view = await window.api.getLimits().catch(() => null);
+  const view = (await window.api.getLimits().catch(() => null)) || {};
   if (request !== limitsRequest) return; // وصل تغيير أحدث
-  usagePanel.hidden = !view || !view.enabled;
-  if (usagePanel.hidden) return;
-  usagePanel.dataset.rank = view.rank;
-  document.getElementById('usageRank').textContent = view.label;
+  usagePanel.dataset.rank = view.rank || '';
+  // الحدود مطفية = ما في رتب، فما في شارة
+  usageRank.textContent = view.label || '';
+  usageRank.hidden = !view.label;
   const unlimited = view.available && view.convert.limit === null && view.download.limit === null;
-  document.getElementById('usageReset').textContent = unlimited ? '' : view.resetText;
+  document.getElementById('usageReset').textContent = unlimited ? '' : view.resetText || '';
   upgradeBtn.hidden = !view.canUpgrade;
-  renderUsage(document.getElementById('usageConvert'), view.convert);
-  renderUsage(document.getElementById('usageDownload'), view.download);
+  renderUsage(usageRows.convert, view.convert);
+  renderUsage(usageRows.download, view.download);
   alignGlow();
 }
 
-if (window.api.onLimitsChanged) window.api.onLimitsChanged(loadLimits);
+if (window.api.onLimitsChanged) {
+  window.api.onLimitsChanged((succeeded) => {
+    // نقطة غير المحدود ما بتنطفي أبداً، فالومضة لحالها بتبيّن إنه العملية نجحت
+    const dot = succeeded && usageRows[succeeded].querySelector('.usage-value:has(.infinity) .dot');
+    if (dot) flash(dot);
+    loadLimits();
+  });
+}
 if (window.api.onSettingsShown) window.api.onSettingsShown(loadLimits);
 upgradeBtn.addEventListener('click', () => window.api.openUpgradePage());
 loadLimits();
@@ -477,7 +514,20 @@ function normalizeShortcuts(value) {
   return { convert: pick('convert'), download: pick('download') };
 }
 
+/** العملية الرئيسية بتسأل قبل إعادة التشغيل إذا في تغييرات ما انحفظت (الترتيب بينحفظ لحاله) */
+function currentState() {
+  return JSON.stringify([[...enabled].sort(), shortcuts.convert, shortcuts.download]);
+}
+
+function syncDirty() {
+  const dirty = currentState() !== savedState;
+  if (dirty === sentDirty || !window.api.setSettingsDirty) return;
+  sentDirty = dirty;
+  window.api.setSettingsDirty(dirty);
+}
+
 function refreshShortcutsUI() {
+  syncDirty();
   const busy = saving;
   const recConvert = recordingAction === 'convert';
   const recDownload = recordingAction === 'download';
@@ -970,6 +1020,7 @@ async function init(options = {}) {
     defaultOrder = (data && data.defaultOrder) || formats.map((f) => f.id);
     enabled = new Set((data && data.enabled) || []);
     shortcuts = normalizeShortcuts(data && data.shortcuts);
+    savedState = currentState();
     recordingAction = null;
     heldModifiers.clear();
     syncShortcutRecording();
@@ -1025,6 +1076,7 @@ saveBtn.addEventListener('click', async () => {
       return;
     }
     if (res.shortcuts) shortcuts = normalizeShortcuts(res.shortcuts);
+    savedState = currentState();
     window.api.closeSettings();
   } catch (err) {
     showError('ما قدرنا نحفظ الإعدادات. جرّب مرة تانية.');

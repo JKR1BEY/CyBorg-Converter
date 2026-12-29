@@ -73,6 +73,15 @@ contextBridge.exposeInMainWorld('api', {
   closeSettings() {
     ipcRenderer.send('settings:close');
   },
+  setSettingsDirty(dirty) {
+    ipcRenderer.send('settings:dirty', !!dirty);
+  },
+  restartApp() {
+    return ipcRenderer.invoke('app:restart');
+  },
+  onRestarting(cb) {
+    ipcRenderer.on('app:restarting', () => cb());
+  },
   windowControl(action) {
     ipcRenderer.send('settings:window', action);
   },
@@ -96,7 +105,7 @@ contextBridge.exposeInMainWorld('api', {
     return ipcRenderer.invoke('limits:get');
   },
   onLimitsChanged(cb) {
-    ipcRenderer.on('limits:changed', () => cb());
+    ipcRenderer.on('limits:changed', (_e, succeeded) => cb(succeeded));
   },
   openUpgradePage() {
     ipcRenderer.send('limits:upgrade');

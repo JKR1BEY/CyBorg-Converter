@@ -190,7 +190,7 @@ h1 {
   white-space: nowrap;
 }
 
-/* أقصى اليسار. زر الفحص على الحافة وبداية الكبسولة ثابتة جنبه،
+/* أقصى اليسار. زر إعادة التشغيل على الحافة وبداية الكبسولة ثابتة جنبه،
    وطولها بيتغيّر باتجاه الفراغ اللي قبل العنوان، فما في عنصر بيتحرك */
 .head-tools {
   position: relative;
@@ -284,10 +284,9 @@ h1 {
 
 .update-pill:is([data-phase="waiting"], [data-phase="installing"]) .pill-dot { animation: pulse 1.2s ease-in-out infinite; }
 
-.update-pill[aria-disabled="false"] {
-  color: #fff;
-  cursor: pointer;
-}
+.update-pill[aria-disabled="false"] { cursor: pointer; }
+.update-pill:is([data-phase="available"], [data-phase="manual"], [data-phase="error"]) { color: #fff; }
+.update-pill[data-phase="latest"]:hover { color: #fff; background: #232842; border-color: var(--accent-line); }
 
 .update-pill:is([data-phase="available"], [data-phase="manual"]) {
   border-color: rgba(167, 139, 250, 0.75);
@@ -368,8 +367,8 @@ h1 {
 .btn.small.icon-btn { width: var(--h-sm); }
 .wheel-modal-close svg { width: 12px; height: 12px; }
 
-.refresh-btn { border-radius: 50%; color: var(--text-2); background: #10131d; }
-.refresh-btn.is-refreshing svg { animation: spin 0.8s linear infinite; }
+.restart-btn { border-radius: 50%; color: var(--text-2); background: #10131d; }
+.restart-btn.is-restarting svg { animation: spin 0.8s linear infinite; }
 
 @keyframes spin {
   to { transform: rotate(360deg); }
@@ -391,6 +390,7 @@ h1 {
   align-items: center;
   justify-content: space-between;
   gap: var(--s2);
+  min-height: var(--h-sm);
   margin-bottom: var(--s3);
   padding-right: var(--s1);
 }
@@ -701,8 +701,7 @@ h1 {
 .dot[data-state="spent"] i { opacity: 0; }
 
 /* تأخير سالب: كل نقطة بتبلّش من نص الدورة، بدون قفزة عند فتح النافذة */
-.dot:not([data-state="spent"]) i::before,
-.infinity i {
+.dot:not([data-state="spent"]) i::before {
   animation: glow 2.5s ease-in-out calc(var(--i, 0) * 200ms - 2.5s) infinite;
 }
 
@@ -712,27 +711,11 @@ h1 {
 }
 
 .infinity {
-  position: relative;
-  width: 28px;
-  height: 14px;
-}
-
-.infinity i,
-.infinity i::before,
-.infinity::after {
-  position: absolute;
-  inset: 0;
-}
-
-.infinity i::before,
-.infinity::after {
-  content: "";
+  width: 32px;
+  height: 16px;
   background: var(--accent);
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 14' fill='none' stroke='%23000' stroke-width='2.6'%3E%3Cpath d='M14 7C11.5 3.7 9.6 2 7 2A5 5 0 0 0 7 12C9.6 12 11.5 10.3 14 7C16.5 3.7 18.4 2 21 2A5 5 0 0 1 21 12C18.4 12 16.5 10.3 14 7Z'/%3E%3C/svg%3E") center / contain no-repeat;
 }
-
-/* نسخة ورا الرمز بتعطي التوهج، فبيتبع شكله */
-.infinity i { filter: drop-shadow(0 0 3px var(--halo)) drop-shadow(0 0 5px var(--halo)); }
 
 .usage-panel.is-paused *,
 .usage-panel.is-paused *::before {

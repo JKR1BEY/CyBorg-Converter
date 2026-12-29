@@ -85,7 +85,9 @@ function assert(cond, label) {
   });
   ipcMain.on('settings:close', () => { closed += 1; });
   ipcMain.on('settings:window', (_e, action) => { windowActions.push(action); });
-  let limitsView = { enabled: false };
+  const usage = (kind, limit, remaining, reserved = 0) => ({ limit, remaining, reserved, text: usageText(kind, { limit, remaining }) });
+  // الحدود مطفية (متل النسخة المنشورة): غير محدود بلا رتبة
+  let limitsView = { enabled: false, available: true, resetText: '', canUpgrade: false, convert: usage('convert', null, null), download: usage('download', null, null) };
   let upgradeCalls = 0;
   ipcMain.handle('limits:get', () => limitsView);
   ipcMain.on('limits:upgrade', () => { upgradeCalls += 1; });
@@ -95,13 +97,18 @@ function assert(cond, label) {
     return { ...mockCheck };
   });
   ipcMain.handle('update:run', () => { runCalls += 1; });
+  let restartCalls = 0;
+  let answerRestart = null;
+  ipcMain.handle('app:restart', () => new Promise((resolve) => { restartCalls += 1; answerRestart = resolve; }));
+  const dirtyCalls = [];
+  ipcMain.on('settings:dirty', (_e, dirty) => { dirtyCalls.push(dirty); });
   ipcMain.on('settings:content-height', (_e, h) => { contentHeight = h; });
   let pageCalls = 0;
   ipcMain.on('update:open-page', () => { pageCalls += 1; });
 
   const win = new BrowserWindow({
     width: 640,
-    height: 760,
+    height: 860,
     show: true,
     frame: false,
     backgroundColor: '#0b0d14',
@@ -149,8 +156,8 @@ function assert(cond, label) {
           inFooter: !!btn.closest('.foot'),
         };
       })(),
-      refresh: (() => {
-        const btn = document.getElementById('refresh');
+      restart: (() => {
+        const btn = document.getElementById('restart');
         if (!btn) return null;
         const r = btn.getBoundingClientRect();
         const svg = btn.querySelector('svg');
@@ -166,6 +173,7 @@ function assert(cond, label) {
           height: Math.round(r.height),
           radius: getComputedStyle(btn).borderRadius,
           title: btn.title,
+          aria: btn.getAttribute('aria-label') || '',
         };
       })(),
       oldUpdatePanel: !!document.querySelector('.update-panel'),
@@ -210,14 +218,14 @@ function assert(cond, label) {
       innerHead: (() => {
         const box = (sel) => document.querySelector(sel).getBoundingClientRect();
         const mid = (r) => (r.top + r.bottom) / 2;
-        const [h1, pill, refresh, panel, badge, version] =
-          ['h1', '#updatePill', '#refresh', '.panel', '.badge', '#appVersion'].map(box);
+        const [h1, pill, restart, panel, badge, version] =
+          ['h1', '#updatePill', '#restart', '.panel', '.badge', '#appVersion'].map(box);
         return {
-          toolsAtCardsEdge: Math.abs(refresh.left - panel.left) <= 1,
+          toolsAtCardsEdge: Math.abs(restart.left - panel.left) <= 1,
           titleAtRight: badge.right <= panel.right + 1 && panel.right - badge.right <= 1 && h1.right < badge.left,
-          sameLine: Math.abs(mid(pill) - mid(h1)) <= 1 && Math.abs(mid(refresh) - mid(h1)) <= 1,
-          noOverlap: refresh.right < pill.left && pill.right < h1.left,
-          round: parseFloat(getComputedStyle(document.getElementById('refresh')).borderRadius) > 0,
+          sameLine: Math.abs(mid(pill) - mid(h1)) <= 1 && Math.abs(mid(restart) - mid(h1)) <= 1,
+          noOverlap: restart.right < pill.left && pill.right < h1.left,
+          round: parseFloat(getComputedStyle(document.getElementById('restart')).borderRadius) > 0,
           versionLtr: getComputedStyle(document.getElementById('headTools')).direction === 'ltr' && version.left > pill.left,
           pillTag: document.getElementById('updatePill').tagName,
         };
@@ -273,7 +281,7 @@ function assert(cond, label) {
             getComputedStyle(fmt).borderRadius === getComputedStyle(row).borderRadius &&
             Math.abs(bw(fmt) - bw(row)) < 0.05 && bw(fmt) > 0.4 &&
             getComputedStyle(fmt).borderTopColor === getComputedStyle(row).borderTopColor),
-          samePanelTopStyle: tops.length === 2 && tops[0].offsetHeight === tops[1].offsetHeight,
+          samePanelTopStyle: tops.length === 3 && tops.every((top) => top.offsetHeight === tops[0].offsetHeight),
           buttonHeights: [...new Set([...document.querySelectorAll('.btn, .shortcut-value')].map((b) => b.offsetHeight).filter(Boolean))].sort().join(','),
           fontSizes: [...new Set([...document.querySelectorAll('.shell *')].map((e) => parseFloat(getComputedStyle(e).fontSize)))],
           noUpdatePanel: !document.querySelector('.update-panel'),
@@ -344,21 +352,21 @@ function assert(cond, label) {
     `زر الحفظ أيقونة وحدها مع تسمية (${JSON.stringify(initial.save)})`
   );
   assert(
-    initial.refresh &&
-      initial.refresh.tag === 'BUTTON' &&
-      initial.refresh.text === '' &&
-      initial.refresh.hasSvg &&
-      !initial.refresh.inTitlebar &&
-      initial.refresh.inHead &&
-      initial.refresh.inHeadTools &&
-      initial.refresh.width === initial.refresh.height &&
-      initial.refresh.width === 36 &&
-      initial.refresh.title.length > 0,
-    `زر التحديث أيقونة دائرية داخل الترويسة الداخلية تحت الشريط (${JSON.stringify(initial.refresh)})`
+    initial.restart &&
+      initial.restart.tag === 'BUTTON' &&
+      initial.restart.text === '' &&
+      initial.restart.hasSvg &&
+      !initial.restart.inTitlebar &&
+      initial.restart.inHead &&
+      initial.restart.inHeadTools &&
+      initial.restart.width === initial.restart.height &&
+      initial.restart.width === 36 &&
+      initial.restart.title === 'إعادة تشغيل البرنامج' && initial.restart.aria === initial.restart.title,
+    `زر إعادة التشغيل أيقونة دائرية داخل الترويسة الداخلية تحت الشريط (${JSON.stringify(initial.restart)})`
   );
   assert(
     Object.entries(initial.innerHead).every(([k, v]) => (k === 'pillTag' ? v === 'BUTTON' : v === true)),
-    `زر الفحص والكبسولة على حافة البطاقات اليسرى وعلى خط العنوان (${JSON.stringify(initial.innerHead)})`
+    `زر إعادة التشغيل والكبسولة على حافة البطاقات اليسرى وعلى خط العنوان (${JSON.stringify(initial.innerHead)})`
   );
   assert(!initial.oldUpdatePanel && !initial.oldRefreshInFooter, 'لوحة التحديث السفلية القديمة وزر Refresh النصي بالفوتر انشالوا');
   assert(initial.versionText === 'v0.3.0', `إصدار البرنامج: ${initial.versionText}`);
@@ -384,12 +392,12 @@ function assert(cond, label) {
   );
 
   assert(
-    initial.geometry.panelCount === 2 &&
+    initial.geometry.panelCount === 3 &&
       initial.geometry.noUpdatePanel &&
       initial.geometry.samePanelRadius &&
       initial.geometry.samePanelBounds &&
       initial.geometry.panelRadius === '16px',
-    `اللوحتان بهندسة موحّدة ولوحة التحديث القديمة انحذفت (${JSON.stringify(initial.geometry)})`
+    `اللوحات الثلاث بهندسة موحّدة ولوحة التحديث القديمة انحذفت (${JSON.stringify(initial.geometry)})`
   );
   assert(
     initial.geometry.sameCardStyle && initial.geometry.fmtRadius === initial.geometry.rowRadius,
@@ -442,7 +450,7 @@ function assert(cond, label) {
   );
   assert(initial.geometry.buttonHeights === '28,36', `ارتفاعان بس للأزرار (${initial.geometry.buttonHeights})`);
   assert(Math.min(...initial.geometry.fontSizes) >= 12, `أصغر خط 12px (${initial.geometry.fontSizes.join(',')})`);
-  assert(contentHeight > 560 && contentHeight < 740, `الواجهة بعتت ارتفاع محتواها للنافذة (${contentHeight})`);
+  assert(contentHeight > 800 && contentHeight < 860, `الواجهة بعتت ارتفاع محتواها للنافذة (${contentHeight})`);
 
   const logo = await win.webContents.executeJavaScript(`new Promise((resolve) => {
     const img = new Image();
@@ -472,7 +480,7 @@ function assert(cond, label) {
   const short = await win.webContents.executeJavaScript(`(() => {
     const scroll = document.getElementById('scroll');
     scroll.scrollTop = 9999;
-    const last = [...document.querySelectorAll('.shortcut-row')].pop().getBoundingClientRect();
+    const last = [...document.querySelectorAll('.usage-row')].pop().getBoundingClientRect();
     const foot = document.querySelector('.foot').getBoundingClientRect();
     const out = {
       pageScrolls: document.documentElement.scrollHeight > innerHeight + 1 || document.documentElement.scrollWidth > innerWidth + 1,
@@ -487,7 +495,7 @@ function assert(cond, label) {
     !short.pageScrolls && short.innerScrolls && short.footVisible && short.lastReachable,
     `شاشة صغيرة: تمرير داخلي وكل شي بينوصل (${JSON.stringify(short)})`
   );
-  win.setSize(640, 760);
+  win.setSize(640, 860);
   await sleep(250);
 
   /* ------------------------------ كبسولة التحديث ----------------------------- */
@@ -505,21 +513,58 @@ function assert(cond, label) {
       glow: getComputedStyle(dot).boxShadow !== 'none',
       pulse: getComputedStyle(dot).animationName === 'pulse',
       progress: pill.style.getPropertyValue('--progress'),
-      place: [pill, dot, document.getElementById('appVersion'), document.getElementById('refresh'), document.querySelector('h1')].map(x).join(','),
+      place: [pill, dot, document.getElementById('appVersion'), document.getElementById('restart'), document.querySelector('h1')].map(x).join(','),
       fits: pill.scrollWidth <= pill.clientWidth + 1 && pill.getBoundingClientRect().right < document.querySelector('h1').getBoundingClientRect().left,
     };
   })()`);
   const clickPill = (w) => w.webContents.executeJavaScript(`document.getElementById('updatePill').click(); true`);
   const checksBefore = checkCalls;
-  await win.webContents.executeJavaScript(`document.getElementById('refresh').click(); true`);
-  const place = (await readPill(win)).place;
+  const checking = await win.webContents.executeJavaScript(`(() => {
+    const pill = document.getElementById('updatePill');
+    pill.click();
+    pill.click();
+    return [pill.dataset.phase, pill.getAttribute('aria-disabled')].join();
+  })()`);
+  const { place } = await readPill(win);
   await sleep(250);
-  assert(checkCalls === checksBefore + 1, 'زر الفحص بيفحص التحديثات');
+  assert(checkCalls === checksBefore + 1 && checking === 'checking,true', `«محدّث»: الضغط بيفحص، والضغط المكرر ممنوع (${checking})`);
+  const hover = async (x, y) => {
+    win.webContents.sendInputEvent({ type: 'mouseMove', x, y });
+    await sleep(300);
+    return win.webContents.executeJavaScript(`(() => { const s = getComputedStyle(document.getElementById('updatePill')); return [s.cursor, s.backgroundColor, s.borderTopColor]; })()`);
+  };
+  const [pillX, pillY] = await win.webContents.executeJavaScript(`(() => { const r = document.getElementById('updatePill').getBoundingClientRect(); return [Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)]; })()`);
+  const away = await hover(5, 300);
+  const over = await hover(pillX, pillY);
+  await hover(5, 300);
+  assert(over[0] === 'pointer' && over[1] !== away[1] && over[2] !== away[2], `الكبسولة بتبيّن إنها زر لما يمرق عليها الماوس (${away} ← ${over})`);
+
+  /* ----------------------------- زر إعادة التشغيل ---------------------------- */
+  const restartButton = (code = '') => win.webContents.executeJavaScript(`(() => {
+    const btn = document.getElementById('restart');
+    ${code}
+    return { disabled: btn.disabled, spins: getComputedStyle(btn.querySelector('svg')).animationName === 'spin' };
+  })()`);
+  const asked = await restartButton('btn.click(); btn.click();');
+  await sleep(100);
+  assert(restartCalls === 1 && asked.disabled && !asked.spins && checkCalls === checksBefore + 1, `زر إعادة التشغيل مفصول عن الفحص، وبيتعطّل من أول ضغطة (${JSON.stringify(asked)})`);
+  answerRestart(false);
+  await sleep(100);
+  const refused = await restartButton();
+  await restartButton('btn.click();');
+  await sleep(100);
+  win.webContents.send('app:restarting');
+  await sleep(100);
+  const going = await restartButton();
+  assert(!refused.disabled && !refused.spins && going.disabled && going.spins, `إلغاء السؤال بيرجّع الزر، والتنفيذ بيدوّر الأيقونة (${JSON.stringify([refused, going])})`);
+  answerRestart(false);
+  await sleep(100);
+  assert(restartCalls === 2 && !(await restartButton()).disabled, 'إذا ما زبطت إعادة التشغيل الزر بيرجع يشتغل');
 
   const GREEN = 'rgb(74, 222, 128)';
   const RED = 'rgb(248, 113, 113)';
   const STATES = [
-    [{ type: 'latest', current: '0.3.0' }, 'latest', 'محدّث', false, (p) => p.dot === GREEN],
+    [{ type: 'latest', current: '0.3.0' }, 'latest', 'محدّث', true, (p) => p.dot === GREEN && p.title === 'اضغط للبحث عن تحديثات' && p.status === 'أنت على آخر إصدار (v0.3.0).'],
     [{ type: 'available', latest: '0.3.10' }, 'available', 'تحديث إلى v0.3.10', true, (p) => p.glow],
     [{ type: 'available', latest: '0.3.10', mode: 'manual' }, 'manual', 'تنزيل v0.3.10', true, (p) => p.glow],
     [{ type: 'progress', percent: 54.4 }, 'downloading', 'جارٍ التنزيل 54%', false, (p) => p.progress === '0.54'],
@@ -536,9 +581,22 @@ function assert(cond, label) {
       p.phase === phase && p.text === text && p.clickable === clickable && p.place === place && p.fits && extra(p),
       `حالة الكبسولة ${phase}: ${JSON.stringify(p)}`
     );
+    if (phase === 'installing') assert((await restartButton()).disabled, 'إعادة التشغيل معطّلة والتحديث عم يتثبّت');
   }
   win.webContents.send('update:status', { type: 'latest', current: '0.3.0' });
   await sleep(100);
+
+  /* -------------------------- تغييرات ما انحفظت --------------------------- */
+  const change = async (code) => {
+    dirtyCalls.length = 0;
+    await win.webContents.executeJavaScript(`(() => { ${code} })()`);
+    await sleep(60);
+    return dirtyCalls.join();
+  };
+  const format = (id) => `document.querySelector('input[data-id="${id}"]').click();`;
+  const edits = [await change(format('jpg')), await change(format('jpg')), await change("document.getElementById('resetOrder').click();"), await change("document.getElementById('selectAll').click(); document.getElementById('clearAll').click();"), await change(['pdf', 'png', 'zip', 'mp3'].map(format).join(''))];
+  assert(edits.join('|') === 'true|false||true|false', `التغيير بينبعت مرة، والرجوع عنه بيلغيه، والترتيب مش منه (${edits.join('|')})`);
+  dirtyCalls.length = 0;
 
   /* --------------------------- تسجيل الاختصارات --------------------------- */
   const shortcutUi = await win.webContents.executeJavaScript(`(async () => {
@@ -872,6 +930,7 @@ function assert(cond, label) {
     `اختصار التنزيل انحفظ: ${saved && JSON.stringify(saved.shortcuts)}`
   );
   assert(closed === 1, `النافذة بتنسكّر بعد الحفظ (closed=${closed})`);
+  assert(dirtyCalls[0] === true && dirtyCalls[dirtyCalls.length - 1] === false, `العملية الرئيسية بتعرف إذا في تغييرات ما انحفظت (${dirtyCalls})`);
 
   /* --------------- الفحص التلقائي عند الفتح + تحديث بنقرة وحدة --------------- */
   const openSettingsPage = async () => {
@@ -895,7 +954,7 @@ function assert(cond, label) {
   );
   await win2.webContents.executeJavaScript(`(() => {
     const pill = document.getElementById('updatePill');
-    pill.click(); pill.click(); document.getElementById('refresh').click();
+    pill.click(); pill.click(); pill.click();
   })()`);
   await sleep(200);
   assert(
@@ -937,7 +996,6 @@ function assert(cond, label) {
   /* ------------------------------ الاستخدام اليومي ----------------------------- */
   mockCheck = { ok: true, current: '0.3.0', latest: '0.3.0', available: false };
   const win6 = await openSettingsPage();
-  const usage = (kind, limit, remaining, reserved = 0) => ({ limit, remaining, reserved, text: usageText(kind, { limit, remaining }) });
   const limitsOf = (rank, label, convert, download, extra) => ({
     enabled: true, available: true, rank, label, resetText: 'بيتجدد الساعة 12 منتصف الليل', canUpgrade: false,
     convert: usage('convert', ...convert), download: usage('download', ...download), ...extra,
@@ -953,8 +1011,7 @@ function assert(cond, label) {
   const readUsage = () => inUsage(`
     const p = panel.getBoundingClientRect();
     return {
-      hidden: panel.offsetHeight === 0,
-      rank: document.getElementById('usageRank').textContent,
+      rank: document.getElementById('usageRank').offsetWidth > 0 ? document.getElementById('usageRank').textContent : null,
       reset: document.getElementById('usageReset').textContent,
       upgrade: document.getElementById('upgradeBtn').offsetWidth > 0,
       states: states(),
@@ -980,12 +1037,14 @@ function assert(cond, label) {
   };
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
-  assert((await readUsage()).hidden, 'الحدود مطفية: بطاقة الاستخدام مخفية');
+  const off = await readUsage();
+  assert(off.rank === null && off.reset === '' && !off.upgrade && off.infinity === 2 && same(off.states, ['ready', 'ready']) && same(off.values, ['', '']),
+    `الحدود مطفية: نقطة و∞ بلا شارة رتبة (${JSON.stringify(off)})`);
 
   win6.setSize(560, 480);
   win6.showInactive(); // الحركة ما بتمشي بنافذة ما انعرضت
   const u1 = await showUsage(limitsOf('member', 'عضو', [2, 2], [1, 1]));
-  assert(!u1.hidden && u1.rank === 'عضو' && /منتصف الليل/.test(u1.reset) && !u1.upgrade && same(u1.states, ['ready ready', 'ready']) &&
+  assert(u1.infinity === 0 && u1.rank === 'عضو' && /منتصف الليل/.test(u1.reset) && !u1.upgrade && same(u1.states, ['ready ready', 'ready']) &&
     same(u1.labels, ['باقي 2 من تحويلين اليوم', 'باقي 1 من تحميل واحد اليوم']) && u1.sameTips && u1.fits && u1.oneLine,
     `العضو: نقطتين ونقطة، على نافذة صغيرة (${JSON.stringify(u1)})`);
 
@@ -1098,8 +1157,37 @@ function assert(cond, label) {
   await sleep(100);
   assert(u5.upgrade && u5.fits && u5.oneLine && upgradeCalls === 1, `زر الترقية بيظهر لما يكون في رابط (${JSON.stringify(u5)})`);
   const u6 = await showUsage(limitsOf('dev', 'مطور', [null, null], [null, null], { resetText: '' }));
-  assert(same(u6.values, ['غير محدود', 'غير محدود']) && u6.infinity === 2 && same(u6.states, ['', '']) && u6.reset === '' && u6.labels[1] === 'تحميلات غير محدودة' && (await running()).running === 2,
-    `المطور: ∞ مضيئة وغير محدود (${JSON.stringify(u6)})`);
+  assert(u6.rank === 'مطور' && same(u6.values, ['', '']) && u6.infinity === 2 && same(u6.states, ['ready', 'ready']) && u6.reset === '' && u6.fits && u6.oneLine &&
+    same(u6.labels, ['تحويلات غير محدودة', 'تحميلات غير محدودة']) && u6.sameTips && (await running()).running === 2,
+    `المطور: نقطة مضيئة بتنبض وجنبها ∞ بكل صف، وبلا نص (${JSON.stringify(u6)})`);
+  const free = await inUsage(`return rows.map((row) => {
+    const [dot, sign] = [...row.querySelector('.usage-value').children];
+    const [d, s] = [dot, sign].map((e) => e.getBoundingClientRect());
+    const fill = (e, pseudo) => getComputedStyle(e, pseudo).backgroundImage;
+    return {
+      size: [d.width, d.height, s.width, s.height].map(Math.round).join(), sameLine: Math.abs((d.top + d.bottom) - (s.top + s.bottom)) < 1.2,
+      gap: Math.round(d.left - s.right), sameColor: fill(sign) === fill(dot.querySelector('i')) && /gradient/.test(fill(sign)),
+      dotX: Math.round(d.left), nameOnRight: row.querySelector('.usage-name').getBoundingClientRect().left > d.right,
+    };
+  });`);
+  assert(free.every((r) => r.size === '12,12,32,16' && r.sameLine && r.gap === 10 && r.sameColor && r.nameOnRight) && free[0].dotX === free[1].dotX,
+    `النقطة 12px و∞ بنفس اللون وعلى نفس الخط (${JSON.stringify(free)})`);
+  const afterJob = async (succeeded) => {
+    const flashes = inUsage(`return new Promise((resolve) => {
+      const seen = [0, 0];
+      const count = () => motion().filter((a) => a.id === 'change' && a.effect.pseudoElement === '::after').forEach((a) => { const i = rows.indexOf(a.effect.target.closest('.usage-row')); seen[i] = Math.max(seen[i], 1); });
+      const timer = setInterval(count, 20);
+      setTimeout(() => { clearInterval(timer); resolve({ seen, states: states() }); }, 700);
+    });`);
+    await sleep(60);
+    win6.webContents.send('limits:changed', succeeded);
+    return flashes;
+  };
+  const jobs = [await afterJob('convert'), await afterJob('download'), await afterJob(null)];
+  assert(same(jobs.map((r) => r.seen), [[1, 0], [0, 1], [0, 0]]) && jobs.every((r) => same(r.states, ['ready', 'ready'])),
+    `غير المحدود: نقطة العملية الناجحة بس بتومض، وما بتنطفي (${JSON.stringify(jobs)})`);
+  const u6b = await showUsage(limitsOf('member', 'عضو', [2, 2], [1, 1]));
+  assert(u6b.infinity === 0 && same(u6b.states, ['ready ready', 'ready']), `من مطور لعضو والنافذة مفتوحة: ∞ بتختفي (${JSON.stringify(u6b)})`);
   const u7 = await showUsage(limitsOf('supporter', 'داعم', [10, 0], [11, 7]));
   assert(u7.states[0].split(' ').length === 10 && u7.notes[0] && same(u7.states.slice(1), ['']) && u7.values[1] === '7 / 11' && u7.fits,
     `لحد 10 نقاط، وأكتر من 10 رقم (${JSON.stringify(u7)})`);

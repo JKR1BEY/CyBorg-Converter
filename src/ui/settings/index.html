@@ -26,8 +26,8 @@
       <div class="badge" aria-hidden="true"></div>
       <h1>الإعدادات</h1>
       <div class="head-tools" id="headTools">
-        <button type="button" class="btn icon-btn refresh-btn" id="refresh"
-                title="فحص التحديثات" aria-label="فحص التحديثات">
+        <button type="button" class="btn icon-btn restart-btn" id="restart"
+                title="إعادة تشغيل البرنامج" aria-label="إعادة تشغيل البرنامج">
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <path d="M20 11a8.1 8.1 0 0 0-15.5-2.5L3 10" />
             <path d="M3 4v6h6" />
@@ -100,9 +100,9 @@
       </div>
     </section>
 
-    <section class="panel usage-panel" id="usagePanel" aria-label="الاستخدام اليومي" hidden>
+    <section class="panel usage-panel" id="usagePanel" aria-label="الاستخدام اليومي">
       <div class="panel-top">
-        <span class="panel-title">الاستخدام اليومي <span class="counter" id="usageRank"></span></span>
+        <span class="panel-title">الاستخدام اليومي <span class="counter" id="usageRank" hidden></span></span>
         <div class="panel-head-actions">
           <span class="usage-reset" id="usageReset"></span>
           <button type="button" class="btn small" id="upgradeBtn" hidden>ترقية إلى داعم</button>

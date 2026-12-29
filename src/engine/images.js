@@ -4,6 +4,7 @@ const sharp = require('sharp');
 const fs = require('fs/promises');
 const path = require('path');
 const { execFile } = require('child_process');
+const { trackChild } = require('./children');
 const {
   createJobTemp,
   removeJobTemp,
@@ -171,7 +172,7 @@ function runTool(command, args, timeout = 60000, meta = {}) {
       encoding: 'buffer',
     };
     if (meta.cwd) options.cwd = meta.cwd;
-    execFile(command, args, options, (err, stdout, stderr) => {
+    const child = execFile(command, args, options, (err, stdout, stderr) => {
       if (err) {
         const errText = stderr ? stderr.toString() : '';
         err.stderr = errText;
@@ -191,6 +192,7 @@ function runTool(command, args, timeout = 60000, meta = {}) {
       }
       resolve({ stdout, stderr });
     });
+    trackChild(child);
   });
 }
 
