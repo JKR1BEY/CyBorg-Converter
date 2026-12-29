@@ -1,7 +1,7 @@
 'use strict';
 
-/* التحديث على البرنامج الحقيقي: رسالة أول تشغيل بعده (زبط، فشل، والمثبّت لسا شغّال)، فشل التنزيل من الإعدادات،
-   والتحديث وفي فيديو عم يتنزّل.
+/* التحديث على البرنامج الحقيقي: رسالة أول تشغيل بعده (زبط، انفتح مرتين سوا، فشل، والمثبّت لسا شغّال)،
+   فشل التنزيل من الإعدادات، والتحديث وفي فيديو عم يتنزّل.
    (التنزيل وتشغيل المثبّت نفسه بـ test/autoupdate.test.js)
    التشغيل: npm run test:e2e:update     (SHOTS=مجلد لحفظ لقطات) */
 
@@ -13,6 +13,7 @@ const { version } = require('../package.json');
 const RUNS = [
   // [السيناريو، آخر إصدار اشتغل، أثر التحديث، وسائط المثبّت]
   ['updated', '0.0.1', { from: '0.0.1', to: version }, ['--updated']],
+  ['twice', '0.0.1', { from: '0.0.1', to: version }, ['--updated']],
   ['failed', version, { from: version, to: '99.0.0' }, ['--update-failed']],
   ['running', version, { from: version, to: '99.0.0' }, []],
   ['offline', version, null, []],
@@ -90,10 +91,17 @@ if (SCENARIO === 'busy') {
   process.env.CONVERTER_SKIP_SAVE_DIALOG = '1';
   process.env.PORTABLE_EXECUTABLE_FILE = path.join(CONVERTER_USER_DATA, 'portable.exe'); // من المصدر ما في مثبّت، فمنمشي بمسار Portable
 }
+if (SCENARIO === 'twice') {
+  // مساعد النسخ القديمة والمثبّت بيفتحوا البرنامج سوا، وويندوز بيسلّم الفتحة التانية بنص إنشاء نافذة الإشعار
+  app.once('browser-window-created', () => openAgain());
+  const later = setTimeout;
+  global.setTimeout = (fn, ms, ...args) => later(fn, ms === 15000 ? 3000 : ms, ...args);
+}
 
 require('../src/main.js');
 
-const windowOf = (name) => BrowserWindow.getAllWindows().find((w) => !w.isDestroyed() && w.webContents.getURL().includes(`/ui/${name}/`));
+const windowsOf = (name) => BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed() && w.webContents.getURL().includes(`/ui/${name}/`));
+const windowOf = (name) => windowsOf(name)[0];
 async function until(fn, ms = 8000) {
   for (const t0 = Date.now(); Date.now() - t0 < ms; await sleep(80)) {
     const v = await Promise.resolve().then(fn).catch(() => null);
@@ -131,6 +139,11 @@ const SCENARIOS = {
     assert(pickers === 0 && /تم التحديث/.test(await notice()), 'فتحة تانية من مساعد النسخ القديمة ما بتطلّع نافذة اختيار ملفات');
     ipcMain.emit('notice:action', {}, 'settings');
     assert(await until(() => windowOf('settings') && windowOf('settings').isVisible() && !windowOf('notice')), 'زر الإشعار بيفتح الإعدادات');
+  },
+  async twice() {
+    await notice();
+    assert(windowsOf('notice').length === 1, `إشعار واحد بس (طلع ${windowsOf('notice').length})`);
+    assert(await until(() => !windowsOf('notice').length), 'وبيختفي لحاله');
   },
   async failed() {
     const text = await notice();

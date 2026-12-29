@@ -3216,30 +3216,34 @@ function applyShortcutSettings() {
   if (app.isReady()) restartGestureWatcher('shortcuts');
 }
 
+/** المستخدم فتح البرنامج وهو شغّال */
+function openedAgain() {
+  // مساعد النسخ القديمة بيرجع يفتح البرنامج بعد ما فتحه المثبّت — هاي مش طلب من المستخدم
+  if (Date.now() < updateSettleUntil) {
+    showUpdatedNotice();
+    return;
+  }
+  pickFiles();
+  if (currentJob) return;
+  try {
+    if (tray) {
+      tray.displayBalloon({
+        title: 'محوّل الملفات شغّال',
+        content: `البرنامج موجود جنب الساعة. اسحب ملف من المستكشف وطبّق ${formatShortcut(prefs.shortcuts.convert)}.`,
+        iconType: 'info',
+        noSound: true,
+      });
+    }
+  } catch (_) {
+    /* تجاهل */
+  }
+}
+
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
-    // مساعد النسخ القديمة بيرجع يفتح البرنامج بعد ما فتحه المثبّت — هاي مش طلب من المستخدم
-    if (Date.now() < updateSettleUntil) {
-      showUpdatedNotice();
-      return;
-    }
-    pickFiles();
-    if (currentJob) return;
-    try {
-      if (tray) {
-        tray.displayBalloon({
-          title: 'محوّل الملفات شغّال',
-          content: `البرنامج موجود جنب الساعة. اسحب ملف من المستكشف وطبّق ${formatShortcut(prefs.shortcuts.convert)}.`,
-          iconType: 'info',
-          noSound: true,
-        });
-      }
-    } catch (_) {
-      /* تجاهل */
-    }
-  });
+  // ويندوز ممكن يسلّم هالحدث بنص إنشاء نافذة، ووقتها كان ينعمل إشعارين وما يختفي ولا واحد. فمننطر لحد ما تجهز
+  app.on('second-instance', () => setImmediate(openedAgain));
 
   app.whenReady().then(() => {
     app.setAppUserModelId('com.muaz.fileconverter');
