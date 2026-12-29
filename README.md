@@ -226,6 +226,7 @@ npm run dist         # بناء Setup + Portable في مجلد dist
 npm test                       # كل الاختبارات الآمنة دفعة وحدة (بدون ما تلمس الماوس أو الحافظة)
 npm run lint                   # فحص الكود بـ ESLint
 npm run test:engine            # محرّك التحويل (كل الصيغ + ضغط وفك ZIP/RAR + الصوت)
+npm run test:host              # محرّك التحويل بالعملية المساعدة (تقدّم، إلغاء، إغلاق بنص تحويل)
 npm run test:drives            # التحويل على قرص غير C: (D:/E:) + عمليات بين قرصين + مجلد مؤقت ديناميكي
 npm run test:matrix            # مصفوفة توافق كل الصيغ (HEIC/DNG/صور/PDF/وورد/صوت/فيديو/أرشيف)
 npm run test:ui                # واجهة الدولاب (منيو + وضع السحب)

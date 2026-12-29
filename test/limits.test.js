@@ -291,7 +291,7 @@ async function use(service, kind, count = 1, completed = count) {
     const src = path.join(__dirname, '..', 'src');
     const main = fs.readFileSync(path.join(src, 'main.js'), 'utf8');
     for (const [fn, call, reserve] of [
-      ['async function runJob(', 'await convert(', "limits.reserve('convert', files.length)"],
+      ['async function runJob(', 'await engine.convert(', "limits.reserve('convert', files.length)"],
       ['async function runDownloadJob(', 'await downloadVideo(', "limits.reserve('download', 1)"],
     ]) {
       const name = call.slice(6);
@@ -302,10 +302,14 @@ async function use(service, kind, count = 1, completed = count) {
     }
     for (const entry of fs.readdirSync(src, { recursive: true })) {
       const file = String(entry).replace(/\\/g, '/');
-      if (!file.endsWith('.js') || ['main.js', 'download.js', 'engine/index.js'].includes(file)) continue;
+      if (!file.endsWith('.js') || ['main.js', 'download.js', 'engine/index.js', 'engine/worker.js'].includes(file)) continue;
       const text = fs.readFileSync(path.join(src, file), 'utf8');
       assert.ok(!/\bdownloadVideo\(|\{[^}]*\bconvert\b[^}]*\} = require/.test(text), `${file} بيتجاوز الحدود`);
     }
+    // العملية المساعدة بيشغّلها host.js بس، وhost.js بيناديه main.js بس
+    const users = (name) => fs.readdirSync(src, { recursive: true }).map((f) => String(f).replace(/\\/g, '/')).filter((f) => f.endsWith('.js') && fs.readFileSync(path.join(src, f), 'utf8').includes(name));
+    assert.deepStrictEqual(users("'worker.js'"), ['engine/host.js']);
+    assert.deepStrictEqual(users("/host')"), ['main.js']);
     assert.deepStrictEqual([...new Set(main.match(/'limits:[a-z]+'/g))].sort(), ["'limits:changed'", "'limits:get'", "'limits:upgrade'"]);
   });
 

@@ -702,11 +702,21 @@ h1 {
 
 /* تأخير سالب: كل نقطة بتبلّش من نص الدورة، بدون قفزة عند فتح النافذة */
 .dot:not([data-state="spent"]) i::before {
-  animation: glow 2.5s ease-in-out calc(var(--i, 0) * 200ms - 2.5s) infinite;
+  animation: glow 2.5s steps(3) calc(var(--i, 0) * 200ms - 2.5s) infinite;
 }
 
+/* نفس منحنى ease-in-out، بس 24 خطوة بالثانية: الحركة المستمرة على سرعة الشاشة كانت تشغّل كرت الشاشة طول ما النافذة مفتوحة */
 @keyframes glow {
   0%, 100% { opacity: 0.35; transform: scale(0.85); }
+  5%, 95% { opacity: 0.363; transform: scale(0.853); }
+  10%, 90% { opacity: 0.403; transform: scale(0.8622); }
+  15%, 85% { opacity: 0.472; transform: scale(0.8781); }
+  20%, 80% { opacity: 0.566; transform: scale(0.8998); }
+  25%, 75% { opacity: 0.675; transform: scale(0.925); }
+  30%, 70% { opacity: 0.784; transform: scale(0.9502); }
+  35%, 65% { opacity: 0.878; transform: scale(0.9719); }
+  40%, 60% { opacity: 0.947; transform: scale(0.9878); }
+  45%, 55% { opacity: 0.987; transform: scale(0.997); }
   50% { opacity: 1; transform: scale(1); }
 }
 

@@ -2,7 +2,7 @@
 
 const fs = require('fs/promises');
 const path = require('path');
-const { kindOf, extOf, optionsFor, isArchiveExtraction, TARGETS, ORDER, KIND_TARGETS } = require('./formats');
+const { kindOf, extOf, optionsFor, isArchiveExtraction, TARGETS, ORDER, KIND_TARGETS, TARGET_EXT } = require('./formats');
 const { encodeImage, ensureDecodable } = require('./images');
 const { imagesToPdf, pdfToImages, pdfTextPages } = require('./pdf');
 const { imagesToDocx, pdfTextToDocx, docxToHtml } = require('./docx');
@@ -27,19 +27,6 @@ const {
   writeFileAtomic,
   logError,
 } = require('../paths');
-
-const TARGET_EXT = {
-  pdf: '.pdf',
-  docx: '.docx',
-  png: '.png',
-  jpg: '.jpg',
-  heic: '.heic',
-  dng: '.dng',
-  zip: '.zip',
-  rar: '.rar',
-  mp3: '.mp3',
-  wav: '.wav',
-};
 
 /**
  * يحوّل مجموعة ملفات إلى صيغة معيّنة.

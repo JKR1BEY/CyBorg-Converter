@@ -12,7 +12,7 @@ const path = require('path');
 const { spawn } = require('child_process');
 
 const CHAINS = [
-  ['engine', 'docx', 'matrix'],
+  ['engine', 'docx', 'matrix', 'host'],
   ['zip', 'diagscrub', 'shortcuts', 'wheelsettings', 'prefs', 'limits'],
   ['ui', 'settings'],
   ['lifecycle', 'clipboard', 'download', 'fonts'],

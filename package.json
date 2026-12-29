@@ -1,7 +1,7 @@
 {
   "name": "tasweeq-converter",
   "productName": "محوّل الملفات",
-  "version": "0.3.18",
+  "version": "0.3.19",
   "description": "محوّل ملفات محلي لويندوز — صور و PDF ووورد وZIP/RAR وصوت",
   "main": "src/main.js",
   "author": "Muaz",
@@ -16,6 +16,7 @@
     "sign:release": "node scripts/sign-release.js",
     "test:prefs": "node test/prefs.test.js",
     "test:engine": "node test/engine.test.js",
+    "test:host": "electron test/host.test.js",
     "test:save": "node test/save.test.js",
     "test:limits": "node test/limits.test.js",
     "test:zip": "node test/zip.test.js",
@@ -85,7 +86,23 @@
       "package.json",
       "!test/**",
       "!scripts/**",
-      "!dist/**"
+      "!dist/**",
+      "!assets/logo.jpg",
+      "!assets/orb*.png",
+      "!**/*.map",
+      "!node_modules/@types/**",
+      "!node_modules/pdfjs-dist/{build,web,types,image_decoders}/**",
+      "!node_modules/pdfjs-dist/legacy/{web,image_decoders}/**",
+      "!node_modules/pdfjs-dist/legacy/build/*.min.mjs",
+      "!node_modules/pdfjs-dist/legacy/build/pdf.sandbox.mjs",
+      "!node_modules/pdf-lib/{dist,es,src,ts3.4}/**",
+      "!node_modules/@pdf-lib/*/{dist,es}/**",
+      "!node_modules/libheif-js/libheif/**",
+      "!node_modules/libheif-js/libheif-wasm/{libheif-bundle.mjs,libheif.js,libheif.wasm}",
+      "!node_modules/{pako,jszip,js-yaml}/dist/**",
+      "!node_modules/mammoth/mammoth.browser*.js",
+      "!node_modules/uiohook-napi/{libuiohook,src}/**",
+      "!node_modules/uiohook-napi/prebuilds/!(win32-x64)/**"
     ],
     "win": {
       "icon": "assets/icon.png",
@@ -129,6 +146,11 @@
       "requestExecutionLevel": "user",
       "unpackDirName": "FileConverterPortable",
       "artifactName": "FileConverter-Portable-${version}.exe"
-    }
+    },
+    "electronLanguages": [
+      "ar",
+      "en-US"
+    ],
+    "afterPack": "scripts/after-pack.js"
   }
 }

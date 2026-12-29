@@ -95,7 +95,7 @@ if (!process.versions.electron) {
   const { spawn } = childProcess;
   childProcess.spawn = (command, args, options) => {
     const child = spawn(command, args, options);
-    spawned.push({ pid: child.pid, name: path.basename(String(command)), args });
+    spawned.push({ pid: child.pid });
     return child;
   };
 
@@ -149,7 +149,7 @@ if (!process.versions.electron) {
     await sleep(600);
   }
   /** قبل كل إعادة تشغيل: عمليات هالنسخة، حتى تتأكد اللي بعدها إنها انتهت */
-  const remember = () => note({ processes: [...app.getAppMetrics().map((m) => m.pid), ...spawned.map((c) => c.pid).filter(alive)], at: Date.now() });
+  const remember = () => note({ processes: [...app.getAppMetrics().map((m) => m.pid), ...spawned.map((c) => c.pid).filter(alive), ...require('../src/engine/children').childPids()], at: Date.now() });
 
   async function checkRestarted() {
     const before = previous.filter((l) => l.processes).pop();
@@ -165,7 +165,12 @@ if (!process.versions.electron) {
   }
 
   const wav = path.join(WORK, 'long.wav');
-  const encoder = () => spawned.find((c) => /ffmpeg/.test(c.name) && c.args.length > 6 && alive(c.pid));
+  // ffmpeg بينشغل من العملية المساعدة، والبرنامج بيتابعه من children
+  const { encoderPid } = require('./encoder');
+  const encoder = () => {
+    const pid = encoderPid();
+    return pid ? { pid } : null;
+  };
 
   const SCENARIOS = {
     normal: [

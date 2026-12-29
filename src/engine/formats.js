@@ -133,8 +133,22 @@ function isArchiveExtraction(files, targetId) {
   return files.every((f) => kindOf(f) === 'archive');
 }
 
+const TARGET_EXT = {
+  pdf: '.pdf',
+  docx: '.docx',
+  png: '.png',
+  jpg: '.jpg',
+  heic: '.heic',
+  dng: '.dng',
+  zip: '.zip',
+  rar: '.rar',
+  mp3: '.mp3',
+  wav: '.wav',
+};
+
 module.exports = {
   TARGETS,
+  TARGET_EXT,
   ORDER,
   IMAGE_EXT,
   PDF_EXT,

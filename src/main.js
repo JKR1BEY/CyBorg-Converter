@@ -8,7 +8,8 @@ const path = require('path');
 const fs = require('fs');
 const { execFile } = require('child_process');
 
-const { convert, optionsFor, isArchiveExtraction, TARGETS, ORDER, kindOf, TARGET_EXT } = require('./engine');
+const { optionsFor, isArchiveExtraction, TARGETS, ORDER, kindOf, TARGET_EXT } = require('./engine/formats');
+const { createEngine } = require('./engine/host');
 const {
   normalizeWheelOrder,
   normalizeWheelFormats,
@@ -21,7 +22,6 @@ const {
   DOWNLOAD_TARGETS, downloadTarget, extractUrl, hostOf, safeFileBase, fetchTitle, downloadVideo,
 } = require('./download');
 const { HUD_WINDOW, computeHudBounds, clampPercent, formatDownloadDetail } = require('./hud');
-const { pdfPageCount } = require('./engine/pdf');
 const { renderHtmlToPdf } = require('./print');
 const { FileProbe } = require('./fileprobe');
 const { EXPLORER_SELECTION_SCRIPT, parseSelectionOutput } = require('./selection');
@@ -81,6 +81,7 @@ let overlayWin = null;
 let overlayMode = null; // 'drop' | 'menu'
 let pending = null;
 let currentJob = null;
+let engine = null; // EngineHost — التحويل بعملية لحاله
 let limits = null; // LimitsService — كل تحويل أو تنزيل لازم يحجز منه
 let hideTimer = null;
 let keepOpen = false;
@@ -215,10 +216,11 @@ function flushDiagSync() {
 
 /** يسجّل الخطأ بشكل منظّم (المسار/القرص/الاستثناء/رمز الخروج) بالكونسول وسجل التشخيص */
 /** كل logError (من المحرّك والتنزيل كمان) بينكتب بالسجل الدائم — بدون روابط الفيديوهات */
-setLogSink((info) => {
+function keepErrorInfo(info) {
   const text = JSON.stringify({ ...info, args: undefined }).replace(/https?:\/\/[^\s"'\\]+/gi, '[رابط]');
   diag('error-info', JSON.parse(text));
-});
+}
+setLogSink(keepErrorInfo);
 
 function reportError(context, err, extra = {}) {
   return logError(context, err, extra);
@@ -1149,11 +1151,21 @@ function showOverlay(mode, files, point, extra = {}) {
 
   if (win.webContents.isLoading()) win.webContents.once('did-finish-load', send);
   else send();
+  prepareJob(mode);
 
   // أمان: ما نضل عالقين إذا ما صار شي
   hideTimer = setTimeout(() => {
     if (!currentJob) hideOverlay();
   }, mode === 'drop' ? 20000 : 60000);
+}
+
+/** والمستخدم عم يختار الصيغة منجهّز الشريط العلوي والمحرّك، فما بياخدوا ذاكرة قبل ما ينحتاجوا */
+function prepareJob(mode) {
+  setTimeout(() => {
+    if (appQuitting || restarting) return;
+    if (mode !== 'download') engine.warmUp();
+    ensureHud();
+  }, 250);
 }
 
 /* ------------------------------ تنفيذ التحويل ---------------------------- */
@@ -1315,7 +1327,7 @@ async function countPlannedOutputs(files, targetId) {
     const kind = kindOf(files[0]);
     if (kind === 'pdf' && (targetId === 'png' || targetId === 'jpg')) {
       try {
-        const n = await pdfPageCount(await fs.promises.readFile(files[0]));
+        const n = await engine.pdfPageCount(files[0]);
         if (Number.isFinite(n) && n > 0) return n;
       } catch (_) {
         /* ما قدرنا نقرأ عدد الصفحات — منفترض إنه أكتر من صفحة */
@@ -1542,14 +1554,13 @@ async function runJob(filesInput, targetId) {
       showHud(jobHudState(last, targetId, title), point);
     }, JOB_HUD_DELAY);
 
-    const result = await convert(files, targetId, {
+    const result = await engine.convert(files, targetId, {
       signal: abort.signal,
       quality: prefs.quality,
       pageSize: prefs.pageSize,
       pdfScale: prefs.pdfScale,
       ...(jobTemp ? { tempDir: jobTemp } : {}),
       ...dest,
-      htmlToPdf: renderHtmlToPdf,
       onProgress: (p) => {
         const step = p.done !== last.done;
         last = p;
@@ -1642,6 +1653,8 @@ function finishJobHud(status, title, detail) {
 /* آخر رابط منسوخ — منحفظه أول ما يننسخ، عشان لو قراءة الكليبورد رجّعت
    فاضي لحظة ما ينضغط الاختصار (بتحصل مع بعض التطبيقات) يظل عندنا الرابط. */
 let lastClipboardUrl = '';
+let lastClipboardText = '';
+let lastClipboardMatch = '';
 let lastClipboardAt = 0;
 let downloadOpening = false;
 
@@ -1651,7 +1664,10 @@ async function clipboardText() {
 }
 
 async function rememberClipboardUrl() {
-  const url = extractUrl(await clipboardText());
+  const text = await clipboardText();
+  const url = text === lastClipboardText ? lastClipboardMatch : extractUrl(text); // نص طويل منسوخ ما بينفحص كل مرة
+  lastClipboardText = text;
+  lastClipboardMatch = url;
   if (url) {
     lastClipboardUrl = url;
     lastClipboardAt = Date.now();
@@ -2348,8 +2364,7 @@ function startGestureWatcher() {
     });
 
     hook.on('mousemove', (e) => {
-      if (capturePaused()) return;
-      if (!st.down) return;
+      if (!st.down || capturePaused()) return; // بيوصل مع كل حركة ماوس، فالفحص الأرخص أول
       const sc = activeMouseShortcut();
       if (!sc) return;
       st.lastX = e.x;
@@ -3411,10 +3426,10 @@ if (!app.requestSingleInstanceLock()) {
         if (staging || temps) diag('leftovers-removed', { staging, temps });
       })
       .catch((err) => reportError('leftovers', err));
+    engine = createEngine({ print: renderHtmlToPdf, onLog: keepErrorInfo });
     registerIpc();
     createTray();
     ensureOverlay(); // نجهّز الطبقة مخفية عشان تطلع بسرعة أول مرة
-    ensureHud(); // نجهّز الـ Dynamic Island HUD مخفياً عشان يطلع فوراً وقت التنزيل
     fileProbe.start();
     startGestureWatcher();
     startClipboardWatcher();
@@ -3468,6 +3483,7 @@ if (!app.requestSingleInstanceLock()) {
     diag('quit', {});
     if (updateScheduler) updateScheduler.stop();
     if (limits) limits.stop();
+    if (engine) engine.stop();
     killChildren();
     clearTimeout(hudAutoHideTimer);
     clearTimeout(hideTimer);

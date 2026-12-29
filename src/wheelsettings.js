@@ -5,7 +5,7 @@
  * منفصل عن main.js عشان ينختبر بدون تشغيل Electron.
  */
 
-const { TARGETS, ORDER } = require('./engine');
+const { TARGETS, ORDER } = require('./engine/formats');
 
 /**
  * نرتّب كل الصيغ المعروفة حسب ترتيب المستخدم المحفوظ:
