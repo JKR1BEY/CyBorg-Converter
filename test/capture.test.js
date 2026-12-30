@@ -10,16 +10,30 @@ const path = require('path');
 if (!process.versions.electron) {
   // المجلد بينمسح من هون: إذا Electron مسح بياناته وهو عم يطفي، بيعلّق
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fc-capture-'));
-  const env = { ...process.env, CAPTURE_ROOT: root };
-  const { status } = require('child_process').spawnSync(require('electron'), [__filename], { env, stdio: 'inherit' });
-  fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
-  process.exit(status === null ? 1 : status);
+  // نسخة المواقع الأساسية، ونسخة المواقع الأخرى
+  const run = (name) =>
+    new Promise((resolve) => {
+      const dir = path.join(root, name.replace('/', '-'));
+      fs.mkdirSync(dir);
+      const child = require('child_process').spawn(require('electron'), [__filename], { env: { ...process.env, CAPTURE_ROOT: dir, CAPTURE: name } });
+      let text = '';
+      for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', (d) => (text += d));
+      child.on('close', (status) => {
+        console.log(`— ${name} —\n${text}`);
+        resolve(status === 0);
+      });
+    });
+  Promise.all(['pagecapture', 'sites/capture'].map(run)).then((all) => {
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+    process.exit(all.every(Boolean) ? 0 : 1);
+  });
+  return;
 }
 
 const { app, BrowserWindow, webContents } = require('electron');
 const { NetGuard } = require('../src/netguard');
 const { DownloadSession } = require('../src/download');
-const { capturePage } = require('../src/pagecapture');
+const { capturePage } = require(`../src/${process.env.CAPTURE}`);
 const { mediaInfo } = require('../src/engine/media');
 const { BUNDLED_EXE } = require('../src/ytdlp');
 const { makeFiles, serve } = require('./mediaserver');
@@ -83,6 +97,12 @@ app.whenReady().then(async () => {
       const t = Date.now();
       const res = await direct('/empty');
       assert(res.reason === 'no-video' && Date.now() - t < 9000, `صفحة بلا فيديو: جواب سريع وبلا نافذة (${res.reason}، ${Date.now() - t}ms)`);
+    })(),
+    (async () => {
+      if (process.env.CAPTURE !== 'sites/capture') return;
+      const res = await direct('/shadow');
+      assert(res.media && res.media.length === 1, `مشغّل جوّا shadow DOM (${res.reason || res.media.length})`);
+      assert(site.hits.every((h) => /^en-US/i.test(h.headers['accept-language'] || 'en-US')), 'لغة ثابتة للعناوين');
     })(),
     (async () => {
       const res = await direct(`/spy?target=${encodeURIComponent(home.url)}`);

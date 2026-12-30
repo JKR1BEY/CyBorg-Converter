@@ -10,17 +10,21 @@
   <script src="../font-loader.js"></script>
 </head>
 <body>
-  <div class="hud-stage">
-    <div class="island" id="island" data-status="idle" role="status" aria-live="polite">
+  <div class="hud-stage" id="stage">
+    <div class="hud-more" id="hudMore" hidden></div>
+  </div>
+  <template id="card">
+    <div class="island" role="status" aria-live="polite">
       <div class="island-sheen" aria-hidden="true"></div>
-      <div class="lead" id="lead" aria-hidden="true">
-        <span class="lead-brand" id="leadBrand">c²</span>
-        <span class="lead-spinner" id="leadSpinner"></span>
-        <svg class="lead-icon lead-check" id="leadCheck" viewBox="0 0 24 24"
+      <div class="lead" aria-hidden="true">
+        <span class="lead-brand">c²</span>
+        <img class="lead-thumb" alt="" hidden />
+        <span class="lead-spinner"></span>
+        <svg class="lead-icon lead-check" viewBox="0 0 24 24"
              fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
           <path d="M20 6 9 17l-5-5" />
         </svg>
-        <svg class="lead-icon lead-alert" id="leadAlert" viewBox="0 0 24 24"
+        <svg class="lead-icon lead-alert" viewBox="0 0 24 24"
              fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M12 8v5" /><circle cx="12" cy="17" r="0.7" /><circle cx="12" cy="12" r="9" />
         </svg>
@@ -28,24 +32,26 @@
 
       <div class="copy">
         <div class="copy-top">
-          <span class="hud-title" id="hudTitle">تنزيل فيديو</span>
-          <span class="hud-sub" id="hudSub" hidden></span>
+          <span class="hud-title">تنزيل فيديو</span>
+          <span class="hud-sub" hidden></span>
         </div>
-        <div class="hud-meta" id="hudMeta" hidden>
-          <span class="hud-detail" id="hudDetail" dir="auto"></span>
-          <span class="hud-esc" id="hudEsc"><kbd>Esc</kbd><span id="hudEscText"> للإلغاء</span></span>
+        <div class="hud-meta" hidden>
+          <span class="hud-detail" dir="auto"></span>
+          <span class="hud-esc"><kbd>Esc</kbd><span class="hud-esc-text"> للإلغاء</span></span>
         </div>
       </div>
 
-      <span class="hud-percent" id="hudPercent" dir="ltr" hidden></span>
+      <span class="hud-percent" dir="ltr" hidden></span>
 
-      <button type="button" class="hud-cancel" id="hudCancel" title="إلغاء التنزيل" aria-label="إلغاء التنزيل" tabindex="-1" hidden>
+      <div class="hud-actions" hidden></div>
+
+      <button type="button" class="hud-cancel" title="إلغاء التنزيل" aria-label="إلغاء التنزيل" tabindex="-1" hidden>
         <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.6 2.6l6.8 6.8M9.4 2.6L2.6 9.4" /></svg>
       </button>
 
-      <div class="hud-bar" id="hudBar" aria-hidden="true"><i id="hudFill"></i></div>
+      <div class="hud-bar" aria-hidden="true"><i class="hud-fill"></i></div>
     </div>
-  </div>
+  </template>
   <script src="hud.js"></script>
 </body>
 </html>

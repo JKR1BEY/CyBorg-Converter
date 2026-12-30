@@ -61,10 +61,9 @@ function assert(cond, label) {
     custom: false,
     files: [],
   }));
-  ipcMain.handle('hud:ready', () => ({ status: 'idle', hidden: true }));
+  ipcMain.handle('hud:ready', () => ({ cards: [] }));
   ipcMain.on('hud:cancel', () => {});
-  ipcMain.on('hud:dismiss', () => {});
-  ipcMain.on('hud:reveal', () => {});
+  ipcMain.on('hud:action', () => {});
 
   const makeWin = async (p) => {
     payload = p;
@@ -423,32 +422,45 @@ function assert(cond, label) {
       /Thmanyah Sans/.test(hudFont.family) && hudFont.loaded,
     `خط ثمانية مطبّق على الـ HUD (${JSON.stringify(hudFont)})`
   );
-  hudWin.webContents.send('hud:state', {
-    status: 'downloading', title: 'جارٍ التحويل (2 من 3)', sub: 'MP3', detail: 'a.mp4', percent: 40, escHint: 'مرتين للإلغاء',
-  });
+  const showCards = (...cards) => hudWin.webContents.send('hud:state', { cards: cards.map((c, i) => ({ key: `k${i}`, ...c })) });
+  showCards({ status: 'downloading', title: 'جارٍ التحويل (2 من 3)', sub: 'MP3', detail: 'a.mp4', percent: 40, escHint: 'مرتين للإلغاء' });
   await sleep(150);
   const hudJob = await hudWin.webContents.executeJavaScript(`(() => ({
-    title: document.getElementById('hudTitle').textContent,
-    esc: document.getElementById('hudEsc').textContent,
-    percent: document.getElementById('hudPercent').textContent,
+    title: document.querySelector('.hud-title').textContent,
+    esc: document.querySelector('.hud-esc').textContent,
+    percent: document.querySelector('.hud-percent').textContent,
   }))()`);
   assert(/2 من 3/.test(hudJob.title) && /Esc مرتين للإلغاء/.test(hudJob.esc) && hudJob.percent === '40%',
     `تقدّم التحويل على الشريط العلوي (${JSON.stringify(hudJob)})`);
   // زر الإلغاء: للتنزيل بس، ولما يختفي تحت الماوس بيرجع الشريط شفاف للنقرات
   const hudCalls = [];
-  for (const channel of ['hud:over-button', 'hud:cancel']) hudWin.webContents.ipc.on(channel, (_e, value) => hudCalls.push(value === undefined ? 'cancel' : value));
-  const hudCancel = (code = '') => hudWin.webContents.executeJavaScript(`(() => { const b = document.getElementById('hudCancel'); ${code}; return b.hidden; })()`);
+  for (const channel of ['hud:over-button', 'hud:cancel', 'hud:action']) hudWin.webContents.ipc.on(channel, (_e, ...values) => hudCalls.push(values.join(':')));
+  const hudCancel = (code = '') => hudWin.webContents.executeJavaScript(`(() => { const b = document.querySelector('.hud-cancel'); ${code}; return b.hidden; })()`);
   const noCancel = await hudCancel();
   const running = { status: 'downloading', title: 'جارٍ تنزيل الفيديو…', detail: '3.4 MB/s', percent: 40, canCancel: true };
-  hudWin.webContents.send('hud:state', running);
+  showCards(running);
   await sleep(100);
   const shown = !(await hudCancel(`b.dispatchEvent(new MouseEvent('mouseenter')); b.click()`));
   await sleep(100);
-  assert(noCancel && !shown && hudCalls.join() === 'true,false,cancel', `زر الإلغاء للتنزيل بس، وبينكبس مرة وحدة (${hudCalls})`);
-  hudWin.webContents.send('hud:state', { status: 'error', title: 'تعذّر تنزيل الفيديو', detail: 'سبب طويل '.repeat(12), wrap: true });
+  assert(noCancel && !shown && hudCalls.join() === 'true,false,k0', `زر الإلغاء للتنزيل بس، وبينكبس مرة وحدة (${hudCalls})`);
+  showCards({ status: 'error', title: 'تعذّر تنزيل الفيديو', detail: 'سبب طويل '.repeat(12), wrap: true });
   await sleep(100);
-  const lines = await hudWin.webContents.executeJavaScript(`Math.round(document.getElementById('hudDetail').offsetHeight / parseFloat(getComputedStyle(document.getElementById('hudDetail')).lineHeight))`);
+  const lines = await hudWin.webContents.executeJavaScript(`Math.round(document.querySelector('.hud-detail').offsetHeight / parseFloat(getComputedStyle(document.querySelector('.hud-detail')).lineHeight))`);
   assert(lines >= 2, `سبب الفشل بيلف على أكتر من سطر (${lines})`);
+  // كذا تنزيل: بطاقة لكل واحد، والزر بيبعت مفتاح بطاقته هو
+  hudCalls.length = 0;
+  const waits = { status: 'queued', title: 'فيديو', detail: 'بالانتظار', canCancel: true, esc: false };
+  showCards(running, waits, { status: 'done', title: 'تم تنزيل الفيديو', detail: 'a.mp4', actions: [{ id: 'file', label: 'فتح الملف' }, { id: 'folder', label: 'فتح المجلد' }] }, waits, waits, waits);
+  await sleep(150);
+  const many = await hudWin.webContents.executeJavaScript(`(() => {
+    const all = [...document.querySelectorAll('.island')];
+    all[1].querySelector('.hud-cancel').click();
+    for (const b of all[2].querySelectorAll('.hud-action')) b.click();
+    return { cards: all.length, more: document.getElementById('hudMore').textContent, esc: all.map((c) => !c.querySelector('.hud-esc').hidden).join(), labels: all[2].querySelector('.hud-actions').innerText };
+  })()`);
+  await sleep(100);
+  assert(many.cards === 4 && /^و2 /.test(many.more) && many.esc === 'true,false,false,false', `بطاقة لكل تنزيل، والزيادة بسطر (${JSON.stringify(many)})`);
+  assert(/فتح الملف/.test(many.labels) && /فتح المجلد/.test(many.labels) && hudCalls.join() === 'k1,k2:file,k2:folder', `كل زر لبطاقته (${hudCalls})`);
   hudWin.destroy();
 
   console.log('LOGS', JSON.stringify(logs));

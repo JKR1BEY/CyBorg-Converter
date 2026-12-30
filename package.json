@@ -1,7 +1,7 @@
 {
   "name": "tasweeq-converter",
   "productName": "محوّل الملفات",
-  "version": "0.3.20",
+  "version": "0.3.21",
   "description": "محوّل ملفات محلي لويندوز — صور و PDF ووورد وZIP/RAR وصوت",
   "main": "src/main.js",
   "author": "Muaz",
@@ -28,6 +28,9 @@
     "test:docx": "electron test/docx-pdf.js",
     "test:download": "node test/download.test.js",
     "test:videojob": "node test/videojob.test.js",
+    "test:corefive": "node test/corefive.test.js",
+    "test:sites": "node test/sites.test.js",
+    "test:downloadjobs": "node test/downloadjobs.test.js",
     "test:netguard": "node test/netguard.test.js",
     "test:ytdlpupdate": "node test/ytdlpupdate.test.js",
     "test:capture": "node test/capture.test.js",

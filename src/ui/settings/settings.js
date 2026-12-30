@@ -459,31 +459,6 @@ const heightObserver = new ResizeObserver(syncHeight);
 heightObserver.observe(document.getElementById('scrollBody'));
 heightObserver.observe(document.getElementById('foot'));
 
-/* ------------------------- فيديوهات بدها تسجيل دخول ------------------------ */
-
-const cookiesBrowser = document.getElementById('cookiesBrowser');
-const cookiesHint = document.getElementById('cookiesHint');
-
-function refreshCookiesHint() {
-  const { value, selectedOptions } = cookiesBrowser;
-  cookiesHint.textContent =
-    { '': 'إذا الفيديو بينشاف بحسابك بس، اختار المتصفح اللي مسجّل دخولك فيه. الأضمن Firefox.', firefox: 'تسجيل الدخول بينقرأ وقت التنزيل بس، وما بينحفظ ولا بيروح لغير الموقع نفسه.' }[value] ||
-    `${selectedOptions[0].textContent} غالباً بيمنع البرامج تقرأ تسجيل الدخول. إذا ما زبط، استعمل Firefox.`;
-}
-
-function loadBrowsers(browsers, chosen) {
-  cookiesBrowser.length = 1; // «مطفي» بتضل
-  for (const { id, label } of browsers) cookiesBrowser.add(new Option(label, id));
-  cookiesBrowser.value = chosen;
-  if (cookiesBrowser.selectedIndex < 0) cookiesBrowser.value = ''; // المتصفح انشال من الجهاز
-  refreshCookiesHint();
-}
-
-cookiesBrowser.addEventListener('change', () => {
-  refreshCookiesHint();
-  syncDirty();
-});
-
 /* ------------------------------- الاختصارات ------------------------------ */
 
 function fallbackLabel(value) {
@@ -541,7 +516,7 @@ function normalizeShortcuts(value) {
 
 /** العملية الرئيسية بتسأل قبل إعادة التشغيل إذا في تغييرات ما انحفظت (الترتيب بينحفظ لحاله) */
 function currentState() {
-  return JSON.stringify([[...enabled].sort(), shortcuts.convert, shortcuts.download, cookiesBrowser.value]);
+  return JSON.stringify([[...enabled].sort(), shortcuts.convert, shortcuts.download]);
 }
 
 function syncDirty() {
@@ -1045,7 +1020,6 @@ async function init(options = {}) {
     defaultOrder = (data && data.defaultOrder) || formats.map((f) => f.id);
     enabled = new Set((data && data.enabled) || []);
     shortcuts = normalizeShortcuts(data && data.shortcuts);
-    loadBrowsers((data && data.browsers) || [], (data && data.cookiesBrowser) || '');
     savedState = currentState();
     recordingAction = null;
     heldModifiers.clear();
@@ -1093,7 +1067,7 @@ saveBtn.addEventListener('click', async () => {
   saveBtn.classList.add('is-saving');
   saveBtn.setAttribute('aria-busy', 'true');
   try {
-    const payload = { formats: ids, order: formats.map((f) => f.id), shortcuts: { ...shortcuts }, cookiesBrowser: cookiesBrowser.value };
+    const payload = { formats: ids, order: formats.map((f) => f.id), shortcuts: { ...shortcuts } };
     const res = window.api.saveSettings
       ? await window.api.saveSettings(payload)
       : await window.api.saveWheelFormats(ids);

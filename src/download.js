@@ -352,18 +352,16 @@ class DownloadSession {
    * @param {import('./netguard').NetGuard} o.guard
    * @param {{ exe: string, version: string, update: Function, older: Function, broken: Function, worked: Function }} o.tools YtdlpUpdater.tools()
    * @param {string} o.tempRoot مجلد ضمن بيانات المستخدم
-   * @param {string} [o.browser] المتصفح المختار لتسجيل الدخول، فاضي = الخيار مطفي
    * @param {(url: string) => Promise<object>} [o.capture] المرحلة الرابعة
    * @param {AbortSignal} [o.signal]
    * @param {(stage: string) => void} [o.onStage]
    * @param {(event: string, data: object) => void} [o.log]
    * @param {number} [o.offlineWaitMs] قديش منستنى الإنترنت يرجع بنص التنزيل
    */
-  constructor({ guard, tools, tempRoot, browser = '', capture = null, signal = null, onStage = () => {}, log = () => {}, offlineWaitMs = 60000 }) {
-    Object.assign(this, { guard, tools, browser, capture, onStage, log, offlineWaitMs });
+  constructor({ guard, tools, tempRoot, capture = null, signal = null, onStage = () => {}, log = () => {}, offlineWaitMs = 60000 }) {
+    Object.assign(this, { guard, tools, capture, onStage, log, offlineWaitMs });
     this.closing = new AbortController(); // صور القائمة ممكن تكون لسا عم تيجي لما نخلص
     this.signal = signal ? AbortSignal.any([signal, this.closing.signal]) : this.closing.signal;
-    this.cookies = ''; // المتصفح، بس بعد ما الموقع يطلب تسجيل دخول
     this.tempDir = path.join(tempRoot, crypto.randomUUID());
   }
 
@@ -386,7 +384,7 @@ class DownloadSession {
     const internal = guard.internalHits;
     guard.lastFailure = null;
     const all = [
-      ...commonArgs({ proxy: guard.url, cookies: this.cookies, headers }),
+      ...commonArgs({ proxy: guard.url, headers }),
       '--cache-dir', path.join(this.tempDir, 'cache'),
       ...args,
     ];
@@ -500,12 +498,6 @@ class DownloadSession {
     try {
       return await this.extract(url);
     } catch (err) {
-      const wantsLogin = err.code === 'login' || (err.code === 'blocked' && /sign in|--cookies/i.test(err.detail));
-      if (wantsLogin && this.browser && !this.cookies) {
-        this.cookies = this.browser;
-        this.onStage('login');
-        return this.fromSite(url);
-      }
       if (err.engineFault && (await this.otherTool())) return this.fromSite(url);
       throw err;
     }

@@ -5,8 +5,10 @@
  * اختيار الإصدار وتحديثه بـ ytdlpupdate.js.
  */
 
+const crypto = require('crypto');
+const fs = require('fs');
 const path = require('path');
-const { spawn } = require('child_process');
+const { execFile, spawn } = require('child_process');
 
 /** النسخة المرفقة مع البرنامج */
 const BUNDLED_EXE = path.join(__dirname, '..', 'assets', 'bin', 'yt-dlp', 'yt-dlp.exe');
@@ -19,7 +21,7 @@ function jsRuntimeArgs() {
   return ['--no-js-runtimes', '--js-runtimes', `node:${process.execPath}`];
 }
 
-/** tempDir: مجلد خاص بالتشغيلة وبينمسح بعدها — فيه نسخة yt-dlp المؤقتة من cookies المتصفح */
+/** tempDir: مجلد خاص بالتشغيلة وبينمسح بعدها */
 function ytdlpEnv(tempDir) {
   const env = { ...process.env, ELECTRON_RUN_AS_NODE: '1' };
   if (tempDir) Object.assign(env, { TEMP: tempDir, TMP: tempDir });
@@ -28,15 +30,52 @@ function ytdlpEnv(tempDir) {
   return env;
 }
 
+const isAscii = (text) => /^[\x20-\x7e]*$/.test(text);
+
+/** الاسم القصير لويندوز (8.3) لنفس الملف أو المجلد. القرص ممكن يكون بدون أسماء قصيرة، فبيرجع المسار الأصلي */
+function shortPath(target) {
+  return new Promise((resolve) => {
+    // المسار بمتغيّر بيئة، حتى ما ينفهم أي رمز فيه كأمر
+    const options = { windowsHide: true, windowsVerbatimArguments: true, timeout: 5000, env: { ...process.env, FC_LONG: target } };
+    execFile(process.env.ComSpec || 'cmd.exe', ['/d /v:off /c for %I in ("%FC_LONG%") do @echo %~sI'], options, (err, stdout) => {
+      const short = String(stdout).trim();
+      resolve(!err && isAscii(short) && fs.existsSync(short) ? short : target);
+    });
+  });
+}
+
+/**
+ * curl جوّا yt-dlp (بيستعمله Instagram و TikTok) ما بيقدر يفتح ملف الشهادات تبعه إذا مسار الأداة فيه
+ * حروف غير لاتينية، متل اسم مستخدم عربي. فمنشغّل نفس الملف من مساره القصير، وإذا القرص ما فيه
+ * أسماء قصيرة فمن وصلة لمجلد الأداة جوّا مجلد التشغيلة. المسار العادي ما بيتغيّر عليه شي.
+ */
+async function launchPath(exe, tempDir, toShort = shortPath) {
+  if (isAscii(exe)) return exe;
+  const short = await toShort(exe);
+  if (isAscii(short) || !tempDir) return short;
+  try {
+    const base = isAscii(tempDir) ? tempDir : await toShort(tempDir);
+    if (!isAscii(base)) return exe;
+    const dir = path.dirname(exe);
+    // اسم لكل نسخة من الأداة، لأنها ممكن تتحدّث بنص التشغيلة
+    const link = path.join(base, `tool-${crypto.createHash('sha1').update(dir).digest('hex').slice(0, 8)}`);
+    await fs.promises.symlink(dir, link, 'junction').catch((err) => {
+      if (err.code !== 'EEXIST') throw err; // موجودة من أمر سابق بنفس التشغيلة
+    });
+    return path.join(link, path.basename(exe));
+  } catch (_) {
+    return exe; // باقي المواقع بتشتغل منه
+  }
+}
+
 /**
  * الخيارات المشتركة لكل تشغيلة: بدون إعدادات أو إضافات yt-dlp تبعت المستخدم،
  * وكل الاتصالات عبر وسيط الفحص (netguard).
  */
-function commonArgs({ proxy, cookies, headers = {} }) {
+function commonArgs({ proxy, headers = {} }) {
   // بدون utf-8 بيطبع بترميز ويندوز وبيحذف أي حرف عربي، حتى من مسار الملف
   const args = ['--ignore-config', '--no-plugin-dirs', '--encoding', 'utf-8', '--color', 'never', ...jsRuntimeArgs()];
   if (proxy) args.push('--proxy', proxy);
-  if (cookies) args.push('--cookies-from-browser', cookies);
   for (const [name, value] of Object.entries(headers)) args.push('--add-headers', `${name}:${value}`);
   return args;
 }
@@ -75,7 +114,8 @@ function killProcessTree(child) {
  * الإلغاء بيرجّع cancelError بعد ما العملية تسكّر فعلاً (أو بعد 7 ثواني كحد أقصى)،
  * وفشل التشغيل نفسه بيرجّع خطأ فيه spawnFailed.
  */
-function runTool(exe, args, { input, cwd, tempDir, signal, timeoutMs = 0, onLine } = {}) {
+async function runTool(exe, args, { input, cwd, tempDir, signal, timeoutMs = 0, onLine } = {}) {
+  const file = await launchPath(exe, tempDir);
   return new Promise((resolve, reject) => {
     if (signal && signal.aborted) {
       reject(cancelError());
@@ -84,7 +124,7 @@ function runTool(exe, args, { input, cwd, tempDir, signal, timeoutMs = 0, onLine
     let child;
     const spawnFailed = (err) => reject(Object.assign(err, { spawnFailed: true }));
     try {
-      child = spawn(exe, args, { windowsHide: true, cwd, env: ytdlpEnv(tempDir) });
+      child = spawn(file, args, { windowsHide: true, cwd, env: ytdlpEnv(tempDir) });
     } catch (err) {
       spawnFailed(err);
       return;
@@ -159,5 +199,6 @@ module.exports = {
   commonArgs,
   asciiJson,
   cancelError,
+  launchPath,
   runTool,
 };

@@ -8,7 +8,6 @@ const { spawnSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { DatabaseSync } = require('node:sqlite');
 
 const {
   DOWNLOAD_TARGETS, DownloadSession, downloadArgs, downloadTarget, extractUrl, formatEta, formatSpeed, hostOf, progressReader,
@@ -61,10 +60,9 @@ function targetsTest() {
     assert.ok(value(args, '-o') === 'media.%(ext)s' && args.includes(`home:${staging}`) && args.includes(`temp:${staging}`));
     assert.ok(args.includes('--no-playlist') && args.includes('--abort-on-unavailable-fragments'));
   }
-  const common = commonArgs({ proxy: 'http://127.0.0.1:1', cookies: '' });
+  const common = commonArgs({ proxy: 'http://127.0.0.1:1' });
   assert.ok(common.includes('--ignore-config') && common.includes('--no-plugin-dirs') && value(common, '--proxy') === 'http://127.0.0.1:1');
-  assert.ok(!common.includes('--cookies-from-browser'), 'خيار تسجيل الدخول مطفي');
-  assert.strictEqual(value(commonArgs({ cookies: 'firefox' }), '--cookies-from-browser'), 'firefox');
+  assert.ok(!common.includes('--cookies-from-browser'), 'ما منقرأ cookies المتصفح أبداً');
   assert.strictEqual(asciiJson({ a: 'عربي 🎬' }), '{"a":"\\u0639\\u0631\\u0628\\u064a \\ud83c\\udfac"}');
   ok('الخيارات الستة نفسها، والأوامر معزولة عن إعدادات المستخدم');
 }
@@ -150,14 +148,12 @@ const REASONS = [
   ['path', 'File name too long'],
   ['no-audio', 'Postprocessing: WARNING: unable to obtain file audio codec with ffprobe'],
   ['no-video', '[generic] x: No video formats found!; please report this issue on'],
-  ['cookies-protected', 'Failed to decrypt with DPAPI. See  https://github.com/yt-dlp/yt-dlp/issues/10927  for more info'],
-  ['cookies-locked', 'Could not copy Chrome cookie database. See  https://github.com/yt-dlp/yt-dlp/issues/7271  for more info'],
 ];
 
 async function reasonsTest() {
   for (const [code, text] of REASONS) assert.strictEqual(classify(`WARNING: x\nERROR: ${text}`).code, code, text);
   // الأسباب المطلوبة كلها إلها رسالة خاصة فيها
-  const needed = { 'no-video': /ما في فيديو/, login: /تسجيل دخول/, drm: /DRM/, geo: /بلدك/, removed: /محذوف/, offline: /ما في إنترنت/, unsupported: /مش مدعوم/ };
+  const needed = { 'no-video': /ما في فيديو/, login: /^هذا الفيديو خاص ولا يمكن تحميله$/, drm: /DRM/, geo: /بلدك/, removed: /محذوف/, offline: /ما في إنترنت/, unsupported: /مش مدعوم/ };
   for (const [code, text] of Object.entries(needed)) assert.ok(text.test(MESSAGES[code]), code);
   for (const code of FINAL) assert.ok(code === 'cancelled' || MESSAGES[code], code);
   const { detail } = classify('ERROR: [x] https://site.com/v?token=SECRET: Unsupported URL: https://site.com/v?token=SECRET');
@@ -357,21 +353,6 @@ const CASES = {
       const { file } = await session.download(items[0], { outFile: path.join(out, 'expiring', 'x.mp4'), targetId: 'video', onProgress: (p) => notes.add(p.note) });
       assert.ok(fs.existsSync(file) && [...notes].some((n) => /نجدّد/.test(n || '')));
     }),
-  'تسجيل دخول من المتصفح: للموقع نفسه بس، وبدون أي أثر': async () => {
-    const link = `${site.url}/members?cdn=${encodeURIComponent(cdn.url.replace('127.0.0.1', 'localhost'))}`;
-    await withSession({ browser: 'firefox' }, async (session, { stages, logs }) => {
-      const { items } = await session.find(link);
-      const { file } = await session.download(items[0], { outFile: path.join(out, 'members', 'x.mp4'), targetId: 'video' });
-      assert.ok(fs.existsSync(file) && stages.includes('login') && items[0].title === 'للأعضاء');
-      const files = fs.readdirSync(tempRoot, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => path.join(e.parentPath, e.name));
-      for (const name of files) assert.ok(!fs.readFileSync(name).includes('secret-42'), `cookie محفوظة: ${name}`);
-      assert.ok(!logs.join().includes('secret-42'));
-    });
-    const sent = (server, test) => server.hits.filter((h) => test(h) && /secret-42/.test(h.headers.cookie || '')).length;
-    assert.ok(sent(site, (h) => h.path === '/members') > 0);
-    assert.strictEqual(sent(cdn, () => true), 0, 'cookie راحت لموقع تاني');
-    assert.strictEqual(sent(site, (h) => h.path !== '/members'), 0, 'cookie انبعتت بدون ما الموقع يطلب تسجيل دخول');
-  },
   'الإلغاء سريع وما بيترك شي، والملفات القديمة ما بتنلمس': () => {
     const controller = new AbortController();
     const dir = path.join(out, 'cancel');
@@ -458,18 +439,6 @@ const CASES = {
   },
 };
 
-/** ملف Firefox وهمي فيه تسجيل دخول واحد. متصفح المستخدم الحقيقي ما بينقرأ */
-function fakeFirefox() {
-  process.env.APPDATA = path.join(root, 'appdata');
-  process.env.LOCALAPPDATA = process.env.APPDATA;
-  const profile = path.join(process.env.APPDATA, 'Mozilla', 'Firefox', 'Profiles', 'x.default');
-  fs.mkdirSync(profile, { recursive: true });
-  const db = new DatabaseSync(path.join(profile, 'cookies.sqlite'));
-  db.exec('CREATE TABLE moz_cookies (host TEXT, name TEXT, value TEXT, path TEXT, expiry INTEGER, isSecure INTEGER)');
-  db.exec("INSERT INTO moz_cookies VALUES ('127.0.0.1', 'session', 'secret-42', '/', 4102444800, 0)");
-  db.close();
-}
-
 (async () => {
   linkTest();
   targetsTest();
@@ -478,7 +447,6 @@ function fakeFirefox() {
   await reasonsTest();
   scanTest();
 
-  fakeFirefox();
   const files = await makeFiles(path.join(root, 'files'));
   site = await serve(files);
   cdn = await serve(files);

@@ -8,6 +8,15 @@ const HUD_WINDOW = {
   height: 112,
   gap: 8,
 };
+/** أكتر من هيك بيبين كسطر «و2 غيرهم» (نفس الرقم بـ ui/hud/hud.js) */
+const MAX_CARDS = 4;
+
+/** ارتفاع النافذة حسب البطاقات. وحدة = 112 متل ما هو من زمان */
+function hudHeight(cards) {
+  const shown = cards.slice(0, MAX_CARDS);
+  const total = shown.reduce((sum, card) => sum + (card.wrap ? 104 : 66), 0) + (cards.length > MAX_CARDS ? 30 : 0);
+  return Math.max(HUD_WINDOW.height, total + 26);
+}
 
 function toFinite(value, fallback = 0) {
   const n = Number(value);
@@ -62,5 +71,6 @@ module.exports = {
   HUD_WINDOW,
   computeHudBounds,
   clampPercent,
+  hudHeight,
   formatDownloadDetail,
 };

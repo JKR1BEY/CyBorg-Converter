@@ -25,13 +25,15 @@ body {
   height: 100%;
   padding: 6px 14px 18px;
   display: flex;
-  justify-content: center;
-  align-items: flex-start;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
   pointer-events: none;
 }
 
 .island {
   position: relative;
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -124,6 +126,38 @@ body {
 .island[data-status="downloading"] .lead-spinner {
   opacity: 1;
   animation: hudSpin 0.85s linear infinite;
+}
+
+/* صورة الفيديو بدل الشعار */
+.lead-thumb {
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  object-fit: cover;
+}
+.island[data-thumb="1"] .lead {
+  width: 48px;
+  height: 32px;
+  border-radius: 9px;
+}
+.island[data-thumb="1"] .lead-brand {
+  display: none;
+}
+.island[data-thumb="1"] .lead-spinner {
+  inset: auto;
+  width: 18px;
+  height: 18px;
+  filter: drop-shadow(0 0 2px rgba(0, 0, 0, 0.9));
+}
+.island[data-status="done"] .lead-thumb,
+.island[data-status="error"] .lead-thumb {
+  position: absolute;
+  inset: 0;
+  opacity: 0.4;
+}
+.island[data-status="done"] .lead-icon,
+.island[data-status="error"] .lead-icon {
+  z-index: 1;
 }
 
 .lead-icon {
@@ -285,6 +319,41 @@ body {
   border-color: rgba(255, 128, 144, 0.65);
   color: #fff;
   background: rgba(255, 92, 112, 0.28);
+}
+
+/* ------------------------- أزرار النتيجة ------------------------- */
+
+.hud-actions {
+  flex: 0 0 auto;
+  display: flex;
+  gap: 6px;
+}
+
+.hud-action {
+  height: 28px;
+  padding: 0 11px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+  color: #f4f6ff;
+  background: rgba(255, 255, 255, 0.08);
+  font: 600 11px/1 var(--app-font, "Thmanyah Sans", "Segoe UI", "Tahoma", "Arial", sans-serif);
+  white-space: nowrap;
+  cursor: pointer;
+  pointer-events: auto;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.hud-action:hover {
+  border-color: rgba(176, 160, 255, 0.6);
+  background: rgba(132, 100, 255, 0.34);
+}
+
+.hud-more {
+  padding: 3px 12px;
+  border-radius: 999px;
+  color: rgba(226, 231, 255, 0.8);
+  background: rgba(14, 16, 26, 0.94);
+  font-size: 10.5px;
 }
 
 /* ------------------------- شريط التقدّم السفلي ------------------------- */

@@ -54,6 +54,7 @@ if (!process.versions.electron) {
 
 const { app, BrowserWindow, ipcMain, globalShortcut } = require('electron');
 const { DOWNLOAD_TARGETS, DownloadSession } = require('../src/download');
+const { SiteSession } = require('../src/sites/session');
 const { DownloadError } = require('../src/dlerrors');
 const updater = require('../src/updater');
 
@@ -72,6 +73,7 @@ updater.checkForUpdates = async () => ({ current: app.getVersion(), latest: app.
 let downloads = 0;
 let downloadResult = 'ok'; // ok | fail | hang
 DownloadSession.prototype.find = async () => ({ title: '', items: [{ title: 'فيديو' }], total: 1 });
+SiteSession.prototype.find = DownloadSession.prototype.find;
 DownloadSession.prototype.download = async function (_item, { outFile }) {
   downloads += 1;
   if (downloadResult === 'fail') throw new DownloadError('blocked');
@@ -183,7 +185,7 @@ const SCENARIOS = {
     await startDownload();
     assert(await until(() => downloads === 2 && usage().reservations.length === 1), 'التنزيل محجوز وهو شغّال');
     assert(await until(async () => (await card()).download === 'باقي 0 من تحميل واحد اليوم | held'), 'نقطة التنزيل الشغّال بتبيّن محجوزة');
-    ipcMain.emit('hud:cancel', {});
+    ipcMain.emit('hud:cancel', {}, 'download-2');
     assert(await until(() => events('download-cancelled') === 1) && await idle() && usage().used.download === 0, 'التنزيل الملغي رجّع الرصيد');
     assert(await until(async () => (await card()).download === 'باقي 1 من تحميل واحد اليوم | ready'), 'ورجعت نقطته ضوّت');
     downloadResult = 'ok';

@@ -178,7 +178,8 @@ function readPrefs() {
   fs.mkdirSync(USER_DATA, { recursive: true });
   fs.writeFileSync(
     path.join(USER_DATA, 'prefs.json'),
-    JSON.stringify({ wheelFormats: ['pdf', 'zip'], formatsVersion: 3, seenIntro: true }, null, 2)
+    // cookiesBrowser: إعداد قديم انحذفت ميزته
+    JSON.stringify({ wheelFormats: ['pdf', 'zip'], formatsVersion: 3, seenIntro: true, cookiesBrowser: 'firefox' }, null, 2)
   );
 
   let app1 = null;
@@ -187,6 +188,8 @@ function readPrefs() {
     app1 = await openApp();
     const chips1 = await waitChips(app1.cdp);
     assert(chips1.join(',') === 'pdf,zip', `الدولاب فيه الصيغ المختارة بس (${chips1.join(',')})`);
+
+    assert(readPrefs() && !('cookiesBrowser' in readPrefs()), 'إعداد المتصفح القديم انمسح بدون أي خطأ');
 
     const info = await app1.cdp.eval(`window.api.getWheelSettings()`);
     assert(info && info.formats.length === 10, `الواجهة بتعرف 10 صيغ (${info && info.formats.length})`);
@@ -397,15 +400,6 @@ function readPrefs() {
       `الترتيب انحفظ فوراً بـ prefs بدون زر حفظ (${prefsDuringDrag && prefsDuringDrag.wheelOrder && prefsDuringDrag.wheelOrder.slice(0,5).join(',')})`
     );
 
-    // تسجيل الدخول من المتصفح: مطفي من البداية، واسم المتصفح بس بينكتب على القرص
-    const browser = await scdp.eval(`(() => {
-      const select = document.getElementById('cookiesBrowser');
-      const first = select.value;
-      select.selectedIndex = select.length - 1;
-      select.dispatchEvent(new Event('change'));
-      return { first, picked: select.value };
-    })()`);
-
     await scdp.eval(`document.getElementById('save').click(); true`);
     const closed = await waitFor(async () => {
       const list = await targets().catch(() => []);
@@ -428,12 +422,6 @@ function readPrefs() {
       `ترتيب الصيغ انحفظ كامل (${prefs1 && prefs1.wheelOrder && prefs1.wheelOrder.slice(0, 5).join(',')})`
     );
 
-    assert(
-      browser.first === '' && prefs1 && prefs1.cookiesBrowser === browser.picked,
-      `خيار المتصفح كان مطفي، وانحفظ اسمه بس (${prefs1 && prefs1.cookiesBrowser})`
-    );
-    await app1.cdp.eval(`window.api.saveWheelFormats(${JSON.stringify({ formats: ['mp3', 'png'], order: prefs1.wheelOrder, cookiesBrowser: 'firefox --exec calc' })})`);
-    assert((await waitFor(async () => readPrefs().cookiesBrowser === '', 5000)) === true, 'اسم متصفح غريب بيرجّع الخيار مطفي');
 
     app1.cdp.close();
     try { app1.child.kill(); } catch (_) {}

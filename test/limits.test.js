@@ -291,19 +291,20 @@ async function use(service, kind, count = 1, completed = count) {
   await test('ما في طريق لتحويل أو تنزيل إلا بعد الحجز، ولا قناة IPC بتغيّر الرصيد', () => {
     const src = path.join(__dirname, '..', 'src');
     const main = fs.readFileSync(path.join(src, 'main.js'), 'utf8');
-    for (const [fn, call, reserve] of [
-      ['async function runJob(', 'await engine.convert(', "limits.reserve('convert', files.length)"],
-      ['async function runDownloadJob(', 'await runVideoJob(', "limits.reserve('download', 1)"],
+    const jobs = fs.readFileSync(path.join(src, 'downloadjobs.js'), 'utf8');
+    for (const [text, end, fn, call, reserve] of [
+      [main, '\n}', 'async function runJob(', 'await engine.convert(', "limits.reserve('convert', files.length)"],
+      [jobs, '\n  }\n', '  async start(', 'await runVideoJob(', "this.limits().reserve('download', 1)"],
     ]) {
       const name = call.slice(6);
-      assert.strictEqual(main.split(new RegExp(`\\b${name.replace('(', '\\(')}`)).length, 2, `${name} لازم تنّادى مرة وحدة`);
-      const body = main.slice(main.indexOf(fn), main.indexOf('\n}', main.indexOf(fn)));
+      assert.strictEqual(text.split(new RegExp(`\\b${name.replace('(', '\\(')}`)).length, 2, `${name} لازم تنّادى مرة وحدة`);
+      const body = text.slice(text.indexOf(fn), text.indexOf(end, text.indexOf(fn)));
       assert.ok(body.indexOf(reserve) > 0 && body.indexOf(reserve) < body.indexOf(call), fn);
       assert.ok(/reservation\.settle\((?:completed|result \? result\.files\.length : 0)\)/.test(body), fn);
     }
     for (const entry of fs.readdirSync(src, { recursive: true })) {
       const file = String(entry).replace(/\\/g, '/');
-      if (!file.endsWith('.js') || ['main.js', 'videojob.js', 'engine/index.js', 'engine/worker.js'].includes(file)) continue;
+      if (!file.endsWith('.js') || ['main.js', 'downloadjobs.js', 'videojob.js', 'engine/index.js', 'engine/worker.js'].includes(file)) continue;
       const text = fs.readFileSync(path.join(src, file), 'utf8');
       assert.ok(!/\brunVideoJob\(|new DownloadSession\(|\{[^}]*\bconvert\b[^}]*\} = require/.test(text), `${file} بيتجاوز الحدود`);
     }

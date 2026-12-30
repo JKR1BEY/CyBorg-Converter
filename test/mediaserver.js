@@ -99,9 +99,16 @@ function serve(dir) {
       '/config': () => html(page('فيديو من الإعدادات', `<div id="player"></div><script>window.conf={"src":"http:\\/\\/${req.headers.host}\\/media\\/master.m3u8"}</script>`)),
       '/variants': () => html(page('نفس الفيديو بجودتين', '<div data-low="/media/v-360.mp4" data-high="/media/v-720.mp4"></div>')),
       '/two': () => html(page('فيديوهين', '<div data-a="/media/clip.mp4"></div><div data-b="/media/v-360.mp4"></div>')),
+      // إعلان قصير قبل الفيديو الأساسي
+      '/with-ad': () => html(page('الفيديو الأساسي', '<div data-a="/media/clip.mp4"></div><div data-b="/media/long.m3u8"></div>')),
+      '/hang': () => {}, // ما بيرد أبداً
+      '/hiccup': () => (hits.filter((h) => h.path === '/hiccup').length < 2 ? req.socket.destroy() : html(page('بعد انقطاع', '<video src="/media/clip.mp4"></video>'))),
+      '/short-link': () => res.writeHead(302, { location: '/media/clip.mp4?utm_source=x' }).end(),
       '/empty': () => html(page('مقال عادي', '<p>نص بدون أي فيديو.</p><img src="/a.png">')),
       '/player': () =>
         html(page('مشغّل بيبني الرابط', '<video id="v" width="640" height="360"></video><script>setTimeout(()=>{v.src=["/me","dia/cl","ip.m","p4"].join("");v.play()},300)</script>')),
+      // المشغّل جوّا shadow DOM وبيستنى تشغيل
+      '/shadow': () => html(page('مشغّل مخفي', '<div id="h"></div><script>const v=document.createElement("video");v.preload="none";h.attachShadow({mode:"open"}).append(v);v.src=["/me","dia/cl","ip.m","p4"].join("")</script>')),
       // زر ما بينعرف إنه تشغيل، فالمستخدم لازم يكبسه. وقائمة الفيديو بتحتاج cookie من الصفحة
       '/click': () => {
         res.setHeader('set-cookie', 'pass=42; Path=/');
@@ -113,11 +120,7 @@ function serve(dir) {
       '/bin': () => file('clip.mp4', 'application/octet-stream'),
       '/doc.pdf': () => res.writeHead(200, { 'content-type': 'application/pdf' }).end(`%PDF-1.4\n${'x'.repeat(4000)}`),
       '/login-wall': () => html('ممنوع', 403),
-      // بدها تسجيل دخول، والفيديو نفسه على مضيف تاني
-      '/members': () =>
-        /session=secret-42/.test(req.headers.cookie || '')
-          ? html(page('للأعضاء', `<video src="${url.searchParams.get('cdn')}/media/clip.mp4"></video>`))
-          : html('سجّل دخولك', 401),
+      '/members': () => html('سجّل دخولك', 401),
       // رابط الملف بينتهي: expire() بتبطّل كل الروابط اللي طلعت قبل
       '/expiring': () => html(page('رابط مؤقت', `<video src="/signed/${key}/clip.mp4"></video>`)),
       '/to-internal': () => res.writeHead(302, { location: 'http://127.0.0.1:9/secret.mp4' }).end(),

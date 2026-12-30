@@ -15,8 +15,8 @@ const CHAINS = [
   ['engine', 'docx', 'matrix', 'host'],
   ['zip', 'diagscrub', 'shortcuts', 'wheelsettings', 'prefs', 'limits'],
   ['ui', 'settings'],
-  ['lifecycle', 'clipboard', 'fonts', 'videojob', 'netguard', 'ytdlpupdate'],
-  ['download'],
+  ['lifecycle', 'clipboard', 'fonts', 'videojob', 'downloadjobs', 'corefive', 'netguard', 'ytdlpupdate'],
+  ['download', 'sites'],
   ['capture', 'picker'],
   ['autoupdate', 'updater', 'drives', 'save'],
 ];

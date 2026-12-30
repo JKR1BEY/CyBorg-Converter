@@ -467,12 +467,12 @@ Write-Output 'ESC_SENT'
     await sleep(900);
     const hudInfo = hudCdp
       ? await hudCdp.eval(`(() => ({
-          visible: document.getElementById('island').classList.contains('is-visible'),
-          status: document.getElementById('island').dataset.status,
-          title: document.getElementById('hudTitle').textContent,
-          fillWidth: document.getElementById('hudFill').style.width,
-          percent: document.getElementById('hudPercent').textContent,
-          detail: document.getElementById('hudDetail').textContent,
+          visible: document.querySelector('.island').classList.contains('is-visible'),
+          status: document.querySelector('.island').dataset.status,
+          title: document.querySelector('.hud-title').textContent,
+          fillWidth: document.querySelector('.hud-fill').style.width,
+          percent: document.querySelector('.hud-percent').textContent,
+          detail: document.querySelector('.hud-detail').textContent,
         }))()`)
       : null;
     assert(
@@ -483,9 +483,9 @@ Write-Output 'ESC_SENT'
       const livePercent = await waitForHudEval(
         hudCdp,
         `(() => ({
-          percent: document.getElementById('hudPercent').textContent,
-          fill: document.getElementById('hudFill').style.width,
-          detail: document.getElementById('hudDetail').textContent,
+          percent: document.querySelector('.hud-percent').textContent,
+          fill: document.querySelector('.hud-fill').style.width,
+          detail: document.querySelector('.hud-detail').textContent,
         }))()`,
         (v) => v && /^[1-9]\d*%$/.test(String(v.percent || '')) && Number.parseFloat(v.fill) > 0,
         12000

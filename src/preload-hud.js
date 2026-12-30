@@ -2,7 +2,7 @@
 
 const { contextBridge, ipcRenderer } = require('electron');
 
-/* واجهة الـ HUD (Dynamic Island) المعزولة — شفافة للنقرات إلا زر الإلغاء. */
+/* واجهة الـ HUD (Dynamic Island) المعزولة — شفافة للنقرات إلا أزرار البطاقات. */
 contextBridge.exposeInMainWorld('hud', {
   ready() {
     return ipcRenderer.invoke('hud:ready');
@@ -12,17 +12,14 @@ contextBridge.exposeInMainWorld('hud', {
       if (typeof cb === 'function') cb(state);
     });
   },
-  cancel() {
-    ipcRenderer.send('hud:cancel');
+  cancel(key) {
+    ipcRenderer.send('hud:cancel', key);
+  },
+  action(key, id) {
+    ipcRenderer.send('hud:action', key, id);
   },
   overButton(over) {
     ipcRenderer.send('hud:over-button', over);
-  },
-  dismiss() {
-    ipcRenderer.send('hud:dismiss');
-  },
-  reveal(filePath) {
-    ipcRenderer.send('hud:reveal', filePath || '');
   },
   getFontConfig() {
     return ipcRenderer.invoke('app:font-config');

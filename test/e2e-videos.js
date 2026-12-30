@@ -1,7 +1,7 @@
 'use strict';
 
 /* التنزيل على البرنامج الحقيقي من موقع على نفس الجهاز: الدولاب، قائمة الاختيار، زر الإلغاء، رسائل الفشل،
-   النافذة المعزولة، خيار تسجيل الدخول، والإغلاق بنص التنزيل. بدون ماوس حقيقي ولا إنترنت.
+   النافذة المعزولة، والإغلاق بنص التنزيل. بدون ماوس حقيقي ولا إنترنت.
    التشغيل: npm run test:e2e:videos     (SHOTS=مجلد لحفظ لقطات) */
 
 const fs = require('fs');
@@ -46,6 +46,7 @@ if (!process.versions.electron) {
     const runs = {
       pick: async () => report('pick', await run('pick')),
       cancel: async () => report('cancel', await run('cancel')),
+      queue: async () => report('queue', await run('queue')),
       errors: async () => report('errors', await run('errors')),
       // إطفاء البرنامج بنص التنزيل، وبعدها تشغيله من جديد بنفس الإعدادات
       quit: async () => {
@@ -66,7 +67,7 @@ if (!process.versions.electron) {
   return;
 }
 
-const { app, BrowserWindow, globalShortcut, ipcMain, session } = require('electron');
+const { app, BrowserWindow, globalShortcut, ipcMain, session, shell } = require('electron');
 const { SCENARIO, SITE, VIDEOS, SHOTS } = process.env;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let failures = 0;
@@ -108,9 +109,12 @@ async function until(fn, ms = 30000) {
   }
   return null;
 }
-const hud = () => js('hud', `(() => { const t = (id) => document.getElementById(id); return { status: t('island').dataset.status, title: t('hudTitle').textContent, detail: t('hudDetail').textContent,
-  percent: t('hudPercent').textContent, cancel: !t('hudCancel').hidden, box: JSON.parse(JSON.stringify(t('hudCancel').getBoundingClientRect())),
-  cut: t('hudDetail').scrollHeight > t('hudDetail').clientHeight + 1 }; })()`);
+/** كل البطاقات بالترتيب، و hud() آخر وحدة */
+const cards = () => js('hud', `[...document.querySelectorAll('.island')].map((c) => { const t = (name) => c.querySelector('.' + name); return { status: c.dataset.status, title: t('hud-title').textContent, sub: t('hud-sub').textContent, detail: t('hud-detail').textContent,
+  percent: t('hud-percent').textContent, fill: parseFloat(t('hud-fill').style.width), thumb: t('lead-thumb').hidden ? 0 : t('lead-thumb').naturalWidth, actions: [...c.querySelectorAll('.hud-action')].map((b) => b.textContent).join(),
+  cancel: !t('hud-cancel').hidden, box: JSON.parse(JSON.stringify(t('hud-cancel').getBoundingClientRect())),
+  cut: t('hud-detail').scrollHeight > t('hud-detail').clientHeight + 1 }; })`);
+const hud = async () => (await cards()).pop();
 async function shot(name, file) {
   if (!SHOTS) return;
   await sleep(400);
@@ -118,8 +122,8 @@ async function shot(name, file) {
   fs.writeFileSync(path.join(SHOTS, `${file}.png`), (await windowOf(name).webContents.capturePage()).toPNG());
 }
 /** نسخ الرابط ← الاختصار ← الدولاب ← الجودة */
-async function start(link, targetId = 'video1080') {
-  await until(() => !count('download') || log().filter((e) => /^download-(?:done|error|cancel|cancelled)$/.test(e.event)).length >= count('download'));
+async function start(link, targetId = 'video1080', { wait = true } = {}) {
+  if (wait) await until(() => log().filter((e) => /^download-(?:done|error|cancel|cancelled)$/.test(e.event)).length >= count('download'));
   await sleep(150);
   copied = `شوف هاد ${link}`;
   await [...hotkeys].find(([accel]) => /Shift\+V$/.test(accel))[1]();
@@ -135,12 +139,12 @@ const SCENARIOS = {
     assert(await until(() => count('download-done') === 1), 'صفحة فيها فيديو مضمّن نزلت');
     assert(saved().join() === 'صفحة فيها فيديو.mp4', `الاسم من عنوان الصفحة (${saved()})`);
     const done = await hud();
-    assert(done.status === 'done' && done.title === 'تم تنزيل الفيديو' && !done.cancel, `نتيجة الشريط (${JSON.stringify(done)})`);
+    assert(done.status === 'done' && done.title === 'تم تنزيل الفيديو' && !done.cancel && done.actions === 'فتح الملف,فتح المجلد', `نتيجة الشريط (${JSON.stringify(done)})`);
 
     // أكتر من فيديو
     await start(`${SITE}/two`);
     const picker = await until(() => windowOf('picker'));
-    assert(!!picker && !windowOf('hud').isVisible(), 'فيديوهين بالصفحة: طلعت القائمة والشريط اختفى');
+    assert(!!picker && (await cards()).every((c) => c.status === 'done'), 'فيديوهين بالصفحة: طلعت القائمة وبطاقتها اختفت');
     const rows = await until(() => js('picker', `(() => { const r = [...document.querySelectorAll('.video')].map((e) => [e.querySelector('.name').textContent, e.querySelector('.time').textContent, e.querySelector('img').naturalWidth > 100]); return r.length === 2 && r.every((x) => x[2]) && r; })()`), 15000);
     assert(JSON.stringify(rows) === '[["فيديوهين 1","0:02",true],["فيديوهين 2","0:02",true]]', `كل فيديو بصورته ومدته (${JSON.stringify(rows)})`);
     await shot('picker', 'picker');
@@ -176,11 +180,63 @@ const SCENARIOS = {
     assert(passThrough[passThrough.length - 1] === true && !windowOf('hud').isVisible() && !saved().length, `الشريط اختفى وما ضل ملف (${saved()})`);
   },
 
+  async queue() {
+    // البطاقة مع اللصق، قبل اختيار الجودة. وإذا الدولاب تسكّر بتروح
+    copied = `${SITE}/embed`;
+    await [...hotkeys].find(([accel]) => /Shift\+V$/.test(accel))[1]();
+    const early = await until(async () => { const c = await hud(); return c && c.title === 'صفحة فيها فيديو' && c; });
+    assert(early && early.status === 'preparing' && count('download') === 0, `العنوان بيّن قبل اختيار الجودة (${JSON.stringify(early)})`);
+    ipcMain.emit('overlay:cancel', {});
+    assert(await until(() => !windowOf('hud').isVisible(), 3000), 'تسكّر الدولاب بدون اختيار: البطاقة راحت');
+
+    for (let i = 0; i < 3; i += 1) await start(`${SITE}/media/slow.mp4?n=${i}`, 'video1080', { wait: false });
+    const states = async () => (await cards()).map((c) => c.status).join();
+    assert(await until(async () => (await states()) === 'downloading,downloading,queued', 15000), `اتنين مع بعض والتالت بالدور (${await states()})`);
+    await until(async () => (await cards()).slice(0, 2).every((c) => c.percent));
+    await shot('hud', 'hud-queue');
+    assert(windowOf('hud').getBounds().height > 112, `الشريط كبر حتى يوسعهم (${windowOf('hud').getBounds().height})`);
+    // زر إلغاء البطاقة التانية بيلغيها هي بس
+    const [, second] = await cards();
+    mouse('mouseMove', second.box);
+    await until(() => passThrough[passThrough.length - 1] === false, 3000);
+    mouse('mouseDown', second.box, { button: 'left', clickCount: 1 });
+    mouse('mouseUp', second.box, { button: 'left', clickCount: 1 });
+    assert(await until(() => count('download-cancelled') === 1, 8000) && await until(async () => (await states()) === 'downloading,downloading'), `انلغت التانية بس، والتالتة بلّشت (${await states()})`);
+    assert(saved().length === 2, `ملفات مؤقتة للاتنين الشغّالين بس (${saved().length})`);
+    // النسبة ما بترجع لورا
+    let last = 0;
+    let back = false;
+    for (let i = 0; i < 20; i += 1) {
+      const [{ fill }] = await cards();
+      if (fill < last) back = true;
+      last = fill;
+      await sleep(80);
+    }
+    assert(!back && last > 0, `النسبة بتزيد بس (${last}%)`);
+    require('uiohook-napi').uIOhook.emit('keydown', { keycode: 1 });
+    assert(await until(() => count('download-cancelled') === 2, 8000), 'Esc لآخر واحد');
+    ipcMain.emit('overlay:cancel', {});
+    assert(await until(() => count('download-cancelled') === 3 && !windowOf('hud').isVisible(), 8000) && !saved().length, `انلغى الكل وما ضل شي (${saved()})`);
+
+    // أزرار النتيجة
+    const opened = [];
+    shell.openPath = async (file) => (opened.push(file), '');
+    shell.showItemInFolder = (file) => opened.push(`folder:${file}`);
+    for (const [index, name] of ['file', 'folder'].entries()) {
+      await start(`${SITE}/media/clip.mp4`);
+      await until(() => count('download-done') === index + 1);
+      if (!index) await shot('hud', 'hud-done');
+      await until(() => js('hud', `document.querySelector('.hud-action[data-action="${name}"]').click(); true`));
+      await until(() => opened.length === index + 1, 3000);
+    }
+    assert(opened.join() === `${path.join(VIDEOS, 'clip.mp4')},folder:${path.join(VIDEOS, 'clip.mp4')}`, `فتح الملف وفتح المجلد (${opened})`);
+  },
+
   async errors() {
-    for (const [link, text] of [[`${SITE}/empty`, 'ما في فيديو بهالرابط.'], ['http://192.168.1.1/a.mp4', /عنوان داخلي/], [`${SITE}/members`, /بده تسجيل دخول.*الإعدادات/], [`${SITE}/media/drm.mpd`, /DRM/]]) {
+    for (const [link, text] of [[`${SITE}/empty`, 'ما في فيديو بهالرابط.'], ['http://192.168.1.1/a.mp4', /عنوان داخلي/], [`${SITE}/members`, 'هذا الفيديو خاص ولا يمكن تحميله'], [`${SITE}/media/drm.mpd`, /DRM/]]) {
       const n = count('download-error');
       await start(link);
-      await until(() => count('download-error') === n + 1);
+      await until(async () => count('download-error') === n + 1 && (await hud()).status === 'error');
       const h = await hud();
       assert(h.status === 'error' && !h.cut && (text instanceof RegExp ? text.test(h.detail) : h.detail === text), `${new URL(link).pathname}: ${h.detail}`);
       if (text === 'ما في فيديو بهالرابط.') await shot('hud', 'hud-error');
@@ -189,6 +245,7 @@ const SCENARIOS = {
     session.defaultSession.resolveProxy = async () => 'PROXY 127.0.0.1:9';
     await start('https://example.com/video');
     await until(() => count('download-error') === 5);
+    await until(async () => (await hud()).detail.startsWith('ما في إنترنت'));
     assert((await hud()).detail === 'ما في إنترنت. تأكد من الاتصال وجرّب مرة تانية.', `بلا إنترنت: ${(await hud()).detail}`);
     assert(!saved().length, 'الفاشل ما ترك شي');
   },

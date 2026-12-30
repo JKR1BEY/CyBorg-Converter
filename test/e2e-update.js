@@ -50,6 +50,7 @@ if (!process.versions.electron) {
 const { app, BrowserWindow, ipcMain, dialog, globalShortcut } = require('electron');
 const clipboard = require('../src/clipboard');
 const { DownloadSession } = require('../src/download');
+const { SiteSession } = require('../src/sites/session');
 const updater = require('../src/updater');
 
 const { SCENARIO, SHOTS, CONVERTER_USER_DATA } = process.env;
@@ -92,6 +93,7 @@ updater.applyUpdate = async () => {
 };
 let finishVideo = null;
 DownloadSession.prototype.find = async () => ({ title: '', items: [{ title: 'فيديو' }], total: 1 });
+SiteSession.prototype.find = DownloadSession.prototype.find;
 DownloadSession.prototype.download = (_item, { outFile }) => new Promise((resolve) => {
   finishVideo = () => resolve({ file: outFile, missing: 0 });
 });

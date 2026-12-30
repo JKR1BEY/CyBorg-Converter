@@ -12,7 +12,7 @@ const { ModifierTracker } = require('../src/modifiers');
 const { trackChild, killChildren } = require('../src/engine/children');
 const { FileProbe } = require('../src/fileprobe');
 const { EXPLORER_SELECTION_SCRIPT, parseSelectionOutput } = require('../src/selection');
-const { BUNDLED_EXE, jsRuntimeArgs, ytdlpEnv } = require('../src/ytdlp');
+const { BUNDLED_EXE, jsRuntimeArgs, launchPath, runTool, ytdlpEnv } = require('../src/ytdlp');
 
 async function stagingTest(root) {
   const reg = new StagingRegistry(path.join(root, 'staging.json'));
@@ -127,6 +127,41 @@ function runtimeTest() {
   assert(/JS runtimes: .*node-\d+/.test(res.stderr), 'yt-dlp ما لقى JavaScript runtime');
 }
 
+/** مسار الأداة فيه حروف عربية: بتشتغل من مسار لاتيني لنفس الملف، والمسار العادي ما بيتغيّر عليه شي */
+async function launchPathTest(root) {
+  const ascii = /^[\x20-\x7e]+$/;
+  const tool = (name) => {
+    const dir = path.join(root, name);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.copyFileSync(process.env.ComSpec, path.join(dir, 'yt-dlp.exe')); // نسخة من cmd بدل الأداة
+    return path.join(dir, 'yt-dlp.exe');
+  };
+  const never = async () => assert.fail('المسار العادي ما بيحتاج أي شغل');
+  assert.strictEqual(await launchPath('C:\\Program Files (x86)\\a\\yt-dlp.exe', root, never), 'C:\\Program Files (x86)\\a\\yt-dlp.exe');
+
+  const exe = tool('أداة & 100% (1)');
+  const temp = path.join(root, 'run');
+  fs.mkdirSync(temp);
+  const short = await launchPath(exe, temp);
+  assert(ascii.test(short) && fs.existsSync(short), short);
+
+  // قرص بدون أسماء قصيرة: وصلة بمجلد التشغيلة، ونفسها للأمر التاني
+  const same = async (p) => p;
+  const linked = await launchPath(exe, temp, same);
+  assert(ascii.test(linked) && linked.startsWith(temp) && fs.existsSync(linked), linked);
+  assert.strictEqual(await launchPath(exe, temp, same), linked);
+  assert.notStrictEqual(await launchPath(tool('أداة أحدث'), temp, same), linked, 'النسخة المحدّثة إلها وصلة لحالها');
+  assert.strictEqual(await launchPath(exe, '', same), exe);
+  assert.strictEqual(await launchPath(exe, path.join(root, 'مؤقت'), same), exe);
+
+  const { code, stdout } = await runTool(exe, ['/d', '/c', 'echo ok'], { cwd: temp, tempDir: temp });
+  assert.deepStrictEqual([code, stdout.trim()], [0, 'ok']);
+  await assert.rejects(runTool(path.join(root, 'مش موجود', 'yt-dlp.exe'), [], { cwd: temp, tempDir: temp }), { spawnFailed: true });
+
+  await fs.promises.rm(temp, { recursive: true, force: true, maxRetries: 8, retryDelay: 60 }); // متل download.js: مسح مجلد التشغيلة ما لازم يمسح الأداة نفسها
+  assert(!fs.existsSync(temp) && fs.existsSync(exe));
+}
+
 (async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'converter-lifecycle-'));
   try {
@@ -136,6 +171,7 @@ function runtimeTest() {
     await probeTest();
     selectionTest();
     runtimeTest();
+    await launchPathTest(root);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

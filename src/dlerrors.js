@@ -8,9 +8,6 @@
  */
 const RULES = [
   ['fragments', /Got error: HTTP Error 4\d\d.{0,80}Giving up/i], // جزء محذوف من الموقع، والباقي شغّال
-  ['cookies-locked', /could not copy .*cookie database/i],
-  ['cookies-protected', /failed to decrypt with DPAPI/i],
-  ['cookies-missing', /could not find .*(?:cookies|profile)|no such (?:browser|profile)/i],
   ['space', /No space left|ENOSPC|disk full|not enough space/i],
   ['denied', /Permission denied|Access is denied|Errno 13|EACCES|EPERM|unable to open for writing|unable to create directory|Read-only file system/i],
   ['path', /File name too long|Errno 36|path too long|Errno 22/i],
@@ -42,7 +39,7 @@ const MESSAGES = {
   network: 'انقطع الاتصال بالموقع. تأكد من الإنترنت وجرّب مرة تانية.',
   timeout: 'الموقع تأخر كتير بالرد. جرّب مرة تانية.',
   'no-video': 'ما في فيديو بهالرابط.',
-  login: 'الفيديو بده تسجيل دخول.',
+  login: 'هذا الفيديو خاص ولا يمكن تحميله',
   paid: 'الفيديو مدفوع أو للمشتركين بس.',
   drm: 'الفيديو محمي بـ DRM، فما بينحمّل.',
   geo: 'الفيديو مش متاح ببلدك أو من شبكتك.',
@@ -64,16 +61,13 @@ const MESSAGES = {
   path: 'مسار الحفظ طويل أو غير صالح. اختار اسم أو مجلد أقصر.',
   ffmpeg: 'صار خطأ بتجهيز الفيديو (ffmpeg). جرّب جودة تانية.',
   tool: 'أداة التنزيل (yt-dlp) ما عم تشتغل. أعد تثبيت البرنامج.',
-  'cookies-locked': 'المتصفح مفتوح وقافل على تسجيل الدخول. سكّره وجرّب، أو اختار Firefox من الإعدادات.',
-  'cookies-protected': 'هالمتصفح ما بيسمح لبرامج تانية تقرأ تسجيل الدخول. اختار Firefox من الإعدادات.',
-  'cookies-missing': 'ما لقينا تسجيل دخول بالمتصفح المختار. غيّره من الإعدادات.',
   unknown: 'ما نزل الفيديو. جرّب مرة تانية.',
 };
 
 /** أسباب ما بيفيد معها ولا مرحلة تانية */
 const FINAL = new Set([
   'cancelled', 'invalid', 'scheme', 'internal', 'offline', 'drm', 'paid', 'geo', 'removed', 'upcoming', 'live', 'not-live',
-  'piracy', 'space', 'denied', 'path', 'tool', 'cookies-locked', 'cookies-protected', 'cookies-missing',
+  'piracy', 'space', 'denied', 'path', 'tool',
 ]);
 
 /** إذا فشلت كل المراحل، منعرض السبب الأوضح بينها */
