@@ -16,3 +16,6 @@
 *.wav binary
 *.woff binary
 *.woff2 binary
+
+# أداة التنزيل بتنحفظ متل ما نزلت من مصدرها الرسمي، بايت ببايت
+assets/bin/yt-dlp/** -text

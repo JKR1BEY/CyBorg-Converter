@@ -2,7 +2,7 @@
 
 const { contextBridge, ipcRenderer } = require('electron');
 
-/* واجهة الـ HUD (Dynamic Island) المعزولة — للعرض فقط، وما بتستقبل نقرات. */
+/* واجهة الـ HUD (Dynamic Island) المعزولة — شفافة للنقرات إلا زر الإلغاء. */
 contextBridge.exposeInMainWorld('hud', {
   ready() {
     return ipcRenderer.invoke('hud:ready');
@@ -14,6 +14,9 @@ contextBridge.exposeInMainWorld('hud', {
   },
   cancel() {
     ipcRenderer.send('hud:cancel');
+  },
+  overButton(over) {
+    ipcRenderer.send('hud:over-button', over);
   },
   dismiss() {
     ipcRenderer.send('hud:dismiss');

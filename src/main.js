@@ -2,7 +2,7 @@
 
 const {
   app, BrowserWindow, ipcMain, screen, Tray, Menu, dialog, shell, nativeImage, globalShortcut,
-  powerMonitor, clipboard,
+  powerMonitor, clipboard, net, session,
 } = require('electron');
 const path = require('path');
 const fs = require('fs');
@@ -19,8 +19,15 @@ const {
 } = require('./wheelsettings');
 const { scrubDiagText } = require('./diagscrub');
 const {
-  DOWNLOAD_TARGETS, downloadTarget, extractUrl, hostOf, safeFileBase, fetchTitle, downloadVideo,
+  DOWNLOAD_TARGETS, DownloadSession, extractUrl, hostOf, safeFileBase,
 } = require('./download');
+const { DownloadError } = require('./dlerrors');
+const { NetGuard } = require('./netguard');
+const { YtdlpUpdater } = require('./ytdlpupdate');
+const { runVideoJob } = require('./videojob');
+const { capturePage } = require('./pagecapture');
+const { pickVideos } = require('./picker');
+const { browserLabel, installedBrowsers, isBrowser } = require('./browsers');
 const { HUD_WINDOW, computeHudBounds, clampPercent, formatDownloadDetail } = require('./hud');
 const { renderHtmlToPdf } = require('./print');
 const { FileProbe } = require('./fileprobe');
@@ -58,7 +65,7 @@ const {
 const { InstalledUpdater, UpdateScheduler } = require('./autoupdate');
 const { markUpdate, clearMark, updateOutcome } = require('./updatemark');
 const { createLimits, upgradeUrl } = require('./limits');
-const { resetText, usageText, denialText } = require('./limits/messages');
+const { countText, resetText, usageText, denialText } = require('./limits/messages');
 const { ModifierTracker } = require('./modifiers');
 const { StagingRegistry, cleanupJobTemps } = require('./staging');
 const { killChildren } = require('./engine/children');
@@ -255,6 +262,7 @@ let prefs = {
   wheelOrder: null,
   formatsVersion: 0,
   downloadDir: '',
+  cookiesBrowser: '', // اسم المتصفح بس. فاضي = الخيار مطفي
   shortcuts: { ...DEFAULT_SHORTCUTS },
 };
 
@@ -268,6 +276,7 @@ function loadPrefs() {
   delete prefs.enhanceScale;
   prefs.shortcuts = normalizeShortcuts(prefs.shortcuts);
   prefs.wheelOrder = normalizeWheelOrder(prefs.wheelOrder);
+  if (!isBrowser(prefs.cookiesBrowser)) prefs.cookiesBrowser = '';
   migrateWheelFormats();
 }
 
@@ -570,7 +579,7 @@ function openSettings() {
   const workArea = display.workArea || display.bounds;
   const width = Math.min(640, Math.max(560, workArea.width - 40));
   settingsWidth = width;
-  const settingsHeight = Math.min(846, workArea.height - SETTINGS_MARGIN);
+  const settingsHeight = Math.min(935, workArea.height - SETTINGS_MARGIN);
   const posX = Math.round(workArea.x + Math.max(0, (workArea.width - width) / 2));
   const posY = Math.round(workArea.y + Math.max(0, (workArea.height - settingsHeight) / 2));
 
@@ -792,9 +801,10 @@ function ensureOverlay() {
 }
 
 /**
- * الـ Dynamic Island للعرض فقط: نضمن دايماً إنه غير قابل للتركيز وشفاف لكل النقرات
+ * الـ Dynamic Island: نضمن دايماً إنه غير قابل للتركيز وشفاف للنقرات
  * (WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_LAYERED) حتى
  * ما يحجب أي نقرة أو يسحب التركيز من أي برنامج تاني أثناء تنزيل الفيديو.
+ * الاستثناء الوحيد زر الإلغاء، والماوس فوقه بس (hud:over-button).
  */
 function enforceHudClickThrough() {
   if (!hudWin || hudWin.isDestroyed()) return;
@@ -1693,62 +1703,112 @@ async function clipboardVideoUrl() {
   return '';
 }
 
-/**
- * نسأل عن اسم الفيديو ومكان الحفظ.
- * أول شي بنجيب عنوان الفيديو من الرابط، وبعدها بنفتح نافذة حفظ
- * (اسم الملف + المجلد بنفس النافذة).
- */
-async function askVideoDestination(url, targetId, signal) {
-  const target = downloadTarget(targetId);
-  const ext = target.ext || 'mp4';
-  const dir = normalizePath(prefs.downloadDir || app.getPath('videos'));
-
-  updateHud({
-    status: 'preparing',
-    title: 'جارٍ تجهيز الرابط…',
-    sub: hostOf(url),
-    detail: 'جارٍ قراءة اسم الفيديو…',
-    percent: 0,
-    indeterminate: true,
-    canCancel: true,
-  });
-
-  const rawTitle = await fetchTitle(url, signal ? { signal } : undefined);
-  if (signal && signal.aborted) return null;
-  const base = safeFileBase(rawTitle || 'فيديو');
-  const defaultPath = path.join(dir, `${base}.${ext}`);
-
-  if (SKIP_SAVE_DIALOG) {
-    return { outFile: defaultPath, dir };
-  }
-
-  const outFile = await askSavePath(
-    {
-      title: 'حفظ الفيديو — غيّر الاسم أو المجلد',
-      buttonLabel: 'تنزيل',
-      defaultPath,
-      filters:
-        ext === 'mp3'
-          ? [{ name: 'صوت MP3', extensions: ['mp3'] }]
-          : [{ name: 'فيديو MP4', extensions: ['mp4'] }],
-    },
-    `.${ext}`,
-    { useOverlayParent: false }
-  );
-
-  if (!outFile) {
-    diag('download-cancel', {});
-    testLog('download-cancel', {});
-    return null;
-  }
-
-  return { outFile, dir: path.dirname(outFile) };
-}
-
 let stagingReg = null;
 function stagingRegistry() {
   if (!stagingReg) stagingReg = new StagingRegistry(path.join(app.getPath('userData'), 'staging.json'));
   return stagingReg;
+}
+
+/** نسخة yt-dlp بتتحدّث لحالها، ومنفصلة عن تحديث البرنامج */
+let ytdlpUpdater = null;
+let ytdlpScheduler = null;
+function ytdlp() {
+  if (!ytdlpUpdater) {
+    ytdlpUpdater = new YtdlpUpdater({
+      root: path.join(app.getPath('userData'), 'yt-dlp'),
+      fetchImpl: (url, options) => net.fetch(url, options),
+      log: diag,
+    });
+  }
+  return ytdlpUpdater;
+}
+
+const downloadTemp = () => path.join(app.getPath('userData'), 'download-temp');
+
+/* سيرفر الاختبارات على نفس الجهاز. النسخة المنشورة ما بتقبل أي عنوان محلي مهما كان */
+const TEST_HOSTS = app.isPackaged ? [] : (process.env.CONVERTER_ALLOW_LOCAL || '').split(',').filter(Boolean);
+
+const newGuard = () =>
+  new NetGuard({ allow: TEST_HOSTS, resolveProxy: (url) => session.defaultSession.resolveProxy(url) });
+
+const STAGE_NOTES = {
+  site: 'جارٍ قراءة اسم الفيديو…',
+  login: 'عم نجرّب بحسابك من المتصفح…',
+  update: 'عم نتأكد من تحديث أداة التنزيل…',
+  generic: 'عم ندوّر على الفيديو بالصفحة…',
+  direct: 'عم ندوّر على رابط الفيديو المباشر…',
+  page: 'عم نشغّل الفيديو بنافذة معزولة…',
+};
+
+/** نوافذ التنزيل: الاختيار، ومكان الحفظ */
+function downloadUi({ host, signal, progress, waiting }) {
+  const dir = () => normalizePath(prefs.downloadDir || app.getPath('videos'));
+  const remember = (chosen) => {
+    prefs.downloadDir = chosen;
+    savePrefs();
+    return chosen;
+  };
+  return {
+    progress,
+    async pick(found, preview) {
+      hideHud();
+      const picked = await pickVideos(found, { host, preview, signal });
+      if (picked) waiting('جارٍ تجهيز الرابط…');
+      return picked;
+    },
+    async saveAs(title, ext) {
+      const defaultPath = path.join(dir(), `${safeFileBase(title, dir())}.${ext}`);
+      if (SKIP_SAVE_DIALOG) return defaultPath;
+      waiting('اختار الاسم ومكان الحفظ');
+      const outFile = await askSavePath(
+        {
+          title: 'حفظ الفيديو — غيّر الاسم أو المجلد',
+          buttonLabel: 'تنزيل',
+          defaultPath,
+          filters: [ext === 'mp3' ? { name: 'صوت MP3', extensions: ['mp3'] } : { name: 'فيديو MP4', extensions: ['mp4'] }],
+        },
+        `.${ext}`,
+        { useOverlayParent: false }
+      );
+      if (outFile) remember(path.dirname(outFile));
+      return outFile;
+    },
+    async folder(count) {
+      if (SKIP_SAVE_DIALOG) return dir();
+      waiting('اختار مجلد الحفظ');
+      const res = await showNativeDialog(
+        'open',
+        {
+          title: `اختار مجلد الحفظ — رح ينزل ${countText(count, 'video')}`,
+          buttonLabel: 'تنزيل هون',
+          defaultPath: dir(),
+          properties: ['openDirectory', 'createDirectory', 'promptToCreate'],
+        },
+        { useOverlayParent: false }
+      );
+      return res.canceled || !res.filePaths.length ? null : remember(normalizePath(res.filePaths[0]));
+    },
+  };
+}
+
+/** السبب اللي بينعرض. تسجيل الدخول بدّه شرح حسب خيار المتصفح بالإعدادات */
+function downloadErrorText(err) {
+  if (err.code === 'login') {
+    const browser = browserLabel(prefs.cookiesBrowser);
+    return browser
+      ? `الفيديو بده تسجيل دخول. سجّل دخولك بالموقع من ${browser} وتأكد إنه حسابك بيقدر يشوفه.`
+      : 'الفيديو بده تسجيل دخول. إذا بتقدر تشوفه بحسابك، اختار متصفحك من الإعدادات.';
+  }
+  return err instanceof DownloadError ? err.message : 'ما نزل الفيديو. جرّب مرة تانية.';
+}
+
+/** سطر النتيجة لكذا فيديو: كم واحد نزل، وليش الباقي لأ */
+function batchSummary({ files, failed, cancelled }, total) {
+  if (cancelled) return { title: `انلغى بعد ${files.length} من ${total}`, detail: 'اللي نزل انحفظ' };
+  if (!failed.length) return { title: `نزل ${countText(files.length, 'video')}`, detail: path.basename(path.dirname(files[0])) };
+  const [{ title, error }] = failed;
+  const more = failed.length > 1 ? ` (و${failed.length - 1} غيره)` : '';
+  return { title: `نزل ${files.length} من ${total}`, detail: `«${title}»${more}: ${downloadErrorText(error)}`, wrap: true };
 }
 
 async function runDownloadJob(url, targetId, point) {
@@ -1758,194 +1818,133 @@ async function runDownloadJob(url, targetId, point) {
   clearTimeout(hideTimer);
   // نتأكد إنه طبقة الدولاب السفلية مخفية تماماً — الـ Dynamic Island العلوي فقط يظهر أثناء التنزيل
   hideOverlay();
-  const reservation = await limits.reserve('download', 1);
+  let reservation = await limits.reserve('download', 1);
   if (!reservation.ok) {
     currentJob = null;
     showLimitNotice(reservation);
     return;
   }
-  let completed = 0;
   const controller = new AbortController();
+  const { signal } = controller;
   downloadAbort = controller;
   registerDownloadEscape();
   refreshTrayMenu();
-  testLog('download', { target: targetId, host: hostOf(url) });
-  diag('download', { target: targetId, host: hostOf(url) });
+  const host = hostOf(url);
+  testLog('download', { target: targetId, host });
+  diag('download', { target: targetId, host });
 
   const label = (DOWNLOAD_TARGETS.find((t) => t.id === targetId) || {}).label || '';
-  showHud(
-    {
-      status: 'preparing',
-      title: 'جارٍ تجهيز الرابط…',
-      sub: label || hostOf(url),
-      detail: 'جارٍ قراءة اسم الفيديو…',
-      percent: 0,
-      indeterminate: true,
+  const waiting = (detail) =>
+    showHud(
+      { status: 'preparing', title: 'جارٍ تجهيز الرابط…', sub: label || host, detail, percent: 0, indeterminate: true, canCancel: true },
+      point
+    );
+  waiting(STAGE_NOTES.site);
+
+  let lastDetail = '';
+  let lastPercent = -1;
+  const progress = (p) => {
+    const percent = clampPercent(p.percent);
+    const detail = formatDownloadDetail({ note: p.note, speed: p.speed, eta: p.eta, fileName: p.name });
+    if (detail === lastDetail && Math.abs(percent - lastPercent) < 0.5 && percent < 100) return;
+    if (lastPercent < 0) setTimeout(logHudMode, 80);
+    lastDetail = detail;
+    lastPercent = percent;
+    updateHud({
+      status: 'downloading',
+      title: p.total > 1 ? `جارٍ التنزيل (${p.index + 1} من ${p.total})` : 'جارٍ تنزيل الفيديو…',
+      sub: p.audio ? 'MP3' : label || host,
+      detail,
+      percent,
+      indeterminate: percent === 0,
       canCancel: true,
+    });
+  };
+
+  const guard = newGuard();
+  const download = new DownloadSession({
+    guard,
+    tools: ytdlp().tools(),
+    tempRoot: downloadTemp(),
+    browser: prefs.cookiesBrowser,
+    signal,
+    log: diag,
+    onStage: (stage) => updateHud({ detail: STAGE_NOTES[stage] }),
+    capture: async (pageUrl) => {
+      const result = await capturePage(pageUrl, { guard, signal, onVisible: hideHud });
+      if (!hudWin || !hudWin.isVisible()) waiting(STAGE_NOTES.page);
+      return result;
     },
-    point
-  );
-
-  let dest = null;
+  });
+  let total = 1;
+  let result = null;
   try {
-    dest = await askVideoDestination(url, targetId, controller.signal);
-    if (!dest || controller.signal.aborted) {
-      diag('download-cancel', { source: controller.signal.aborted ? 'abort' : 'dialog' });
-      testLog(controller.signal.aborted ? 'download-cancelled' : 'download-cancel', { target: targetId });
-      currentJob = null;
-      hideHud();
-      return;
-    }
-
-    prefs.downloadDir = dest.dir;
-    savePrefs();
-
-    const fileName = path.basename(dest.outFile);
-    if (hudWin && !hudWin.isDestroyed() && hudWin.isVisible()) {
-      updateHud({
-        status: 'downloading',
-        title: 'جارٍ تنزيل الفيديو…',
-        sub: label || hostOf(url),
-        detail: fileName,
-        percent: 0,
-        indeterminate: true,
-        canCancel: true,
-      });
-    } else {
-      showHud(
-        {
-          status: 'downloading',
-          title: 'جارٍ تنزيل الفيديو…',
-          sub: label || hostOf(url),
-          detail: fileName,
-          percent: 0,
-          indeterminate: true,
-          canCancel: true,
-        },
-        point
-      );
-    }
-
-    setTimeout(() => {
-      let focused = false;
-      let focusable = false;
-      try {
-        focused = hudWin && !hudWin.isDestroyed() ? hudWin.isFocused() : false;
-        focusable =
-          hudWin && !hudWin.isDestroyed() && typeof hudWin.isFocusable === 'function'
-            ? hudWin.isFocusable()
-            : false;
-      } catch (_) {
-        /* تجاهل */
-      }
-      testLog('download-progress-mode', {
-        clickThrough: true,
-        focused,
-        focusable,
-        hud: true,
-      });
-    }, 80);
-
-    let lastSentAt = 0;
-    let lastSentPct = -1;
-    let lastSentStage = '';
-    let lastSentNote = '';
-
-    const result = await downloadVideo({
+    await download.open();
+    result = await runVideoJob({
       url,
-      outFile: dest.outFile,
       targetId,
-      signal: controller.signal,
+      session: download,
+      signal,
       staging: stagingRegistry(),
-      onProgress: (p) => {
-        if (!p) return;
-        const pct = clampPercent(p.percent);
-        const hasPct = !!p.hasProgress || (Number.isFinite(Number(p.percent)) && Number(p.percent) > 0);
-        const stage = p.stage || 'downloading';
-        const note = p.note || '';
-        const now = Date.now();
-        const important =
-          stage !== lastSentStage ||
-          note !== lastSentNote ||
-          pct >= 99.9 ||
-          Math.abs(pct - lastSentPct) >= 0.5 ||
-          now - lastSentAt >= 80;
-        if (!important) return;
-        lastSentAt = now;
-        lastSentPct = pct;
-        lastSentStage = stage;
-        lastSentNote = note;
-
-        const detail = formatDownloadDetail({
-          note,
-          speed: p.speed,
-          eta: p.eta,
-          fileName: p.file ? path.basename(p.file) : fileName,
-        });
-        updateHud({
-          status: 'downloading',
-          title: p.title || 'جارٍ تنزيل الفيديو…',
-          sub: label || hostOf(url),
-          detail: detail || fileName,
-          percent: pct,
-          indeterminate: !hasPct,
-          canCancel: true,
-        });
+      ui: downloadUi({ host, signal, progress, waiting }),
+      reserve: async (count) => {
+        await reservation.settle(0);
+        reservation = await limits.reserve('download', count);
+        if (reservation.ok) total = count;
+        else showLimitNotice(reservation);
+        return reservation.ok;
       },
     });
-
-    completed = 1;
-
-    const outFile = (result.outputs && result.outputs[0]) || dest.outFile;
-    updateHud({
-      status: 'done',
-      title: 'تم تنزيل الفيديو',
-      sub: label || hostOf(url),
-      detail: path.basename(outFile),
-      filePath: outFile,
-      percent: 100,
-      indeterminate: false,
-      canCancel: false,
-    });
-    scheduleHudAutoHide(6500);
-    testLog('download-done', { target: targetId, outputs: result.outputs.length });
-    diag('download-done', { target: targetId, outputs: result.outputs.length });
-  } catch (err) {
-    const message = String((err && err.message) || err);
-    const cancelled = !!(controller.signal.aborted || (err && err.cancelled));
-    if (cancelled) {
-      const src = controller.signal.aborted ? 'user' : 'internal';
-      diag('download-cancelled', { target: targetId, source: src });
-      testLog('download-cancelled', { target: targetId, source: src });
-      currentJob = null;
+    if (!result || (result.cancelled && !result.files.length)) {
+      diag('download-cancel', { source: signal.aborted ? 'abort' : 'dialog' });
+      testLog(signal.aborted ? 'download-cancelled' : 'download-cancel', { target: targetId });
       hideHud();
       return;
     }
-    reportError('run-download', err, {
-      path: dest ? dest.outFile || dest.dir : '',
-      drive: dest ? driveLabel(dest.outFile || dest.dir) : '',
-      exitCode: err && err.exitCode,
-      tool: 'yt-dlp',
-    });
+    for (const { error } of result.failed) reportError('run-download', error, { tool: 'yt-dlp', reason: error.code, detail: error.detail });
+    const { files, missing } = result;
     updateHud({
-      status: 'error',
-      title: 'تعذّر تنزيل الفيديو',
-      sub: hostOf(url),
-      detail: message,
-      percent: 0,
+      status: 'done',
+      ...(total > 1
+        ? batchSummary(result, total)
+        : { title: 'تم تنزيل الفيديو', detail: missing ? 'فيه جزء صغير ناقص عند الموقع نفسه' : path.basename(files[0]) }),
+      filePath: files[0],
+      percent: 100,
       indeterminate: false,
-      canCancel: false,
     });
-    scheduleHudAutoHide(7500);
-    testLog('download-error', { target: targetId, message });
-    diag('download-error', { target: targetId, message });
+    scheduleHudAutoHide(result.failed.length || missing ? 12000 : 6500);
+    testLog('download-done', { target: targetId, outputs: files.length, failed: result.failed.length });
+    diag('download-done', { target: targetId, outputs: files.length, failed: result.failed.length, missing });
+  } catch (err) {
+    if (signal.aborted || err.cancelled) {
+      diag('download-cancelled', { target: targetId, source: signal.aborted ? 'user' : 'window' });
+      testLog('download-cancelled', { target: targetId, source: signal.aborted ? 'user' : 'window' });
+      hideHud();
+      return;
+    }
+    const message = downloadErrorText(err);
+    reportError('run-download', err, { tool: 'yt-dlp', reason: err.code, detail: err.detail });
+    const state = { status: 'error', title: 'تعذّر تنزيل الفيديو', sub: host, detail: message, wrap: true, percent: 0, indeterminate: false };
+    if (hudWin && hudWin.isVisible()) updateHud(state);
+    else showHud(state, point);
+    scheduleHudAutoHide(10000);
+    testLog('download-error', { target: targetId, reason: err.code, message });
+    diag('download-error', { target: targetId, reason: err.code, message });
   } finally {
     if (downloadAbort === controller) downloadAbort = null;
     unregisterDownloadEscape();
-    await reservation.settle(completed);
+    // الفاشل والملغي ما بينحسبوا
+    if (reservation.ok) await reservation.settle(result ? result.files.length : 0);
+    await download.close();
     currentJob = null;
     refreshTrayMenu();
   }
+}
+
+/** الشريط ما لازم ياخد تركيز أو يحجب نقرات (للاختبارات) */
+function logHudMode() {
+  if (!hudWin || hudWin.isDestroyed()) return;
+  testLog('download-progress-mode', { clickThrough: true, focused: hudWin.isFocused(), focusable: hudWin.isFocusable(), hud: true });
 }
 
 /** اختصار تنزيل الفيديو المحفوظ: نقرأ آخر رابط منسوخ ونفتح دولاب التنزيل */
@@ -2714,10 +2713,11 @@ function showHelp() {
       'RAR: الضغط بملف .rar بيحتاج برنامج WinRAR منصّب على الجهاز. أما الفك فما بيحتاج WinRAR — ZIP و RAR بينفكّوا بدون برامج.\n' +
       'HEIC/DNG: القراءة أو التحويل لـ HEIC/DNG ممكن يحتاج أدوات خارجية (ImageMagick / heif-convert / LibRaw) حسب الجهاز.\n\n' +
       'بديل: Ctrl+Alt+C يحوّل الملفات المحددة في المستكشف، أو من أيقونة البرنامج جنب الساعة.\n' +
-      `تنزيل فيديو: انسخ رابط الفيديو (يوتيوب · يوتيوب شورتس · تيك توك · انستغرام · فيسبوك · أي موقع تاني) واضغط ${downloadLabel} —\n` +
+      `تنزيل فيديو: انسخ رابط الفيديو من أي موقع واضغط ${downloadLabel} —\n` +
       '     بيطلع دولاب التنزيل: 1080p أو 720p أو 480p أو 360p أو MP4 (أفضل جودة) أو MP3.\n' +
       '     بعد ما تختار، بتطلع نافذة حفظ: غيّر اسم الملف واختار مجلد الحفظ قبل ما يبدأ التنزيل.\n' +
-      '     الفيديوهات العامة فقط — اللي بدها تسجيل دخول ما بتنزل.\n' +
+      '     إذا الرابط فيه أكتر من فيديو، بتطلعلك قائمة تختار منها.\n' +
+      '     الفيديوهات اللي بدها تسجيل دخول: اختار متصفحك من الإعدادات.\n' +
       'إذا الدولاب ما فتح: سكّر البرنامج من "الخروج" وشغّله من جديد.',
     buttons: ['تمام'],
     noLink: true,
@@ -2780,6 +2780,11 @@ function registerIpc() {
     abortCurrentDownload('hud-cancel');
   });
 
+  // الشريط شفاف للنقرات إلا والماوس فوق زر الإلغاء
+  ipcMain.on('hud:over-button', (_e, over) => {
+    if (hudWin && !hudWin.isDestroyed()) hudWin.setIgnoreMouseEvents(!(over && downloadAbort), { forward: true });
+  });
+
   ipcMain.on('hud:dismiss', () => {
     hideHud();
   });
@@ -2811,6 +2816,8 @@ function registerIpc() {
     enabled: wheelFormatIds(),
     shortcuts: { ...prefs.shortcuts },
     defaults: { ...DEFAULT_SHORTCUTS },
+    browsers: installedBrowsers(),
+    cookiesBrowser: prefs.cookiesBrowser,
   }));
 
   ipcMain.handle('settings:save', (_e, payload) => {
@@ -2857,6 +2864,7 @@ function registerIpc() {
     prefs.wheelOrder = nextOrder;
     prefs.formatsVersion = FORMATS_VERSION;
     prefs.shortcuts = nextShortcuts;
+    if (isPayload && typeof payload.cookiesBrowser === 'string') prefs.cookiesBrowser = isBrowser(payload.cookiesBrowser) ? payload.cookiesBrowser : '';
     savePrefs();
     applyShortcutSettings();
     diag('settings-save', { formats: list, order: nextOrder, shortcuts: { ...prefs.shortcuts } });
@@ -3421,11 +3429,18 @@ if (!app.requestSingleInstanceLock()) {
     loadPrefs();
     limits = createLimits({ isPackaged: app.isPackaged, userData: app.getPath('userData'), log: diag });
     // بقايا تشغيل سابق انقطع بالنص (تنزيل أو تحويل)
-    Promise.all([stagingRegistry().cleanup(), cleanupJobTemps()])
+    Promise.all([stagingRegistry().cleanup(), cleanupJobTemps(), fsp.rm(downloadTemp(), { recursive: true, force: true }), ytdlp().cleanup()])
       .then(([staging, temps]) => {
         if (staging || temps) diag('leftovers-removed', { staging, temps });
       })
       .catch((err) => reportError('leftovers', err));
+    // بالخلفية وبدون أي إشعار: مرة باليوم، ومش وقت تنزيل شغّال
+    ytdlpScheduler = new UpdateScheduler({
+      check: () => (downloadAbort ? { ok: false } : ytdlp().check()),
+      notify: () => {},
+      firstDelayMs: 60 * 1000,
+    });
+    if (app.isPackaged) ytdlpScheduler.start();
     engine = createEngine({ print: renderHtmlToPdf, onLog: keepErrorInfo });
     registerIpc();
     createTray();
@@ -3482,6 +3497,7 @@ if (!app.requestSingleInstanceLock()) {
     cleaned = true;
     diag('quit', {});
     if (updateScheduler) updateScheduler.stop();
+    if (ytdlpScheduler) ytdlpScheduler.stop();
     if (limits) limits.stop();
     if (engine) engine.stop();
     killChildren();

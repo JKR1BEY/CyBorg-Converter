@@ -1,7 +1,7 @@
 {
   "name": "tasweeq-converter",
   "productName": "محوّل الملفات",
-  "version": "0.3.19",
+  "version": "0.3.20",
   "description": "محوّل ملفات محلي لويندوز — صور و PDF ووورد وZIP/RAR وصوت",
   "main": "src/main.js",
   "author": "Muaz",
@@ -27,6 +27,11 @@
     "test:settings": "electron test/settings.smoke.js",
     "test:docx": "electron test/docx-pdf.js",
     "test:download": "node test/download.test.js",
+    "test:videojob": "node test/videojob.test.js",
+    "test:netguard": "node test/netguard.test.js",
+    "test:ytdlpupdate": "node test/ytdlpupdate.test.js",
+    "test:capture": "node test/capture.test.js",
+    "test:picker": "electron test/picker.test.js",
     "test:wheelsettings": "node test/wheelsettings.test.js",
     "test:updater": "node test/updater.test.js",
     "test:autoupdate": "node test/autoupdate.test.js",
@@ -44,6 +49,7 @@
     "test:e2e:update": "node test/e2e-update.js",
     "test:e2e:restart": "node test/e2e-restart.js",
     "test:e2e:download": "node test/download-e2e.js",
+    "test:e2e:videos": "node test/e2e-videos.js",
     "test:filecheck": "node test/filecheck.js",
     "dist": "electron-builder --win"
   },

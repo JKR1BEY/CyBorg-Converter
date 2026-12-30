@@ -6,6 +6,7 @@
         content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' file: data:;" />
   <title>الإعدادات — محوّل الملفات</title>
   <link rel="stylesheet" href="../fonts.css" />
+  <link rel="stylesheet" href="../theme.css" />
   <link rel="stylesheet" href="settings.css" />
   <script src="../font-loader.js"></script>
 </head>
@@ -98,6 +99,16 @@
           </div>
         </div>
       </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-top">
+        <label class="panel-title" for="cookiesBrowser">فيديوهات بدها تسجيل دخول</label>
+        <select class="select" id="cookiesBrowser" aria-describedby="cookiesHint">
+          <option value="">مطفي</option>
+        </select>
+      </div>
+      <p class="hint" id="cookiesHint"></p>
     </section>
 
     <section class="panel usage-panel" id="usagePanel" aria-label="الاستخدام اليومي">

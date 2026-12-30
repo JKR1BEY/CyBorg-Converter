@@ -6,6 +6,7 @@ const NOUNS = {
   convert: { one: 'تحويل واحد', two: 'تحويلين', few: 'تحويلات', many: 'تحويل', yours: 'تحويلاتك' },
   download: { one: 'تحميل واحد', two: 'تحميلين', few: 'تحميلات', many: 'تحميل', yours: 'تحميلاتك' },
   file: { one: 'ملف واحد', two: 'ملفين', few: 'ملفات', many: 'ملف' },
+  video: { one: 'فيديو واحد', two: 'فيديوهين', few: 'فيديوهات', many: 'فيديو' },
 };
 
 function countText(n, noun) {

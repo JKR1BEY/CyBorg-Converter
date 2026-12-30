@@ -1,0 +1,259 @@
+/* الثيم المشترك بين نوافذ البرنامج (الإعدادات، قائمة الفيديوهات، التقاط الفيديو) */
+
+* { box-sizing: border-box; }
+
+[hidden] { display: none !important; }
+
+/* متغيرات التصميم المشتركة: المسافات مضاعفات 4px، وثلاث درجات للزوايا، وارتفاعان للأزرار */
+:root {
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s6: 24px;
+
+  --r-sm: 8px;
+  --r-md: 12px;
+  --r-lg: 16px;
+  --r-full: 999px;
+
+  --h-sm: 28px;
+  --h-md: 36px;
+  --h-row: 44px;
+
+  --fs-sm: 12px;
+  --fs-md: 13px;
+  --fs-lg: 14px;
+  --fs-title: 24px;
+
+  --text: #f5f7ff;
+  --text-2: #c3c9e4;
+  --text-3: #a4abc8;
+
+  --bg: #0b0d14;
+  --panel: #131622;
+  --card: rgba(255, 255, 255, 0.03);
+  --control: rgba(255, 255, 255, 0.06);
+  --control-hover: rgba(255, 255, 255, 0.12);
+  --line: rgba(255, 255, 255, 0.08);
+  --line-control: rgba(255, 255, 255, 0.12);
+
+  --accent: linear-gradient(135deg, #4a74e8, #7e45e0);
+  --accent-line: rgba(140, 136, 255, 0.6);
+  --purple: #a78bfa;
+  --green: #4ade80;
+  --red: #f87171;
+  --focus: #b9a6ff;
+
+  --mono: "Cascadia Mono", Consolas, "Courier New", monospace;
+  --ease: 140ms ease;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  color: var(--text);
+  font-family: var(--app-font, "Thmanyah Sans", "Segoe UI", "Tahoma", "Arial", sans-serif);
+  font-size: var(--fs-md);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+  background:
+    radial-gradient(560px 280px at 88% 0%, rgba(122, 96, 255, 0.2), transparent 70%),
+    radial-gradient(640px 320px at 0% 100%, rgba(76, 132, 255, 0.1), transparent 70%),
+    var(--bg);
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ------------------------------ شريط العنوان ------------------------------ */
+
+/* بدون خلفية ولا حد: جزء من خلفية النافذة، وكله منطقة سحب */
+.titlebar {
+  flex: 0 0 auto;
+  width: 100%;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 0 var(--s1);
+  direction: ltr;
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+
+.titlebar-controls {
+  display: flex;
+  gap: var(--s1);
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+.win-btn {
+  width: 40px;
+  height: var(--h-sm);
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-2);
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+  transition: background var(--ease), color var(--ease);
+}
+
+.win-btn svg {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.win-btn:hover { background: var(--control-hover); color: #fff; }
+.win-btn:active { background: rgba(255, 255, 255, 0.18); }
+.win-btn:focus-visible { outline-offset: -2px; }
+.win-btn.win-close:hover { background: #d1343b; }
+.win-btn.win-close:active { background: #b3292f; }
+
+/* -------------------------------- الأزرار -------------------------------- */
+
+.btn {
+  height: var(--h-md);
+  min-width: 72px;
+  padding: 0 var(--s4);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s2);
+  border: 1px solid var(--line-control);
+  border-radius: var(--r-sm);
+  color: var(--text);
+  background: var(--control);
+  font-family: inherit;
+  font-size: var(--fs-md);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--ease), border-color var(--ease), color var(--ease), opacity var(--ease), filter var(--ease), box-shadow var(--ease);
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--control-hover);
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+.btn:active:not(:disabled) { filter: brightness(0.88); }
+
+.btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.btn svg {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.btn.small {
+  height: var(--h-sm);
+  min-width: 0;
+  padding: 0 var(--s3);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+
+.btn.small:hover:not(:disabled) { color: #fff; }
+
+.btn.icon-btn {
+  width: var(--h-md);
+  min-width: 0;
+  padding: 0;
+}
+
+.btn.small.icon-btn { width: var(--h-sm); }
+
+.btn.primary {
+  border-color: transparent;
+  color: #fff;
+  background: var(--accent) border-box;
+}
+
+.btn.primary:hover:not(:disabled) {
+  background: var(--accent) border-box;
+  filter: brightness(1.12);
+}
+
+/* ------------------------------ مربع الاختيار ------------------------------ */
+
+label > input[type="checkbox"] {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.check {
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  border: 1.5px solid rgba(255, 255, 255, 0.36);
+  border-radius: 6px;
+  color: #fff;
+  transition: background var(--ease), border-color var(--ease);
+}
+
+.check svg {
+  width: 12px;
+  height: 12px;
+  opacity: 0;
+  transition: opacity var(--ease);
+}
+
+:checked + .check {
+  border-color: transparent;
+  background: var(--accent) border-box;
+}
+
+:checked + .check svg { opacity: 1; }
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

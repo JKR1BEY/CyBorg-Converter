@@ -8,15 +8,15 @@ const http = require('http');
 const os = require('os');
 const path = require('path');
 const { execFileSync, spawn } = require('child_process');
-const { downloadVideo, saveErrorMessage } = require('../src/download');
+const { DownloadSession, saveErrorMessage } = require('../src/download');
 const { convert } = require('../src/engine');
+const { NetGuard } = require('../src/netguard');
 const P = require('../src/paths');
+const { BUNDLED_EXE } = require('../src/ytdlp');
 
 const stamp = `fc-save-${process.pid}-${Date.now().toString(36)}`;
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'converter-save-'));
 const cleanup = [temp];
-const logged = [];
-P.setLogSink((info) => logged.push(info));
 
 /** قرص ثابت غير قرص المجلد المؤقت وبيقبل الكتابة */
 function otherDrive() {
@@ -59,7 +59,11 @@ const leftovers = (dir) => fs.readdirSync(dir).filter((n) => n.startsWith('.fctm
     fs.createReadStream(video).pipe(res);
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  const url = `http://127.0.0.1:${server.address().port}/v.mp4`;
+  const host = `127.0.0.1:${server.address().port}`;
+  const tools = { exe: BUNDLED_EXE, version: 'test', update: async () => false, older: () => false, broken: () => false, worked() {} };
+  const session = await new DownloadSession({ guard: new NetGuard({ allow: [host] }), tools, tempRoot: path.join(temp, 'dl') }).open();
+  const { items } = await session.find(`http://${host}/v.mp4`);
+  const download = (outFile) => session.download(items[0], { outFile, targetId: 'video' });
 
   /** تنزيل فيديو وتحويل صورة لنفس المجلد */
   async function saveBoth(dir, name) {
@@ -67,8 +71,8 @@ const leftovers = (dir) => fs.readdirSync(dir).filter((n) => n.startsWith('.fctm
     const jpg = path.join(dir, `${name}.jpg`);
     cleanup.push(out, jpg);
     const before = leftovers(dir).length;
-    const res = await downloadVideo({ url, outFile: out, targetId: 'video' });
-    assert.strictEqual(res.outputs[0].toLowerCase(), out.toLowerCase());
+    const { file } = await download(out);
+    assert.strictEqual(file.toLowerCase(), out.toLowerCase());
     assert(fs.statSync(out).size > 1000);
     const conv = await convert([image], 'jpg', { outPath: jpg });
     assert.deepStrictEqual(conv.errors, []);
@@ -130,15 +134,14 @@ const leftovers = (dir) => fs.readdirSync(dir).filter((n) => n.startsWith('.fctm
     const user = `${process.env.USERDOMAIN}\\${process.env.USERNAME}`;
     execFileSync('icacls', [dir, '/deny', `${user}:(OI)(CI)(W)`], { stdio: 'ignore' });
     try {
-      logged.length = 0;
       requests = 0;
-      await assert.rejects(downloadVideo({ url, outFile: path.join(dir, 'x.mp4'), targetId: 'video' }), (err) => {
+      await assert.rejects(download(path.join(dir, 'x.mp4')), (err) => {
         assert(/ما عندنا صلاحية/.test(err.message) && err.message.includes(dir), err.message);
-        assert(['EPERM', 'EACCES'].includes(err.cause.code));
+        const { cause } = P.logError('test', err);
+        assert(['EPERM', 'EACCES'].includes(cause.code) && cause.syscall && cause.path.startsWith(dir), JSON.stringify(cause));
         return true;
       });
       assert.strictEqual(requests, 0, 'ما لازم ينزّل قبل ما يفحص');
-      assert(logged.some((l) => ['EPERM', 'EACCES'].includes(l.code) && l.syscall && l.drive), JSON.stringify(logged));
       await assert.rejects(convert([image], 'jpg', { outPath: path.join(dir, 'x.jpg') }), /ما عندنا صلاحية/);
       await assert.rejects(convert([image], 'jpg', { outPath: path.join(dir, 'new', 'x.jpg') }), /ما عندنا صلاحية/);
     } finally {
@@ -152,7 +155,7 @@ const leftovers = (dir) => fs.readdirSync(dir).filter((n) => n.startsWith('.fctm
     const holder = spawn('powershell.exe', ['-NoProfile', '-Command', `$f=[IO.File]::Open('${out}','Open','Read','None'); 'ready'; Start-Sleep 60`], { windowsHide: true });
     try {
       await new Promise((r) => holder.stdout.once('data', r));
-      await assert.rejects(downloadVideo({ url, outFile: out, targetId: 'video' }), (err) => {
+      await assert.rejects(download(out), (err) => {
         assert(!/صلاحية/.test(err.message) && /مفتوح/.test(err.message), err.message);
         return true;
       });
@@ -163,13 +166,14 @@ const leftovers = (dir) => fs.readdirSync(dir).filter((n) => n.startsWith('.fctm
 
   await test('قرص مش موجود، ورسالة حماية المجلدات بس لما تكون شغّالة', async () => {
     const missing = [...'ZYXWVUTSRQ'].map((l) => `${l}:\\`).find((r) => !fs.existsSync(r));
-    await assert.rejects(downloadVideo({ url, outFile: path.join(missing, 'x.mp4'), targetId: 'video' }), /مش موجود/);
+    await assert.rejects(download(path.join(missing, 'x.mp4')), /مش موجود/);
     assert(/Controlled folder access/.test(await P.deniedMessage('D:\\x', async () => true)));
     assert(!/Controlled/.test(await P.deniedMessage('D:\\x', async () => false)));
     const fake = Object.assign(new Error('x'), { code: 'EPERM' });
     assert(!/ما عندنا صلاحية/.test(await saveErrorMessage(fake, temp)));
   });
 
+  await session.close();
   server.close();
   for (const p of cleanup.reverse()) fs.rmSync(p, { recursive: true, force: true, maxRetries: 5 });
   console.log(process.exitCode ? '\n❌ فشل' : '\n✅ الحفظ سليم');

@@ -397,6 +397,15 @@ function readPrefs() {
       `الترتيب انحفظ فوراً بـ prefs بدون زر حفظ (${prefsDuringDrag && prefsDuringDrag.wheelOrder && prefsDuringDrag.wheelOrder.slice(0,5).join(',')})`
     );
 
+    // تسجيل الدخول من المتصفح: مطفي من البداية، واسم المتصفح بس بينكتب على القرص
+    const browser = await scdp.eval(`(() => {
+      const select = document.getElementById('cookiesBrowser');
+      const first = select.value;
+      select.selectedIndex = select.length - 1;
+      select.dispatchEvent(new Event('change'));
+      return { first, picked: select.value };
+    })()`);
+
     await scdp.eval(`document.getElementById('save').click(); true`);
     const closed = await waitFor(async () => {
       const list = await targets().catch(() => []);
@@ -418,6 +427,13 @@ function readPrefs() {
       prefs1 && Array.isArray(prefs1.wheelOrder) && prefs1.wheelOrder[2] === 'mp3' && prefs1.wheelOrder.length === 10,
       `ترتيب الصيغ انحفظ كامل (${prefs1 && prefs1.wheelOrder && prefs1.wheelOrder.slice(0, 5).join(',')})`
     );
+
+    assert(
+      browser.first === '' && prefs1 && prefs1.cookiesBrowser === browser.picked,
+      `خيار المتصفح كان مطفي، وانحفظ اسمه بس (${prefs1 && prefs1.cookiesBrowser})`
+    );
+    await app1.cdp.eval(`window.api.saveWheelFormats(${JSON.stringify({ formats: ['mp3', 'png'], order: prefs1.wheelOrder, cookiesBrowser: 'firefox --exec calc' })})`);
+    assert((await waitFor(async () => readPrefs().cookiesBrowser === '', 5000)) === true, 'اسم متصفح غريب بيرجّع الخيار مطفي');
 
     app1.cdp.close();
     try { app1.child.kill(); } catch (_) {}
@@ -444,7 +460,7 @@ function readPrefs() {
     if (st2) {
       const s2 = connect(st2.webSocketDebuggerUrl);
       await s2.ready;
-      await sleep(400);
+      await waitFor(async () => (await s2.eval(`document.querySelectorAll('.fmt').length === 10 && outerHeight - innerHeight < 24`)) || null, 8000);
       const tb2 = await s2.eval(`(() => {
         const tb = document.getElementById('titlebar');
         const btn = document.getElementById('winClose');

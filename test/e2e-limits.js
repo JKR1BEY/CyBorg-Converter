@@ -53,7 +53,8 @@ if (!process.versions.electron) {
 }
 
 const { app, BrowserWindow, ipcMain, globalShortcut } = require('electron');
-const download = require('../src/download');
+const { DOWNLOAD_TARGETS, DownloadSession } = require('../src/download');
+const { DownloadError } = require('../src/dlerrors');
 const updater = require('../src/updater');
 
 const { SCENARIO, WORK, SHOTS } = process.env;
@@ -70,16 +71,16 @@ app.getVersion = () => require('../package.json').version;
 updater.checkForUpdates = async () => ({ current: app.getVersion(), latest: app.getVersion(), available: false, mode: 'installed' });
 let downloads = 0;
 let downloadResult = 'ok'; // ok | fail | hang
-download.fetchTitle = async () => 'فيديو';
-download.downloadVideo = async ({ outFile, signal }) => {
+DownloadSession.prototype.find = async () => ({ title: '', items: [{ title: 'فيديو' }], total: 1 });
+DownloadSession.prototype.download = async function (_item, { outFile }) {
   downloads += 1;
-  if (downloadResult === 'fail') throw new Error('فشل تجريبي');
+  if (downloadResult === 'fail') throw new DownloadError('blocked');
   if (downloadResult === 'hang') {
     await new Promise((_resolve, reject) => {
-      signal.addEventListener('abort', () => reject(Object.assign(new Error('أُلغي'), { cancelled: true })));
+      this.signal.addEventListener('abort', () => reject(Object.assign(new Error('أُلغي'), { cancelled: true })));
     });
   }
-  return { outputs: [outFile] };
+  return { file: outFile, missing: 0 };
 };
 
 // اختصار التنزيل: منمسك دالته الحقيقية بدون ما نسجّل اختصار على الجهاز، والحافظة وهمية
@@ -129,7 +130,7 @@ const drop = (files, target = 'jpg') => ipcMain.emit('overlay:drop', {}, { files
 async function startDownload() {
   await [...hotkeys].find(([accel]) => /Shift\+V$/.test(accel))[1]();
   await sleep(100);
-  ipcMain.emit('overlay:pick', {}, download.DOWNLOAD_TARGETS[0].id);
+  ipcMain.emit('overlay:pick', {}, DOWNLOAD_TARGETS[0].id);
 }
 const notice = () => until(async () => {
   const w = windowOf('notice');

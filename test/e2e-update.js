@@ -49,7 +49,7 @@ if (!process.versions.electron) {
 
 const { app, BrowserWindow, ipcMain, dialog, globalShortcut } = require('electron');
 const clipboard = require('../src/clipboard');
-const download = require('../src/download');
+const { DownloadSession } = require('../src/download');
 const updater = require('../src/updater');
 
 const { SCENARIO, SHOTS, CONVERTER_USER_DATA } = process.env;
@@ -91,9 +91,9 @@ updater.applyUpdate = async () => {
   return { ok: true };
 };
 let finishVideo = null;
-download.fetchTitle = async () => 'فيديو';
-download.downloadVideo = ({ outFile }) => new Promise((resolve) => {
-  finishVideo = () => resolve({ outputs: [outFile] });
+DownloadSession.prototype.find = async () => ({ title: '', items: [{ title: 'فيديو' }], total: 1 });
+DownloadSession.prototype.download = (_item, { outFile }) => new Promise((resolve) => {
+  finishVideo = () => resolve({ file: outFile, missing: 0 });
 });
 if (SCENARIO === 'busy') {
   clipboard.readClipboardText = async () => 'https://www.youtube.com/watch?v=dQw4w9WgXcQ';

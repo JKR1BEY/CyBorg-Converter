@@ -278,6 +278,7 @@ async function use(service, kind, count = 1, completed = count) {
   await test('النصوص', () => {
     assert.deepStrictEqual([1, 2, 3, 10, 11].map((c) => countText(c, 'convert')),
       ['تحويل واحد', 'تحويلين', '3 تحويلات', '10 تحويلات', '11 تحويل']);
+    assert.deepStrictEqual([2, 5, 40].map((n) => countText(n, 'video')), ['فيديوهين', '5 فيديوهات', '40 فيديو']);
     assert.deepStrictEqual([[5, 3], [2, 1], [1, 0], [20, 7], [null, null]].map(([limit, remaining]) => usageText('convert', { limit, remaining })),
       ['باقي 3 من 5 تحويلات اليوم', 'باقي 1 من تحويلين اليوم', 'باقي 0 من تحويل واحد اليوم', 'باقي 7 من 20 تحويل اليوم', 'تحويلات غير محدودة']);
     assert.strictEqual(resetText(at(11, 0), at(10)), 'بيتجدد الساعة 12 منتصف الليل');
@@ -292,19 +293,19 @@ async function use(service, kind, count = 1, completed = count) {
     const main = fs.readFileSync(path.join(src, 'main.js'), 'utf8');
     for (const [fn, call, reserve] of [
       ['async function runJob(', 'await engine.convert(', "limits.reserve('convert', files.length)"],
-      ['async function runDownloadJob(', 'await downloadVideo(', "limits.reserve('download', 1)"],
+      ['async function runDownloadJob(', 'await runVideoJob(', "limits.reserve('download', 1)"],
     ]) {
       const name = call.slice(6);
       assert.strictEqual(main.split(new RegExp(`\\b${name.replace('(', '\\(')}`)).length, 2, `${name} لازم تنّادى مرة وحدة`);
       const body = main.slice(main.indexOf(fn), main.indexOf('\n}', main.indexOf(fn)));
       assert.ok(body.indexOf(reserve) > 0 && body.indexOf(reserve) < body.indexOf(call), fn);
-      assert.ok(body.includes('reservation.settle(completed)'), fn);
+      assert.ok(/reservation\.settle\((?:completed|result \? result\.files\.length : 0)\)/.test(body), fn);
     }
     for (const entry of fs.readdirSync(src, { recursive: true })) {
       const file = String(entry).replace(/\\/g, '/');
-      if (!file.endsWith('.js') || ['main.js', 'download.js', 'engine/index.js', 'engine/worker.js'].includes(file)) continue;
+      if (!file.endsWith('.js') || ['main.js', 'videojob.js', 'engine/index.js', 'engine/worker.js'].includes(file)) continue;
       const text = fs.readFileSync(path.join(src, file), 'utf8');
-      assert.ok(!/\bdownloadVideo\(|\{[^}]*\bconvert\b[^}]*\} = require/.test(text), `${file} بيتجاوز الحدود`);
+      assert.ok(!/\brunVideoJob\(|new DownloadSession\(|\{[^}]*\bconvert\b[^}]*\} = require/.test(text), `${file} بيتجاوز الحدود`);
     }
     // العملية المساعدة بيشغّلها host.js بس، وhost.js بيناديه main.js بس
     const users = (name) => fs.readdirSync(src, { recursive: true }).map((f) => String(f).replace(/\\/g, '/')).filter((f) => f.endsWith('.js') && fs.readFileSync(path.join(src, f), 'utf8').includes(name));

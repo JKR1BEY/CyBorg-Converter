@@ -48,7 +48,7 @@ function copyBundledFont(dest) {
   });
 
   await test('ملفات الواجهات مربوطة بمحمّل الخط المركزي', async () => {
-    for (const rel of ['settings', 'radial', 'hud']) {
+    for (const rel of ['settings', 'radial', 'hud', 'notice', 'picker']) {
       const html = fs.readFileSync(path.join(ROOT, 'src', 'ui', rel, 'index.html'), 'utf8');
       assert(html.includes('href="../fonts.css"'), `${rel}: fonts.css`);
       assert(html.includes('src="../font-loader.js"'), `${rel}: font-loader.js`);
@@ -58,7 +58,7 @@ function copyBundledFont(dest) {
     for (const weight of [300, 400, 500, 700, 900]) {
       assert(css.includes(`font-weight: ${weight};`), `@font-face وزن ${weight}`);
     }
-    for (const rel of ['settings/settings.css', 'radial/radial.css', 'hud/hud.css']) {
+    for (const rel of ['theme.css', 'radial/radial.css', 'hud/hud.css', 'notice/notice.css']) {
       const pageCss = fs.readFileSync(path.join(ROOT, 'src', 'ui', rel), 'utf8');
       assert(/var\(--app-font/.test(pageCss), `${rel} يستعمل --app-font`);
       assert(!/font-family:\s*"Segoe UI",\s*"Tahoma",\s*system-ui/.test(pageCss), `${rel} ما فيه خط قديم ثابت`);

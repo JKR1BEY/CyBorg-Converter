@@ -868,6 +868,7 @@ module.exports = {
   assetNameFor,
   parseLatestYml,
   parseDigest,
+  fetchReleaseJson,
   checkForUpdates,
   resolveExpectedIntegrity,
   downloadUpdate,

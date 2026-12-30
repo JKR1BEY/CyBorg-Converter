@@ -1,0 +1,56 @@
+body { display: block; }
+
+header {
+  height: 72px;
+  padding: 0 var(--s4);
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  border-bottom: 1px solid var(--line);
+  app-region: drag;
+}
+
+.brand {
+  flex: 0 0 auto;
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  direction: ltr;
+  border: 1px solid rgba(176, 160, 255, 0.34);
+  border-radius: 50%;
+  background: linear-gradient(135deg, rgba(97, 145, 255, 0.24), rgba(154, 92, 255, 0.28));
+  font-weight: 700;
+}
+
+.copy {
+  flex: 1;
+  min-width: 0;
+}
+
+h1 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.6;
+}
+
+p {
+  margin: 0;
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.host {
+  max-width: 220px;
+  overflow: hidden;
+  color: var(--text-3);
+  font-size: var(--fs-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.btn { app-region: no-drag; }

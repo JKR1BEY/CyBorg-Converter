@@ -215,6 +215,17 @@ body {
   text-overflow: ellipsis;
 }
 
+/* سبب الفشل لازم ينقرأ كامل، مش مقصوص بسطر */
+.island[data-wrap="1"] { border-radius: 24px; }
+.island[data-wrap="1"] .hud-detail {
+  display: -webkit-box;
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: normal;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
 .hud-esc {
   flex: 0 0 auto;
   font-size: 9.5px;
@@ -243,66 +254,37 @@ body {
   color: #d9d0ff;
 }
 
-/* ------------------------- أزرار الإجراء (قابلة للنقر فقط عند التحويم) ------------------------- */
+/* ------------------------- زر الإلغاء ------------------------- */
 
-.hud-actions {
-  display: flex;
-  align-items: center;
-  gap: 5px;
+.hud-cancel {
   flex: 0 0 auto;
-}
-
-.hud-act {
-  pointer-events: auto;
-  appearance: none;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(255, 255, 255, 0.07);
-  color: rgba(240, 243, 255, 0.85);
-  height: 26px;
-  border-radius: 999px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  font-family: inherit;
-  font-size: 10.5px;
-  font-weight: 600;
-  padding: 0 8px;
-  transition: background 120ms ease, border-color 120ms ease, color 120ms ease, transform 100ms ease;
-}
-
-.hud-act-cancel,
-.hud-act-close {
   width: 26px;
+  height: 26px;
   padding: 0;
+  display: grid;
+  place-items: center;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 50%;
+  color: rgba(240, 243, 255, 0.85);
+  background: rgba(255, 255, 255, 0.07);
+  cursor: pointer;
+  pointer-events: auto;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
 }
 
-.hud-act svg {
-  width: 12px;
-  height: 12px;
-  stroke: currentColor;
-  stroke-width: 2.2;
-  stroke-linecap: round;
+.hud-cancel svg {
+  width: 11px;
+  height: 11px;
   fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
 }
 
-.hud-act:hover {
-  background: rgba(154, 92, 255, 0.28);
-  border-color: rgba(182, 146, 255, 0.55);
-  color: #ffffff;
-}
-
-.hud-act-cancel:hover {
-  background: rgba(255, 92, 112, 0.28);
+.hud-cancel:hover {
   border-color: rgba(255, 128, 144, 0.65);
-}
-
-.hud-act:active {
-  transform: scale(0.95);
-}
-
-.hud-act[hidden] {
-  display: none;
+  color: #fff;
+  background: rgba(255, 92, 112, 0.28);
 }
 
 /* ------------------------- شريط التقدّم السفلي ------------------------- */

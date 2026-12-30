@@ -67,6 +67,8 @@ function assert(cond, label) {
   ipcMain.handle('settings:get', () => ({
     formats,
     enabled: ['pdf', 'png', 'zip', 'mp3'],
+    browsers: [{ id: 'firefox', label: 'Firefox' }, { id: 'chrome', label: 'Chrome' }],
+    cookiesBrowser: '',
   }));
   ipcMain.handle('settings:save', (_e, payload) => {
     if (failNext) return { ok: false, error: 'تعذّر الحفظ للتجربة' };
@@ -76,6 +78,7 @@ function assert(cond, label) {
           formats: payload.formats,
           order: payload.order || null,
           shortcuts: payload.shortcuts || null,
+          cookiesBrowser: payload.cookiesBrowser,
         };
     return { ok: true, enabled: saved.formats, order: saved.order, shortcuts: saved.shortcuts };
   });
@@ -108,7 +111,7 @@ function assert(cond, label) {
 
   const win = new BrowserWindow({
     width: 640,
-    height: 860,
+    height: 950,
     show: true,
     frame: false,
     backgroundColor: '#0b0d14',
@@ -281,7 +284,7 @@ function assert(cond, label) {
             getComputedStyle(fmt).borderRadius === getComputedStyle(row).borderRadius &&
             Math.abs(bw(fmt) - bw(row)) < 0.05 && bw(fmt) > 0.4 &&
             getComputedStyle(fmt).borderTopColor === getComputedStyle(row).borderTopColor),
-          samePanelTopStyle: tops.length === 3 && tops.every((top) => top.offsetHeight === tops[0].offsetHeight),
+          samePanelTopStyle: tops.length === 4 && tops.every((top) => top.offsetHeight === tops[0].offsetHeight),
           buttonHeights: [...new Set([...document.querySelectorAll('.btn, .shortcut-value')].map((b) => b.offsetHeight).filter(Boolean))].sort().join(','),
           fontSizes: [...new Set([...document.querySelectorAll('.shell *')].map((e) => parseFloat(getComputedStyle(e).fontSize)))],
           noUpdatePanel: !document.querySelector('.update-panel'),
@@ -392,12 +395,12 @@ function assert(cond, label) {
   );
 
   assert(
-    initial.geometry.panelCount === 3 &&
+    initial.geometry.panelCount === 4 &&
       initial.geometry.noUpdatePanel &&
       initial.geometry.samePanelRadius &&
       initial.geometry.samePanelBounds &&
       initial.geometry.panelRadius === '16px',
-    `اللوحات الثلاث بهندسة موحّدة ولوحة التحديث القديمة انحذفت (${JSON.stringify(initial.geometry)})`
+    `اللوحات الأربع بهندسة موحّدة ولوحة التحديث القديمة انحذفت (${JSON.stringify(initial.geometry)})`
   );
   assert(
     initial.geometry.sameCardStyle && initial.geometry.fmtRadius === initial.geometry.rowRadius,
@@ -450,7 +453,7 @@ function assert(cond, label) {
   );
   assert(initial.geometry.buttonHeights === '28,36', `ارتفاعان بس للأزرار (${initial.geometry.buttonHeights})`);
   assert(Math.min(...initial.geometry.fontSizes) >= 12, `أصغر خط 12px (${initial.geometry.fontSizes.join(',')})`);
-  assert(contentHeight > 800 && contentHeight < 860, `الواجهة بعتت ارتفاع محتواها للنافذة (${contentHeight})`);
+  assert(contentHeight > 900 && contentHeight < 960, `الواجهة بعتت ارتفاع محتواها للنافذة (${contentHeight})`);
 
   const logo = await win.webContents.executeJavaScript(`new Promise((resolve) => {
     const img = new Image();
@@ -495,7 +498,7 @@ function assert(cond, label) {
     !short.pageScrolls && short.innerScrolls && short.footVisible && short.lastReachable,
     `شاشة صغيرة: تمرير داخلي وكل شي بينوصل (${JSON.stringify(short)})`
   );
-  win.setSize(640, 860);
+  win.setSize(640, 950);
   await sleep(250);
 
   /* ------------------------------ كبسولة التحديث ----------------------------- */
@@ -909,8 +912,20 @@ function assert(cond, label) {
   await sleep(250);
   assert(Array.isArray(reordered) && reordered[0] === 'mp3', `السحب حفظ الترتيب فوراً عبر IPC (${reordered && reordered.slice(0, 4).join(',')})`);
 
+  /* ------------------- فيديوهات بدها تسجيل دخول: مطفي افتراضياً ------------------- */
+  const cookies = await win.webContents.executeJavaScript(`(() => {
+    const select = document.getElementById('cookiesBrowser');
+    const hint = document.getElementById('cookiesHint');
+    const pick = (value) => { select.value = value; select.dispatchEvent(new Event('change')); return hint.textContent; };
+    const first = { value: select.value, options: [...select.options].map((o) => o.textContent).join(), hint: hint.textContent };
+    return { ...first, chrome: pick('chrome'), firefox: pick('firefox') };
+  })()`);
+  assert(cookies.value === '' && cookies.options === 'مطفي,Firefox,Chrome', `الخيار مطفي، والمتصفحات الموجودة بس (${cookies.options})`);
+  assert(/Firefox/.test(cookies.hint) && /Chrome غالباً بيمنع/.test(cookies.chrome) && /ما بينحفظ/.test(cookies.firefox), 'شرح كل خيار');
+
   await win.webContents.executeJavaScript(`document.getElementById('save').click(); true`);
   await sleep(300);
+  assert(saved && saved.cookiesBrowser === 'firefox', `اسم المتصفح انحفظ (${saved && saved.cookiesBrowser})`);
   assert(saved && saved.formats && saved.formats.length === 9 && saved.formats.indexOf('rar') < 0, `الحفظ وصل: ${JSON.stringify(saved)}`);
   assert(saved && saved.formats.indexOf('pdf') >= 0 && saved.formats.indexOf('wav') >= 0, 'باقي الصيغ محفوظة');
   assert(

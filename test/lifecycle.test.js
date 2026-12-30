@@ -12,7 +12,7 @@ const { ModifierTracker } = require('../src/modifiers');
 const { trackChild, killChildren } = require('../src/engine/children');
 const { FileProbe } = require('../src/fileprobe');
 const { EXPLORER_SELECTION_SCRIPT, parseSelectionOutput } = require('../src/selection');
-const { jsRuntimeArgs, ytdlpEnv, ytdlpPath } = require('../src/download');
+const { BUNDLED_EXE, jsRuntimeArgs, ytdlpEnv } = require('../src/ytdlp');
 
 async function stagingTest(root) {
   const reg = new StagingRegistry(path.join(root, 'staging.json'));
@@ -120,7 +120,7 @@ function selectionTest() {
 /** yt-dlp لازم يتعرّف على ملف البرنامج كـ JavaScript runtime (رابط محلي مسكّر، بدون إنترنت) */
 function runtimeTest() {
   const res = require('child_process').spawnSync(
-    ytdlpPath(),
+    BUNDLED_EXE,
     ['--ignore-config', '--verbose', ...jsRuntimeArgs(), '--simulate', '--', 'http://127.0.0.1:9/x'],
     { encoding: 'utf8', env: ytdlpEnv(), windowsHide: true }
   );

@@ -304,8 +304,9 @@ Write-Output 'ESC_SENT'
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
-  const url = `${baseUrl}/sample.mp4`;
-  const slowUrl = `${baseUrl}/slow.mp4`;
+  // النسخة المبنية بترفض أي عنوان محلي مهما كان، فبدها فيديو من الإنترنت
+  const url = APP_EXE ? 'https://media.w3.org/2010/05/sintel/trailer.mp4' : `${baseUrl}/sample.mp4`;
+  const slowUrl = APP_EXE ? 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8' : `${baseUrl}/slow.mp4`;
 
   fs.writeFileSync(
     path.join(USER_DATA, 'prefs.json'),
@@ -316,6 +317,7 @@ Write-Output 'ESC_SENT'
     ...process.env,
     CONVERTER_USER_DATA: USER_DATA,
     CONVERTER_DOWNLOAD_URL: url,
+    CONVERTER_ALLOW_LOCAL: new URL(baseUrl).host,
     CONVERTER_SKIP_SAVE_DIALOG: '1',
     CONVERTER_TEST_LOG: logFile,
   };
@@ -356,7 +358,7 @@ Write-Output 'ESC_SENT'
       return { title: document.getElementById('hubTitle').textContent, sub: document.getElementById('hubSub').textContent };
     })()`);
     assert(hub.title === 'تنزيل فيديو', `عنوان الدولاب: ${hub.title}`);
-    assert(/127\.0\.0\.1/.test(hub.sub), `الموقع بالوسط: ${hub.sub}`);
+    assert(hub.sub.includes(new URL(url).hostname), `الموقع بالوسط: ${hub.sub}`);
 
     await cdp.eval(`document.querySelector('.chip[data-id="video1080"]').click(); true`);
 
@@ -553,7 +555,7 @@ Write-Output 'ESC_SENT'
       'الـ HUD اختفى بعد الإلغاء'
     );
     await sleep(500);
-    const leftovers = fs.readdirSync(videosCancel).filter((n) => /^slow\./i.test(n));
+    const leftovers = fs.readdirSync(videosCancel);
     assert(
       leftovers.length === 0,
       `ما في ملفات ناقصة بعد الإلغاء (${leftovers.join(', ') || 'نظيف'})`

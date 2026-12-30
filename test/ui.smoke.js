@@ -434,6 +434,21 @@ function assert(cond, label) {
   }))()`);
   assert(/2 من 3/.test(hudJob.title) && /Esc مرتين للإلغاء/.test(hudJob.esc) && hudJob.percent === '40%',
     `تقدّم التحويل على الشريط العلوي (${JSON.stringify(hudJob)})`);
+  // زر الإلغاء: للتنزيل بس، ولما يختفي تحت الماوس بيرجع الشريط شفاف للنقرات
+  const hudCalls = [];
+  for (const channel of ['hud:over-button', 'hud:cancel']) hudWin.webContents.ipc.on(channel, (_e, value) => hudCalls.push(value === undefined ? 'cancel' : value));
+  const hudCancel = (code = '') => hudWin.webContents.executeJavaScript(`(() => { const b = document.getElementById('hudCancel'); ${code}; return b.hidden; })()`);
+  const noCancel = await hudCancel();
+  const running = { status: 'downloading', title: 'جارٍ تنزيل الفيديو…', detail: '3.4 MB/s', percent: 40, canCancel: true };
+  hudWin.webContents.send('hud:state', running);
+  await sleep(100);
+  const shown = !(await hudCancel(`b.dispatchEvent(new MouseEvent('mouseenter')); b.click()`));
+  await sleep(100);
+  assert(noCancel && !shown && hudCalls.join() === 'true,false,cancel', `زر الإلغاء للتنزيل بس، وبينكبس مرة وحدة (${hudCalls})`);
+  hudWin.webContents.send('hud:state', { status: 'error', title: 'تعذّر تنزيل الفيديو', detail: 'سبب طويل '.repeat(12), wrap: true });
+  await sleep(100);
+  const lines = await hudWin.webContents.executeJavaScript(`Math.round(document.getElementById('hudDetail').offsetHeight / parseFloat(getComputedStyle(document.getElementById('hudDetail')).lineHeight))`);
+  assert(lines >= 2, `سبب الفشل بيلف على أكتر من سطر (${lines})`);
   hudWin.destroy();
 
   console.log('LOGS', JSON.stringify(logs));
