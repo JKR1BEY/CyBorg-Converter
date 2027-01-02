@@ -58,6 +58,9 @@ const CASES = {
       return { ...item, thumbnail: PIXEL, duration: item.duration || 31 };
     };
     const w = await open(items, { total: 300, preview });
+    // المعاينات بتيجي وحدة وحدة، والجهاز المشغول بياخد أكتر من لحظة
+    const ready = `[...document.querySelectorAll('.video img')].filter((i) => i.naturalWidth).length >= 2 && document.querySelectorAll('.video input:disabled').length >= 2`;
+    for (let i = 0; i < 100 && !(await w.js(ready)); i += 1) await sleep(50);
     await sleep(300);
     const rows = await w.js(`[...document.querySelectorAll('.video')].map((r) => [r.querySelector('.name').textContent, r.querySelector('.time').textContent,
       r.querySelector('.note').textContent, r.querySelector('img').naturalWidth, r.querySelector('input').disabled])`);
