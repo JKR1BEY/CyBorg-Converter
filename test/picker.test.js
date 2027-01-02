@@ -133,7 +133,7 @@ const CASES = {
 (async () => {
   await app.whenReady();
   app.on('window-all-closed', () => {});
-  ipcMain.handle('app:font-config', () => ({ family: 'Thmanyah Sans', stack: 'sans-serif', available: false, files: [] }));
+  ipcMain.handle('app:font-config', () => ({ family: 'IBM Plex Sans Arabic', stack: 'sans-serif', available: false, files: [] }));
   let count = 0;
   for (const [label, run] of Object.entries(CASES)) {
     await run();

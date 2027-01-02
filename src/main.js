@@ -77,7 +77,7 @@ const { StagingRegistry, cleanupJobTemps } = require('./staging');
 const { killChildren } = require('./engine/children');
 const { loadFontConfig, registerFontsWindows } = require('./fonts');
 
-/* إعداد الخط الموحّد (ثمانية) من assets/fonts/fonts.json — يُقرأ مرة وحدة */
+/* إعداد الخط الموحّد من assets/fonts/fonts.json — يُقرأ مرة وحدة */
 const fontConfig = loadFontConfig({ appRoot: path.join(__dirname, '..') });
 
 // مجلد إعدادات واضح بالإنكليزي بدل اسم عربي فيه مسافات
@@ -3361,7 +3361,7 @@ if (PREFLIGHT) {
   app.whenReady().then(() => {
     app.setAppUserModelId('com.muaz.fileconverter');
     scrubDiagAsync();
-    // تسجيل خط ثمانية على ويندوز في الخلفية (بدون نافذة أو حجب للواجهة)
+    // تسجيل خط الواجهة على ويندوز في الخلفية (بدون نافذة أو حجب للواجهة)
     registerFontsWindows(fontConfig)
       .then((res) => {
         diag('fonts-register', {

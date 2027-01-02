@@ -1,7 +1,7 @@
 'use strict';
 
 /* يطبّق إعداد الخط المركزي القادم من المين على كل واجهة (الإعدادات/الدولاب/الـ HUD).
-   - الخط الأساسي «Thmanyah Sans» محمّل أصلاً عبر fonts.css من assets/fonts.
+   - الخط الأساسي «IBM Plex Sans Arabic» محمّل أصلاً عبر fonts.css من assets/fonts.
    - إذا في بيان مخصّص (CONVERTER_FONT_MANIFEST / DIR / FILE) نضيف @font-face accordingly.
    - إذا الملف مفقود أو الـ API غير متاح، CSS الاحتياطي يخلّي الخط Segoe UI/Tahoma بدون أخطاء. */
 (function applyAppFont() {
@@ -22,7 +22,7 @@
       return;
     }
 
-    const family = String(cfg.family).replace(/["'\\;{}<>]/g, '').trim() || 'Thmanyah Sans';
+    const family = String(cfg.family).replace(/["'\\;{}<>]/g, '').trim() || 'IBM Plex Sans Arabic';
     const fallback = String(cfg.fallback || '"Segoe UI", "Tahoma", "Arial", sans-serif');
     const stack = String(cfg.stack || `"${family}", ${fallback}`);
     root.style.setProperty('--app-font', stack);

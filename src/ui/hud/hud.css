@@ -14,7 +14,7 @@ body {
   background: transparent;
   overflow: hidden;
   color: #f3f5ff;
-  font-family: var(--app-font, "Thmanyah Sans", "Segoe UI", "Tahoma", "Arial", sans-serif);
+  font-family: var(--app-font, "IBM Plex Sans Arabic", "Segoe UI", "Tahoma", "Arial", sans-serif);
   user-select: none;
   -webkit-user-select: none;
   pointer-events: none;
@@ -213,12 +213,14 @@ body {
   min-width: 0;
 }
 
+/* overflow-x: clip بيقص الطويل بنقط، وما بيقص نقطتين الياء من تحت متل hidden. وبدّه min-width: 0 حتى يصغر */
 .hud-title {
   font-size: 12px;
   font-weight: 700;
   color: #f4f6ff;
   white-space: nowrap;
-  overflow: hidden;
+  overflow-x: clip;
+  min-width: 0;
   text-overflow: ellipsis;
 }
 
@@ -227,7 +229,8 @@ body {
   font-weight: 600;
   color: #b8bfff;
   white-space: nowrap;
-  overflow: hidden;
+  overflow-x: clip;
+  min-width: 0;
   text-overflow: ellipsis;
   max-width: 118px;
 }
@@ -245,7 +248,7 @@ body {
   min-width: 0;
   flex: 1 1 auto;
   white-space: nowrap;
-  overflow: hidden;
+  overflow-x: clip;
   text-overflow: ellipsis;
 }
 
@@ -256,6 +259,7 @@ body {
   font-size: 11px;
   line-height: 1.5;
   white-space: normal;
+  overflow: hidden;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
 }
@@ -336,7 +340,7 @@ body {
   border-radius: 999px;
   color: #f4f6ff;
   background: rgba(255, 255, 255, 0.08);
-  font: 600 11px/1 var(--app-font, "Thmanyah Sans", "Segoe UI", "Tahoma", "Arial", sans-serif);
+  font: 600 11px/1 var(--app-font, "IBM Plex Sans Arabic", "Segoe UI", "Tahoma", "Arial", sans-serif);
   white-space: nowrap;
   cursor: pointer;
   pointer-events: auto;

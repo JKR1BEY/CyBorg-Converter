@@ -1,6 +1,6 @@
 'use strict';
 
-/* اختبار محمّل الخطوط المركزي (خط ثمانية):
+/* اختبار محمّل الخطوط المركزي:
    - قراءة البيان الافتراضي من assets/fonts/fonts.json
    - التخصيص عبر manifest / dir / file والرجوع الآمن عند النقص
    - بناء سكربت تسجيل ويندوز (AddFontResourceEx) وتشغيله مخفياً
@@ -31,20 +31,20 @@ function makeTemp() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'fc-fonts-'));
 }
 function copyBundledFont(dest) {
-  const src = path.join(ROOT, 'assets', 'fonts', 'thmanyahsans-Bold.otf');
+  const src = path.join(ROOT, 'assets', 'fonts', 'IBMPlexSansArabic-Bold.ttf');
   fs.copyFileSync(src, dest);
 }
 
 (async () => {
   await test('الخط الافتراضي من assets/fonts/fonts.json متاح وبكل الأوزان', async () => {
     const cfg = fonts.loadFontConfig({ appRoot: ROOT, env: {} });
-    assert(cfg.family === 'Thmanyah Sans', `العائلة: ${cfg.family}`);
+    assert(cfg.family === 'IBM Plex Sans Arabic', `العائلة: ${cfg.family}`);
     assert(cfg.available === true && cfg.source === 'bundled', `المصدر متاح: ${cfg.source}`);
-    assert(cfg.files.length === 5, `عدد ملفات الخط: ${cfg.files.length}`);
+    assert(cfg.files.length === 4, `عدد ملفات الخط: ${cfg.files.length}`);
     const weights = cfg.files.map((f) => f.weight).join(',');
-    assert(weights === '300,400,500,700,900', `الأوزان: ${weights}`);
-    assert(cfg.files.every((f) => f.format === 'opentype' && fs.existsSync(f.path)), 'ملفات OTF موجودة');
-    assert(/^"Thmanyah Sans", /.test(cfg.stack) && /Segoe UI/.test(cfg.stack), `سلسلة الاحتياط: ${cfg.stack}`);
+    assert(weights === '300,400,500,700', `الأوزان: ${weights}`);
+    assert(cfg.files.every((f) => f.format === 'truetype' && fs.existsSync(f.path)), 'ملفات TTF موجودة');
+    assert(/^"IBM Plex Sans Arabic", /.test(cfg.stack) && /Segoe UI/.test(cfg.stack), `سلسلة الاحتياط: ${cfg.stack}`);
   });
 
   await test('ملفات الواجهات مربوطة بمحمّل الخط المركزي', async () => {
@@ -55,7 +55,7 @@ function copyBundledFont(dest) {
       assert(/font-src 'self' file: data:/.test(html), `${rel}: CSP يسمح بالخطوط المحلية`);
     }
     const css = fs.readFileSync(path.join(ROOT, 'src', 'ui', 'fonts.css'), 'utf8');
-    for (const weight of [300, 400, 500, 700, 900]) {
+    for (const weight of [300, 400, 500, 700]) {
       assert(css.includes(`font-weight: ${weight};`), `@font-face وزن ${weight}`);
     }
     for (const rel of ['theme.css', 'radial/radial.css', 'hud/hud.css', 'notice/notice.css']) {
@@ -85,7 +85,7 @@ function copyBundledFont(dest) {
 
   await test('تخصيص المجلد عبر CONVERTER_FONT_DIR يلتقط ملف الخط ويخمّن وزنه', async () => {
     const dir = makeTemp();
-    fs.copyFileSync(path.join(ROOT, 'assets', 'fonts', 'thmanyahsans-Regular.otf'), path.join(dir, 'MyFont-Bold.otf'));
+    fs.copyFileSync(path.join(ROOT, 'assets', 'fonts', 'IBMPlexSansArabic-Regular.ttf'), path.join(dir, 'MyFont-Bold.otf'));
     fs.writeFileSync(path.join(dir, '.DS_Store'), 'junk');
     const cfg = fonts.loadFontConfig({ appRoot: ROOT, env: { CONVERTER_FONT_DIR: dir } });
     assert(cfg.source === 'dir-override' && cfg.available && cfg.custom, `المصدر: ${cfg.source}`);
@@ -97,7 +97,7 @@ function copyBundledFont(dest) {
   await test('CONVERTER_FONT_FILE مع عائلة ووزن مخصّصين', async () => {
     const dir = makeTemp();
     const file = path.join(dir, 'single.ttf');
-    fs.copyFileSync(path.join(ROOT, 'assets', 'fonts', 'thmanyahsans-Regular.otf'), file);
+    fs.copyFileSync(path.join(ROOT, 'assets', 'fonts', 'IBMPlexSansArabic-Regular.ttf'), file);
     const cfg = fonts.loadFontConfig({
       appRoot: ROOT,
       env: {
@@ -120,7 +120,7 @@ function copyBundledFont(dest) {
     });
     assert(missing.available === false && missing.files.length === 0, 'مجلد مفقود = غير متاح');
     assert(missing.stack === missing.fallback && /Segoe UI/.test(missing.stack), `سلسلة الرجوع: ${missing.stack}`);
-    assert(missing.family === 'Thmanyah Sans', 'العائلة الافتراضية محفوظة للفحص');
+    assert(missing.family === 'IBM Plex Sans Arabic', 'العائلة الافتراضية محفوظة للفحص');
     const badManifest = path.join(dir, 'fonts.json');
     fs.writeFileSync(badManifest, '{ not valid json');
     const broken = fonts.loadFontConfig({ manifestPath: badManifest, env: {} });
@@ -135,8 +135,8 @@ function copyBundledFont(dest) {
     assert(/Segoe UI/.test(fb) && /sans-serif/.test(fb), `الاحتياط الافتراضي: ${fb}`);
     assert(fonts.formatFromFile('a.otf') === 'opentype' && fonts.formatFromFile('a.ttf') === 'truetype', 'صيغ الملفات');
     assert(fonts.formatFromFile('a.woff2') === 'woff2' && fonts.formatFromFile('a.woff') === 'woff', 'woff');
-    assert(fonts.weightFromFileName('Thmanyah-SemiBold.otf').weight === 600, 'SemiBold = 600');
-    assert(fonts.weightFromFileName('Thmanyah-Black.otf').weight === 900, 'Black = 900');
+    assert(fonts.weightFromFileName('MyFont-SemiBold.otf').weight === 600, 'SemiBold = 600');
+    assert(fonts.weightFromFileName('MyFont-Black.otf').weight === 900, 'Black = 900');
     assert(fonts.weightFromFileName('unknown.otf').weight === 400, 'الافتراضي = 400');
   });
 
@@ -146,7 +146,8 @@ function copyBundledFont(dest) {
     assert(script.includes('AddFontResourceEx'), 'AddFontResourceEx موجود');
     assert(script.includes('0x001D'), 'بث WM_FONTCHANGE');
     assert(/HKCU:\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Fonts/.test(script), 'تسجيل HKCU');
-    assert(script.includes('thmanyahsans-Bold.otf'), 'أسماء ملفات الخط بالـ script');
+    assert(script.includes('IBMPlexSansArabic-Bold.ttf'), 'أسماء ملفات الخط بالـ script');
+    assert(/-not \(Test-Path -LiteralPath \$dest\)/.test(script) && !/Copy-Item[^\n]*-Force/.test(script), 'ما بيكتب فوق خط مركّب عند المستخدم');
     assert(script.includes("$ErrorActionPreference = 'SilentlyContinue'"), 'بدون أخطاء مزعجة');
   });
 
@@ -168,13 +169,13 @@ function copyBundledFont(dest) {
       spawnImpl: fakeSpawn,
       powershell: 'powershell.exe',
     });
-    assert(res.ok === true && res.pid === 4321 && res.files === 5, `النتيجة: ${JSON.stringify(res)}`);
+    assert(res.ok === true && res.pid === 4321 && res.files === 4, `النتيجة: ${JSON.stringify(res)}`);
     assert(spawnOpts && spawnOpts.windowsHide === true && spawnOpts.detached === true && spawnOpts.stdio === 'ignore', 'خيارات التشغيل المخفي');
     const args = spawnArgs.args;
     assert(args.includes('-WindowStyle') && args.includes('Hidden') && args.includes('-NoProfile'), 'معاملات PowerShell');
     const encoded = args[args.indexOf('-EncodedCommand') + 1];
     const decoded = Buffer.from(encoded, 'base64').toString('utf16le');
-    assert(decoded.includes('AddFontResourceEx') && decoded.includes('thmanyahsans-Bold.otf'), 'الأمر المشفّر سليم');
+    assert(decoded.includes('AddFontResourceEx') && decoded.includes('IBMPlexSansArabic-Bold.ttf'), 'الأمر المشفّر سليم');
   });
 
   await test('registerFontsWindows يتخطى الأنظمة غير ويندوز وغياب الملفات', async () => {

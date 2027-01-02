@@ -48,7 +48,7 @@ UnRAR source code (compiled into node-unrar-js) — freeware licence by Alexande
   It may be used to handle RAR archives free of charge, but may not be used to
   re-create the RAR compression algorithm, which is proprietary.
 Skia (compiled into @napi-rs/canvas) — BSD-3-Clause, Copyright (c) Google Inc.: https://skia.org
-Thmanyah Sans typeface — its own licence: assets/fonts/LICENSE-Thmanyah.pdf
+IBM Plex Sans Arabic typeface — SIL Open Font License 1.1: assets/fonts/OFL.txt
 
 NODE PACKAGES
 

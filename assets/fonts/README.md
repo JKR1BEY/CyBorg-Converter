@@ -1,7 +1,7 @@
-# Thmanyah Sans (خط ثمانية)
+# IBM Plex Sans Arabic
 
-الخط الأساسي الموحّد للتطبيق. الملفات الأصلية مأخوذة من حزمة
-`Thmanyah-Font-Family` المحلية، ورخصة الاستخدام مرفقة في `LICENSE-Thmanyah.pdf`.
+خط واجهة البرنامج. الملفات من مستودع [Google Fonts](https://github.com/google/fonts/tree/main/ofl/ibmplexsansarabic) بدون تعديل،
+ورخصته SIL Open Font License 1.1 (`OFL.txt`) بتسمح بتوزيعه مع البرنامج. بعد أي تبديل للخط: `npx electron scripts/make-update-card.js`.
 
 ## التخصيص
 

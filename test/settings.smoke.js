@@ -57,9 +57,9 @@ function assert(cond, label) {
   };
 
   ipcMain.handle('app:font-config', () => ({
-    family: 'Thmanyah Sans',
+    family: 'IBM Plex Sans Arabic',
     fallback: '"Segoe UI", "Tahoma", "Arial", sans-serif',
-    stack: '"Thmanyah Sans", "Segoe UI", "Tahoma", "Arial", sans-serif',
+    stack: '"IBM Plex Sans Arabic", "Segoe UI", "Tahoma", "Arial", sans-serif',
     available: true,
     source: 'bundled',
     custom: false,
@@ -259,8 +259,8 @@ function assert(cond, label) {
           source: root.dataset.fontSource,
           appFont: root.dataset.appFont || '',
           family: body.fontFamily,
-          loaded700: !!(document.fonts && document.fonts.check('700 14px "Thmanyah Sans"', 'أبج')),
-          loaded400: !!(document.fonts && document.fonts.check('400 12px "Thmanyah Sans"', 'أبج')),
+          loaded700: !!(document.fonts && document.fonts.check('700 14px "IBM Plex Sans Arabic"', 'أبج')),
+          loaded400: !!(document.fonts && document.fonts.check('400 12px "IBM Plex Sans Arabic"', 'أبج')),
         };
       })(),
       geometry: (() => {
@@ -394,8 +394,8 @@ function assert(cond, label) {
     `حالة تحميل الخط الموحّد (${JSON.stringify(initial.font)})`
   );
   assert(
-    /Thmanyah Sans/.test(initial.font.family) && initial.font.loaded400 && initial.font.loaded700,
-    `خط ثمانية مطبّق فعلياً على الواجهة (${initial.font.family})`
+    /IBM Plex Sans Arabic/.test(initial.font.family) && initial.font.loaded400 && initial.font.loaded700,
+    `خط الواجهة مطبّق فعلياً على الواجهة (${initial.font.family})`
   );
 
   assert(

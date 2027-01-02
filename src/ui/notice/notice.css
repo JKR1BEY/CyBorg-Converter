@@ -13,7 +13,7 @@ body {
   background: transparent;
   overflow: hidden;
   color: #f3f5ff;
-  font-family: var(--app-font, "Thmanyah Sans", "Segoe UI", "Tahoma", "Arial", sans-serif);
+  font-family: var(--app-font, "IBM Plex Sans Arabic", "Segoe UI", "Tahoma", "Arial", sans-serif);
   user-select: none;
 }
 

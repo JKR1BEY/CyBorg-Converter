@@ -53,9 +53,9 @@ function assert(cond, label) {
   ipcMain.on('overlay:noFiles', () => { noFiles += 1; });
   ipcMain.on('app:reveal', () => {});
   ipcMain.handle('app:font-config', () => ({
-    family: 'Thmanyah Sans',
+    family: 'IBM Plex Sans Arabic',
     fallback: '"Segoe UI", "Tahoma", "Arial", sans-serif',
-    stack: '"Thmanyah Sans", "Segoe UI", "Tahoma", "Arial", sans-serif',
+    stack: '"IBM Plex Sans Arabic", "Segoe UI", "Tahoma", "Arial", sans-serif',
     available: true,
     source: 'bundled',
     custom: false,
@@ -122,15 +122,15 @@ function assert(cond, label) {
           ready: document.documentElement.dataset.fontsReady,
           available: document.documentElement.dataset.fontAvailable,
           family: getComputedStyle(document.body).fontFamily,
-          loaded: !!(document.fonts && document.fonts.check('700 14px "Thmanyah Sans"', 'أبج')),
+          loaded: !!(document.fonts && document.fonts.check('700 14px "IBM Plex Sans Arabic"', 'أبج')),
         });
       } else setTimeout(wait, 40);
     })();
   })`);
   assert(
     radialFont.ready === '1' && radialFont.available === '1' &&
-      /Thmanyah Sans/.test(radialFont.family) && radialFont.loaded,
-    `خط ثمانية مطبّق على الدولاب (${JSON.stringify(radialFont)})`
+      /IBM Plex Sans Arabic/.test(radialFont.family) && radialFont.loaded,
+    `خط الواجهة مطبّق على الدولاب (${JSON.stringify(radialFont)})`
   );
 
   await win.webContents.executeJavaScript(`document.querySelector('.chip[data-id="docx"]').click(); true`);
@@ -412,17 +412,25 @@ function assert(cond, label) {
           ready: document.documentElement.dataset.fontsReady,
           available: document.documentElement.dataset.fontAvailable,
           family: getComputedStyle(document.body).fontFamily,
-          loaded: !!(document.fonts && document.fonts.check('600 12px "Thmanyah Sans"', 'أبج')),
+          loaded: !!(document.fonts && document.fonts.check('600 12px "IBM Plex Sans Arabic"', 'أبج')),
         });
       } else setTimeout(wait, 40);
     })();
   })`);
   assert(
     hudFont.ready === '1' && hudFont.available === '1' &&
-      /Thmanyah Sans/.test(hudFont.family) && hudFont.loaded,
-    `خط ثمانية مطبّق على الـ HUD (${JSON.stringify(hudFont)})`
+      /IBM Plex Sans Arabic/.test(hudFont.family) && hudFont.loaded,
+    `خط الواجهة مطبّق على الـ HUD (${JSON.stringify(hudFont)})`
   );
   const showCards = (...cards) => hudWin.webContents.send('hud:state', { cards: cards.map((c, i) => ({ key: `k${i}`, ...c })) });
+  showCards({ status: 'downloading', title: 'اسم طويل جداً ليي '.repeat(20), sub: 'MP3', detail: 'a.mp4', percent: 40 });
+  await sleep(150);
+  const longTitle = await hudWin.webContents.executeJavaScript(`(() => {
+    const el = document.querySelector('.hud-title');
+    const s = getComputedStyle(el);
+    return { cut: el.scrollWidth > el.clientWidth, dots: s.textOverflow, y: s.overflowY };
+  })()`);
+  assert(longTitle.cut && longTitle.dots === 'ellipsis' && longTitle.y === 'visible', `العنوان الطويل بينقص بنقط بدون قص الحروف من تحت (${JSON.stringify(longTitle)})`);
   showCards({ status: 'downloading', title: 'جارٍ التحويل (2 من 3)', sub: 'MP3', detail: 'a.mp4', percent: 40, escHint: 'مرتين للإلغاء' });
   await sleep(150);
   const hudJob = await hudWin.webContents.executeJavaScript(`(() => ({

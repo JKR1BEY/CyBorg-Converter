@@ -13,7 +13,7 @@ const { spawn } = require('child_process');
 const { pathToFileURL } = require('url');
 const { systemTool } = require('./paths');
 
-const DEFAULT_FAMILY = 'Thmanyah Sans';
+const DEFAULT_FAMILY = 'IBM Plex Sans Arabic';
 const DEFAULT_FALLBACK = '"Segoe UI", "Tahoma", "Arial", sans-serif';
 const FONT_EXT_RE = /\.(otf|ttf|ttc|woff2?)$/i;
 const WEIGHT_TOKENS = [
@@ -252,10 +252,11 @@ function buildWindowsFontRegisterScript(config) {
     "'@",
     "$native = Add-Type -MemberDefinition $sig -Name 'NativeFonts' -Namespace 'CyBorgFonts' -PassThru",
     "$destPaths = @()",
+    // خط معروف وممكن يكون المستخدم مركّبه لحاله، فما منكتب فوق ملف موجود
     "foreach ($e in $entries) {",
     "  $dest = Join-Path $fontDir $e.Leaf",
     "  try {",
-    "    if ($e.Source -and $e.Source -ne $dest -and (Test-Path -LiteralPath $e.Source)) { Copy-Item -LiteralPath $e.Source -Destination $dest -Force -ErrorAction Stop }",
+    "    if ($e.Source -and -not (Test-Path -LiteralPath $dest) -and (Test-Path -LiteralPath $e.Source)) { Copy-Item -LiteralPath $e.Source -Destination $dest -ErrorAction Stop }",
     "  } catch { }",
     "  if (Test-Path -LiteralPath $dest) {",
     "    $destPaths += $dest",

@@ -37,7 +37,8 @@ h1 {
 
 p {
   margin: 0;
-  overflow: hidden;
+  overflow-x: clip;
+  min-width: 0;
   color: var(--text-2);
   font-size: var(--fs-sm);
   text-overflow: ellipsis;
@@ -46,7 +47,8 @@ p {
 
 .host {
   max-width: 220px;
-  overflow: hidden;
+  overflow-x: clip;
+  min-width: 0;
   color: var(--text-3);
   font-size: var(--fs-sm);
   text-overflow: ellipsis;

@@ -112,7 +112,7 @@ contextBridge.exposeInMainWorld('api', {
     ipcRenderer.send('limits:upgrade');
   },
 
-  /* الخط الموحّد (ثمانية) */
+  /* الخط الموحّد */
   getFontConfig() {
     return ipcRenderer.invoke('app:font-config');
   },

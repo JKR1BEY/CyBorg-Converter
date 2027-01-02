@@ -13,7 +13,8 @@ h1 {
 p { margin: 0; }
 
 .head p {
-  overflow: hidden;
+  overflow-x: clip;
+  min-width: 0;
   color: var(--text-3);
   text-align: right;
   text-overflow: ellipsis;

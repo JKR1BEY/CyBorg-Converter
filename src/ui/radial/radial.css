@@ -13,7 +13,7 @@ body {
   background: transparent;
   overflow: hidden;
   color: #fff;
-  font-family: var(--app-font, "Thmanyah Sans", "Segoe UI", "Tahoma", "Arial", sans-serif);
+  font-family: var(--app-font, "IBM Plex Sans Arabic", "Segoe UI", "Tahoma", "Arial", sans-serif);
   user-select: none;
   -webkit-user-select: none;
   cursor: default;
@@ -93,7 +93,8 @@ body {
   font-size: 12.5px;
   font-weight: 600;
   max-width: 124px;
-  overflow: hidden;
+  overflow-x: clip;
+  min-width: 0;
   white-space: nowrap;
   text-overflow: ellipsis;
   text-align: center;
@@ -292,7 +293,8 @@ kbd {
   margin-top: 2px;
   font-size: 11.5px;
   color: rgba(255, 255, 255, 0.5);
-  overflow: hidden;
+  overflow-x: clip;
+  min-width: 0;
   white-space: nowrap;
   text-overflow: ellipsis;
   direction: ltr;
@@ -311,7 +313,8 @@ kbd {
   margin-top: 1px;
   font-size: 11px;
   color: rgba(120, 200, 255, 0.8);
-  overflow: hidden;
+  overflow-x: clip;
+  min-width: 0;
   white-space: nowrap;
   text-overflow: ellipsis;
   direction: ltr;
@@ -361,7 +364,8 @@ kbd {
 }
 
 .list li .name {
-  overflow: hidden;
+  overflow-x: clip;
+  min-width: 0;
   white-space: nowrap;
   text-overflow: ellipsis;
   direction: ltr;
