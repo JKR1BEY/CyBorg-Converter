@@ -2,7 +2,7 @@
 
 ## قبل النشر
 
-1. كل القرارات المفتوحة بـ [RELEASE_AUDIT.md](RELEASE_AUDIT.md) محسومة.
+1. كل القرارات المفتوحة بملف التدقيق المحلي محسومة.
 2. الرقم بـ `package.json` أعلى من آخر إصدار منشور، و [RELEASE_NOTES.md](RELEASE_NOTES.md) لنفس الرقم.
 3. إذا تغيّرت الاعتماديات: `node scripts/make-licenses.js`.
 4. `npm run lint` و `npm test` و `npm audit --omit=dev` ناجحين.
