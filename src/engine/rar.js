@@ -155,7 +155,9 @@ function runRar(exe, args, cwd, meta = {}) {
       const message =
         code === 1
           ? 'WinRAR خلّص بس مع تحذير — يمكن في ملف ما انضاف للأرشيف.'
-          : `WinRAR ما قدر يضغط الملفات (رمز الخروج ${code}).`;
+          : code === 6
+            ? 'WinRAR ما قدر يفتح ملف من الملفات — ممكن مفتوح ببرنامج تاني. سكّره وجرّب مرة تانية.'
+            : `WinRAR ما قدر يضغط الملفات (رمز الخروج ${code}).`;
       const out = new Error(message);
       out.code = code;
       out.exitCode = code;

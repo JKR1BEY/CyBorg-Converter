@@ -362,8 +362,11 @@ async function convert(filesInput, targetId, opts = {}) {
     if (err && err.cancelled) {
       err.outputs = outputs;
       err.completed = done - errors.length; // كم ملف أصلي نجح قبل الإلغاء
-    } else if (err && !err.place) {
-      err.place = placeProblem(err);
+    } else if (err) {
+      const place = err.place || placeProblem(err);
+      const message = await cleanError(err);
+      if (message !== err.message) throw Object.assign(new Error(message), { cause: err, place, exitCode: err.exitCode });
+      err.place = place;
     }
     throw err;
   } finally {
@@ -372,6 +375,7 @@ async function convert(filesInput, targetId, opts = {}) {
 }
 
 const DISK_FULL = 'ما في مساحة كافية على القرص';
+const IN_USE = 'ما قدرنا نوصل للملف — ممكن مفتوح ببرنامج تاني. سكّره وجرّب مرة تانية.';
 
 /** المشكلة بمكان الحفظ مش بالملف؟ ساعتها مكان تاني بيحلها */
 function placeProblem(err) {
@@ -379,17 +383,22 @@ function placeProblem(err) {
   return /ENOSPC/i.test(`${err && err.code} ${err && err.message}`) || String(err && err.message).includes(DISK_FULL) ? 'full' : undefined;
 }
 
+/** رسالة للمستخدم: رسايلنا العربية متل ما هي، ورسايل ويندوز والمكتبات بالعربي. الأصل بيضل بالسجل */
 async function cleanError(err, dir) {
   const msg = String((err && err.message) || err || 'خطأ غير معروف');
-  if (/HEIC|HEIF|DNG|LibRaw|heif-convert|dcraw|ImageMagick/i.test(msg)) return msg;
-  if (/unsupported image format|Input file contains unsupported/i.test(msg)) return 'الملف تالف أو غير مدعوم';
-  if (/password/i.test(msg)) return 'ملف PDF محمي بكلمة سر';
-  if (/ENOENT/.test(msg)) return 'الملف غير موجود';
+  // أخطاء الملفات أولاً: رسالتها فيها المسار، واسم الملف ممكن يكون فيه أي كلمة
   if (err && err.writeDenied) return deniedMessage(dir || (err.path ? path.dirname(err.path) : 'هذا المجلد'));
-  if (/EACCES|EPERM|EBUSY/.test(msg)) return 'ما قدرنا نوصل للملف — ممكن مفتوح ببرنامج تاني. سكّره وجرّب مرة تانية.';
+  if (/ENOENT/.test(msg)) return 'الملف غير موجود';
+  if (/EACCES|EPERM|EBUSY/.test(msg)) return IN_USE;
   if (/ENOSPC/i.test(msg)) return DISK_FULL;
-  if (/Cannot find module 'mammoth'/.test(msg)) return 'محرّك وورد غير مثبّت';
-  return msg;
+  const text = msg.replace(/[a-z]:[\\/][^'"\n]*/gi, '');
+  if (/[\u0600-\u06FF]/.test(text)) return msg;
+  if (/Permission denied/i.test(text)) return IN_USE; // ffmpeg
+  if (/password/i.test(text)) return 'ملف PDF محمي بكلمة سر';
+  if (/pixel limit|too large|greater than 2 GiB/i.test(text)) return 'الملف أكبر من اللي بيقدر عليه هالتحويل.';
+  if (/Cannot find module 'mammoth'/.test(text)) return 'محرّك وورد غير مثبّت';
+  if (/unsupported|corrupt|invalid|is empty|central directory|zip file/i.test(text)) return 'الملف تالف أو غير مدعوم';
+  return 'ما قدرنا نحوّل الملف. ممكن يكون تالف أو غير مدعوم.';
 }
 
 module.exports = {
