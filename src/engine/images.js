@@ -15,9 +15,25 @@ const {
 
 /* ------------------------------- ترميز الصور ------------------------------- */
 
+/** sharp ما بيقرأ BMP، فمنفكّها بمحرّك الرسم المرفق (تبع صفحات PDF). التالفة بترجع متل ما هي وبتفشل عند sharp */
+async function decodeBmp(buffer) {
+  if (buffer.toString('latin1', 0, 2) !== 'BM') return buffer;
+  const { createCanvas, loadImage } = require('@napi-rs/canvas');
+  try {
+    const image = await loadImage(buffer);
+    const canvas = createCanvas(image.width, image.height);
+    canvas.getContext('2d').drawImage(image, 0, 0);
+    return await canvas.encode('png');
+  } catch (err) {
+    logError('bmp-decode', err);
+    return buffer;
+  }
+}
+
 /** يرمّز صورة (Buffer) إلى الصيغة المطلوبة ويرجّع Buffer */
-async function encodeImage(inputBuffer, target, opts = {}) {
+async function encodeImage(input, target, opts = {}) {
   const quality = opts.quality ?? 90;
+  const inputBuffer = await decodeBmp(input);
 
   if (target === 'heic') {
     try {
@@ -340,7 +356,8 @@ async function decodeWithExternalTool(inputBuffer, inputPath, originalErr, opts 
 }
 
 /** يتأكد إن الصورة قابلة للقراءة، ويفك HEIC/DNG عبر أداة خارجية إذا لزم */
-async function ensureDecodable(inputBuffer, inputPath, opts = {}) {
+async function ensureDecodable(input, inputPath, opts = {}) {
+  const inputBuffer = await decodeBmp(input);
   const special = isSpecialImage(inputPath, inputBuffer);
   try {
     if (special) {
