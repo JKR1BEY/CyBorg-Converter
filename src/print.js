@@ -39,7 +39,7 @@ async function renderHtmlToPdf(html, opts = {}) {
       width: 900,
       height: 1200,
       webPreferences: {
-        sandbox: false,
+        sandbox: true,
         javascript: false,
         backgroundThrottling: false,
       },

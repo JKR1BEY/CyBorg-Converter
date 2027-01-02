@@ -2155,7 +2155,7 @@ async function pickFiles() {
 /* --------------------- رصد السحب + اختصار التحويل عالمستوى ------------------ */
 
 let hook = null;
-const hookInfo = { ready: false, error: null, arms: 0, lastArm: null, startedAt: null };
+const hookInfo = { ready: false };
 
 function currentConvertShortcut() {
   const sc = parseShortcut(prefs.shortcuts && prefs.shortcuts.convert);
@@ -2431,14 +2431,11 @@ function startGestureWatcher() {
 
     hook.start();
     hookInfo.ready = true;
-    hookInfo.error = null;
-    hookInfo.startedAt = Date.now();
     diag('hook-start', { ok: true });
   } catch (err) {
     reportError('hook-start', err, { path: __dirname, drive: driveLabel(__dirname) });
     hookInfo.ready = false;
-    hookInfo.error = String((err && err.message) || err);
-    diag('hook-start', { ok: false, message: hookInfo.error });
+    diag('hook-start', { ok: false, message: String((err && err.message) || err) });
   }
 }
 
@@ -2511,8 +2508,6 @@ function armWheel(phys) {
     return;
   }
   const p = phys ? dipPoint(phys) : screen.getCursorScreenPoint();
-  hookInfo.arms += 1;
-  hookInfo.lastArm = Date.now();
   testLog('arm', { x: p.x, y: p.y, scale: screen.getDisplayNearestPoint(p).scaleFactor || 1 });
   diag('arm', { x: p.x, y: p.y, scale: screen.getDisplayNearestPoint(p).scaleFactor || 1, phys });
   showOverlay('drop', [], p);
@@ -2553,46 +2548,6 @@ function setAutoLaunch(enabled) {
       buttons: ['حسناً'],
     });
   }
-}
-
-// eslint-disable-next-line no-unused-vars -- مش مربوطة بالقائمة حالياً
-function showDiagnosticsStatus() {
-  let probeState = 'غير متاح — الدولاب بيفتح مع أي سحب';
-  if (ALLOW_ANY_DRAG) probeState = 'ملغي (وضع الاختبار)';
-  else if (fileProbe.available) probeState = 'شغّال ✓';
-
-  const lines = [
-    `إصدار البرنامج: ${app.getVersion()}`,
-    `رصد الماوس واختصار التحويل (${formatShortcut(prefs.shortcuts.convert)}): ${hookInfo.ready ? 'شغّال ✓' : 'متوقف ✗'}`,
-    `فحص "فوق ملف": ${probeState}`,
-  ];
-  lines.push(`صيغ الدولاب: ${wheelTargets().map((t) => t.label).join(' · ')}`);
-  if (hookInfo.error) lines.push(`خطأ الرصد: ${hookInfo.error}`);
-  if (hookInfo.startedAt) lines.push(`بدأ الرصد: ${new Date(hookInfo.startedAt).toLocaleString('ar')}`);
-  lines.push(`مرات فتح الدولاب: ${hookInfo.arms}`);
-  lines.push(
-    hookInfo.lastArm
-      ? `آخر مرة فتح: ${new Date(hookInfo.lastArm).toLocaleString('ar')}`
-      : 'ما فتح الدولاب ولا مرة بهذه الجلسة'
-  );
-  lines.push('');
-  lines.push('إذا الدولاب ما بيفتح: سكّر البرنامج من "الخروج" وشغّله من جديد، وتأكد إنه شغّال جنب الساعة.');
-  lines.push(`سجل التشخيص: ${diagFilePath()}`);
-
-  dialog
-    .showMessageBox({
-      type: hookInfo.ready ? 'info' : 'warning',
-      title: 'حالة محوّل الملفات',
-      message: hookInfo.ready ? 'الرصد شغّال' : 'الرصد متوقف',
-      detail: lines.join('\n'),
-      buttons: ['فتح السجل', 'إغلاق'],
-      defaultId: 1,
-      cancelId: 1,
-      noLink: true,
-    })
-    .then((r) => {
-      if (r.response === 0) shell.openPath(diagFilePath());
-    });
 }
 
 /** القائمة بتنبنى من جديد لما تبلّش أو تخلص عملية (بند الإلغاء) */
@@ -2657,40 +2612,6 @@ function createTray() {
       }
     }, 1200);
   }
-}
-
-// eslint-disable-next-line no-unused-vars -- مش مربوطة بالقائمة حالياً
-function showHelp() {
-  const convertLabel = formatShortcut(prefs.shortcuts.convert);
-  const downloadLabel = formatShortcut(prefs.shortcuts.download);
-  dialog.showMessageBox({
-    type: 'info',
-    title: 'كيف تستعمل محوّل الملفات',
-    message: `اسحب وطبّق ${convertLabel}`,
-    detail:
-      '١. من المستكشف، امسك الملف بالماوس وابدأ تسحبه.\n' +
-      `٢. وأنت ساحب، طبّق اختصار التحويل (${convertLabel}) — بيطلع دولاب الصيغ حوالين المؤشر (بسرعة).\n` +
-      '٣. أفلت الملف فوق الصيغة اللي بدك إياها:\n' +
-      '     PDF · DOC (وورد) · PNG · JPG · HEIC · DNG · ZIP · RAR (ضغط) · MP3 · WAV\n' +
-      '٤. الملف الجديد بينحفظ جنب الأصلي.\n' +
-      '     وإذا اخترت "اسألني كل مرة" من الإعدادات، بتختار الاسم والمكان قبل كل تحويل.\n\n' +
-      '٥. بدك تشيل أو تضيف صيغ من الدولاب، أو تغيّر الاختصارات؟ من أيقونة البرنامج جنب الساعة اختار "الإعدادات".\n' +
-      '     لازم تختار صيغة وحدة على الأقل.\n\n' +
-      `لو تركت مفاتيح اختصار التحويل (${convertLabel}) قبل الإفلات، الدولاب بيسكّر — طبّقها مرة تانية وبيرجع.\n\n` +
-      'الدولاب بيفتح بس إذا مسكت الملف بالماوس من المستكشف — إذا ضغطت على الفراغ أو على نافذة تانية ما بيفتح.\n\n' +
-      'أمثلة: صورة ← PDF أو وورد أو PNG/JPG/HEIC/DNG، PDF ← صور أو وورد، وورد ← PDF، فيديو ← MP3/WAV، أي ملف/مجلد ← ZIP أو RAR.\n' +
-      'فك الضغط: إذا سحبت ملف ZIP أو RAR وضغطت ZIP أو RAR — أو أفلته بأي مكان بالدولاب — بينفك جوّا مجلد باسم الأرشيف.\n' +
-      'RAR: الضغط بملف .rar بيحتاج برنامج WinRAR منصّب على الجهاز. أما الفك فما بيحتاج WinRAR — ZIP و RAR بينفكّوا بدون برامج.\n' +
-      'HEIC/DNG: القراءة أو التحويل لـ HEIC/DNG ممكن يحتاج أدوات خارجية (ImageMagick / heif-convert / LibRaw) حسب الجهاز.\n\n' +
-      'بديل: Ctrl+Alt+C يحوّل الملفات المحددة في المستكشف، أو من أيقونة البرنامج جنب الساعة.\n' +
-      `تنزيل فيديو: انسخ رابط الفيديو من أي موقع واضغط ${downloadLabel} —\n` +
-      '     بيطلع دولاب التنزيل: 1080p أو 720p أو 480p أو 360p أو MP4 (أفضل جودة) أو MP3.\n' +
-      '     بعد ما تختار، بتطلع نافذة حفظ: غيّر اسم الملف واختار مجلد الحفظ قبل ما يبدأ التنزيل.\n' +
-      '     إذا الرابط فيه أكتر من فيديو، بتطلعلك قائمة تختار منها.\n' +
-      'إذا الدولاب ما فتح: سكّر البرنامج من "الخروج" وشغّله من جديد.',
-    buttons: ['تمام'],
-    noLink: true,
-  });
 }
 
 /* --------------------------------- الأحداث ------------------------------- */
@@ -3428,6 +3349,14 @@ if (PREFLIGHT) {
 } else {
   // ويندوز ممكن يسلّم هالحدث بنص إنشاء نافذة، ووقتها كان ينعمل إشعارين وما يختفي ولا واحد. فمننطر لحد ما تجهز
   app.on('second-instance', () => setImmediate(openedAgain));
+
+  // صفحات البرنامج ما بتطلع منها لأي مكان ولا بتفتح نوافذ. نوافذ مواقع التنزيل إلها قواعدها (pagecapture.js)
+  app.on('web-contents-created', (_e, contents) => {
+    contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    contents.on('will-navigate', (e) => {
+      if (contents.getURL().startsWith('file:')) e.preventDefault();
+    });
+  });
 
   app.whenReady().then(() => {
     app.setAppUserModelId('com.muaz.fileconverter');

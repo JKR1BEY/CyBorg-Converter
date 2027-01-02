@@ -272,27 +272,6 @@ function showProgressCard(targetId) {
 
 /* ------------------------------- أحداث السحب ------------------------------ */
 
-/* أثر تشخيصي صغير لآخر أحداث السحب (يفيد بالاختبار الآلي) */
-window.__dragTrace = [];
-['dragenter', 'dragover', 'dragleave', 'drop'].forEach((type) => {
-  window.addEventListener(
-    type,
-    (e) => {
-      if (window.__dragTrace.length > 40) window.__dragTrace.shift();
-      window.__dragTrace.push({
-        type,
-        t: Date.now(),
-        state,
-        mode,
-        x: e.clientX,
-        y: e.clientY,
-        types: Array.from((e.dataTransfer && e.dataTransfer.types) || []),
-      });
-    },
-    true
-  );
-});
-
 window.addEventListener('dragenter', (e) => {
   if (state !== 'wheel' || mode !== 'drop') return;
   e.preventDefault();
