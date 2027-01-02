@@ -41,7 +41,9 @@ const {
  *           signal?: AbortSignal,
  *           onProgress?: (p: {done:number,total:number,file?:string,note?:string,percent?:number}) => void }} opts
  *   الإلغاء (signal) بيرمي خطأ فيه cancelled=true و outputs و completed = اللي خلص قبل الإلغاء
- * @returns {Promise<{outputs: string[], errors: {file:string,message:string}[]}>}
+ *   اسم موجود ما بينكتب فوقه: بياخد (1) وبعدها (2)
+ * @returns {Promise<{outputs: string[], errors: {file:string,message:string,place?:'denied'|'full'}[]}>}
+ *   place = المشكلة بمكان الحفظ مش بالملف (موجودة كمان على الخطأ المرمي)
  */
 async function convert(filesInput, targetId, opts = {}) {
   const target = TARGETS[targetId];
@@ -95,7 +97,7 @@ async function convert(filesInput, targetId, opts = {}) {
     } catch (err) {
       err.writeDenied = await isWriteDenied(err, saveDir);
       logFileError('save-dir', err, saveDir);
-      throw Object.assign(new Error(await cleanError(err, saveDir)), { cause: err });
+      throw Object.assign(new Error(await cleanError(err, saveDir)), { cause: err, place: placeProblem(err) });
     }
   }
 
@@ -108,10 +110,10 @@ async function convert(filesInput, targetId, opts = {}) {
   function destFor(sourceDir, base, ext) {
     if (singleOut && !singleUsed) {
       singleUsed = true;
-      return singleOut;
+      return uniquePath(path.dirname(singleOut), baseName(singleOut), path.extname(singleOut) || ext, reserved, 1);
     }
     const dir = outDir || (singleOut ? path.dirname(singleOut) : sourceDir);
-    return uniquePath(dir, base, ext, reserved);
+    return uniquePath(dir, base, ext, reserved, 1);
   }
 
   const report = (extra = {}) => onProgress({ done, total, ...extra });
@@ -130,13 +132,12 @@ async function convert(filesInput, targetId, opts = {}) {
       }
 
       if (extractable) {
-        const destRoot = outDir || (singleOut ? path.dirname(singleOut) : path.dirname(files[0]));
-        await ensureDir(destRoot);
-
         for (const file of files) {
           throwIfCancelled(signal);
+          const destRoot = outDir || path.dirname(singleOut || file);
           try {
-            const folder = uniqueDir(destRoot, baseName(file) || 'أرشيف', reserved);
+            await ensureDir(destRoot);
+            const folder = uniqueDir(destRoot, baseName(file) || 'أرشيف', reserved, 1);
             await fs.mkdir(folder, { recursive: true });
             report({ file, note: 'فك ضغط الأرشيف…' });
             try {
@@ -153,7 +154,7 @@ async function convert(filesInput, targetId, opts = {}) {
           } catch (err) {
             if (err && err.cancelled) throw err;
             logFileError('extract-file', err, file, { dest: destRoot });
-            errors.push({ file, message: await cleanError(err) });
+            errors.push({ file, message: await cleanError(err), place: placeProblem(err) });
           }
           done += 1;
           report({ file });
@@ -301,17 +302,20 @@ async function convert(filesInput, targetId, opts = {}) {
               await writeFileAtomic(outPath, pages[0].buffer);
               outputs.push(outPath);
             } else {
-              for (const p of pages) {
-                throwIfCancelled(signal);
-                const suffix = `-صفحة${p.page}`;
-                const outPath = uniquePath(
-                  targetDir,
-                  targetBase + suffix,
-                  TARGET_EXT[targetId],
-                  reserved
-                );
-                await writeFileAtomic(outPath, p.buffer);
-                outputs.push(outPath);
+              const written = [];
+              try {
+                for (const p of pages) {
+                  throwIfCancelled(signal);
+                  const outPath = uniquePath(targetDir, `${targetBase}-صفحة${p.page}`, TARGET_EXT[targetId], reserved, 1);
+                  await writeFileAtomic(outPath, p.buffer);
+                  written.push(outPath);
+                }
+              } catch (err) {
+                // المكان امتلى بالنص: الملف كله بينعاد بمكان تاني، فما منترك نص صفحاته هون
+                if (placeProblem(err)) for (const page of written.splice(0)) await fs.unlink(page).catch(() => {});
+                throw err;
+              } finally {
+                outputs.push(...written);
               }
             }
           }
@@ -353,7 +357,7 @@ async function convert(filesInput, targetId, opts = {}) {
       } catch (err) {
         if (err && err.cancelled) throw err;
         logFileError('convert-file', err, file, { targetId });
-        errors.push({ file, message: await cleanError(err) });
+        errors.push({ file, message: await cleanError(err), place: placeProblem(err) });
       }
       done += 1;
       report({ file });
@@ -364,11 +368,21 @@ async function convert(filesInput, targetId, opts = {}) {
     if (err && err.cancelled) {
       err.outputs = outputs;
       err.completed = done - errors.length; // كم ملف أصلي نجح قبل الإلغاء
+    } else if (err && !err.place) {
+      err.place = placeProblem(err);
     }
     throw err;
   } finally {
     if (ownsTemp && jobTemp) await removeJobTemp(jobTemp);
   }
+}
+
+const DISK_FULL = 'ما في مساحة كافية على القرص';
+
+/** المشكلة بمكان الحفظ مش بالملف؟ ساعتها مكان تاني بيحلها */
+function placeProblem(err) {
+  if (err && err.writeDenied) return 'denied';
+  return /ENOSPC/i.test(`${err && err.code} ${err && err.message}`) || String(err && err.message).includes(DISK_FULL) ? 'full' : undefined;
 }
 
 async function cleanError(err, dir) {
@@ -379,7 +393,7 @@ async function cleanError(err, dir) {
   if (/ENOENT/.test(msg)) return 'الملف غير موجود';
   if (err && err.writeDenied) return deniedMessage(dir || (err.path ? path.dirname(err.path) : 'هذا المجلد'));
   if (/EACCES|EPERM|EBUSY/.test(msg)) return 'ما قدرنا نوصل للملف — ممكن مفتوح ببرنامج تاني. سكّره وجرّب مرة تانية.';
-  if (/ENOSPC/i.test(msg)) return 'ما في مساحة كافية على القرص';
+  if (/ENOSPC/i.test(msg)) return DISK_FULL;
   if (/Cannot find module 'mammoth'/.test(msg)) return 'محرّك وورد غير مثبّت';
   return msg;
 }

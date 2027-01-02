@@ -1,6 +1,7 @@
 'use strict';
 
 const grid = document.getElementById('grid');
+const saveModeBox = document.getElementById('saveMode');
 const errorBox = document.getElementById('error');
 const selectAllBtn = document.getElementById('selectAll');
 const clearAllBtn = document.getElementById('clearAll');
@@ -87,7 +88,8 @@ let recordingAction = null; // 'convert' | 'download' | null
 const heldModifiers = new Set();
 let suppressClick = false;
 let saving = false;
-let savedState = ''; // الصيغ والاختصارات المحفوظة
+let saveMode = 'same'; // مكان الملفات المحوّلة
+let savedState = ''; // الصيغ والاختصارات ومكان الحفظ المحفوظين
 let sentDirty = false;
 let restarting = ''; // '' | asked | going
 let updatePhase = 'checking'; // checking | latest | available | manual | downloading | waiting | installing | error
@@ -516,7 +518,7 @@ function normalizeShortcuts(value) {
 
 /** العملية الرئيسية بتسأل قبل إعادة التشغيل إذا في تغييرات ما انحفظت (الترتيب بينحفظ لحاله) */
 function currentState() {
-  return JSON.stringify([[...enabled].sort(), shortcuts.convert, shortcuts.download]);
+  return JSON.stringify([[...enabled].sort(), shortcuts.convert, shortcuts.download, saveMode]);
 }
 
 function syncDirty() {
@@ -964,6 +966,16 @@ function setEnabled(ids) {
   refresh();
 }
 
+function setSaveMode(mode) {
+  saveMode = mode;
+  for (const input of saveModeBox.querySelectorAll('input')) input.checked = input.value === mode;
+}
+
+saveModeBox.addEventListener('change', (e) => {
+  saveMode = e.target.value;
+  syncDirty();
+});
+
 function render(items) {
   grid.innerHTML = '';
   items.forEach((item) => {
@@ -1020,6 +1032,7 @@ async function init(options = {}) {
     defaultOrder = (data && data.defaultOrder) || formats.map((f) => f.id);
     enabled = new Set((data && data.enabled) || []);
     shortcuts = normalizeShortcuts(data && data.shortcuts);
+    setSaveMode((data && data.saveMode) || 'same');
     savedState = currentState();
     recordingAction = null;
     heldModifiers.clear();
@@ -1067,7 +1080,7 @@ saveBtn.addEventListener('click', async () => {
   saveBtn.classList.add('is-saving');
   saveBtn.setAttribute('aria-busy', 'true');
   try {
-    const payload = { formats: ids, order: formats.map((f) => f.id), shortcuts: { ...shortcuts } };
+    const payload = { formats: ids, order: formats.map((f) => f.id), shortcuts: { ...shortcuts }, saveMode };
     const res = window.api.saveSettings
       ? await window.api.saveSettings(payload)
       : await window.api.saveWheelFormats(ids);

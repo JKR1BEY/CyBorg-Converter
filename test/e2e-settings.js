@@ -211,7 +211,7 @@ function readPrefs() {
     await sleep(400);
     // ننتظر ما تخلص قراءة الإعدادات وترسم الصيغ (القراءة عبر IPC غير متزامنة)، وتاخد النافذة ارتفاعها النهائي
     for (let i = 0; i < 40; i += 1) {
-      if (await scdp.eval(`document.querySelectorAll('.fmt').length === 10 && outerHeight - innerHeight < 24`)) break;
+      if (await scdp.eval(`document.querySelectorAll('#grid .fmt').length === 10 && outerHeight - innerHeight < 24`)) break;
       await sleep(150);
     }
     const settingsUi = await scdp.eval(`(() => {
@@ -223,7 +223,7 @@ function readPrefs() {
       const btnStyle = closeBtn ? getComputedStyle(closeBtn) : null;
       const win = { iw: innerWidth, ih: innerHeight, ow: outerWidth, oh: outerHeight, sx: screenX, sy: screenY };
       return {
-        cards: document.querySelectorAll('.fmt').length,
+        cards: document.querySelectorAll('#grid .fmt').length,
         checked: [...document.querySelectorAll('input[data-id]:checked')].map((i) => i.dataset.id),
         hasCounter: !!document.getElementById('counter'),
         hasOldNote: !!document.querySelector('p.note, .note'),
@@ -374,8 +374,8 @@ function readPrefs() {
       dnd('.fmt[data-id="mp3"]', '.fmt[data-id="pdf"]');
       dnd('.fmt[data-id="mp3"]', '.fmt[data-id="docx"]');
       await new Promise((r) => setTimeout(r, 250));
-      const order = [...document.querySelectorAll('.fmt')].map((el) => el.dataset.id);
-      const checked = [...document.querySelectorAll('.fmt input:checked')].map((i) => i.dataset.id);
+      const order = [...document.querySelectorAll('#grid .fmt')].map((el) => el.dataset.id);
+      const checked = [...document.querySelectorAll('#grid .fmt input:checked')].map((i) => i.dataset.id);
       const wheel = (() => {
         document.getElementById('previewWheelBtn').click();
         const ids = [...document.querySelectorAll('.full-slice')].map((el) => el.dataset.id);
@@ -448,7 +448,7 @@ function readPrefs() {
     if (st2) {
       const s2 = connect(st2.webSocketDebuggerUrl);
       await s2.ready;
-      await waitFor(async () => (await s2.eval(`document.querySelectorAll('.fmt').length === 10 && outerHeight - innerHeight < 24`)) || null, 8000);
+      await waitFor(async () => (await s2.eval(`document.querySelectorAll('#grid .fmt').length === 10 && outerHeight - innerHeight < 24`)) || null, 8000);
       const tb2 = await s2.eval(`(() => {
         const tb = document.getElementById('titlebar');
         const btn = document.getElementById('winClose');

@@ -432,7 +432,7 @@ function assert(cond, label) {
   }))()`);
   assert(/2 من 3/.test(hudJob.title) && /Esc مرتين للإلغاء/.test(hudJob.esc) && hudJob.percent === '40%',
     `تقدّم التحويل على الشريط العلوي (${JSON.stringify(hudJob)})`);
-  // زر الإلغاء: للتنزيل بس، ولما يختفي تحت الماوس بيرجع الشريط شفاف للنقرات
+  // زر الإلغاء: للتنزيل بس، والصفحة بتعرف من مكان المؤشر إذا تحته زر
   const hudCalls = [];
   for (const channel of ['hud:over-button', 'hud:cancel', 'hud:action']) hudWin.webContents.ipc.on(channel, (_e, ...values) => hudCalls.push(values.join(':')));
   const hudCancel = (code = '') => hudWin.webContents.executeJavaScript(`(() => { const b = document.querySelector('.hud-cancel'); ${code}; return b.hidden; })()`);
@@ -440,7 +440,15 @@ function assert(cond, label) {
   const running = { status: 'downloading', title: 'جارٍ تنزيل الفيديو…', detail: '3.4 MB/s', percent: 40, canCancel: true };
   showCards(running);
   await sleep(100);
-  const shown = !(await hudCancel(`b.dispatchEvent(new MouseEvent('mouseenter')); b.click()`));
+  const cursorAt = async (selector) => {
+    const point = selector ? await hudWin.webContents.executeJavaScript(`(() => { const r = document.querySelector('${selector}').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`) : { x: 1, y: 139 };
+    const before = hudCalls.length;
+    hudWin.webContents.send('hud:cursor', point);
+    for (let i = 0; i < 100 && hudCalls.length === before; i += 1) await sleep(20);
+  };
+  await cursorAt('.hud-cancel');
+  await cursorAt('');
+  const shown = !(await hudCancel('b.click()'));
   await sleep(100);
   assert(noCancel && !shown && hudCalls.join() === 'true,false,k0', `زر الإلغاء للتنزيل بس، وبينكبس مرة وحدة (${hudCalls})`);
   showCards({ status: 'error', title: 'تعذّر تنزيل الفيديو', detail: 'سبب طويل '.repeat(12), wrap: true });
@@ -455,7 +463,10 @@ function assert(cond, label) {
   const many = await hudWin.webContents.executeJavaScript(`(() => {
     const all = [...document.querySelectorAll('.island')];
     all[1].querySelector('.hud-cancel').click();
-    for (const b of all[2].querySelectorAll('.hud-action')) b.click();
+    // ويندوز أحياناً بيوصّل «رفع الزر» لحاله. والنقرة الكاملة (رفع + click) بتنحسب مرة
+    for (const b of all[2].querySelectorAll('.hud-action')) b.dispatchEvent(new MouseEvent('mouseup', { button: 0 }));
+    all[2].querySelector('.hud-action').click();
+    all[2].querySelector('.hud-action').dispatchEvent(new MouseEvent('mouseup', { button: 2 }));
     return { cards: all.length, more: document.getElementById('hudMore').textContent, esc: all.map((c) => !c.querySelector('.hud-esc').hidden).join(), labels: all[2].querySelector('.hud-actions').innerText };
   })()`);
   await sleep(100);

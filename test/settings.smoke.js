@@ -76,6 +76,7 @@ function assert(cond, label) {
           formats: payload.formats,
           order: payload.order || null,
           shortcuts: payload.shortcuts || null,
+          saveMode: payload.saveMode,
         };
     return { ok: true, enabled: saved.formats, order: saved.order, shortcuts: saved.shortcuts };
   });
@@ -128,8 +129,8 @@ function assert(cond, label) {
   const initial = await win.webContents.executeJavaScript(`(() => {
     const version = document.getElementById('appVersion');
     return {
-      cards: document.querySelectorAll('.fmt').length,
-      names: [...document.querySelectorAll('.fmt-name')].map((n) => n.textContent),
+      cards: document.querySelectorAll('#grid .fmt').length,
+      names: [...document.querySelectorAll('#grid .fmt-name')].map((n) => n.textContent),
       checked: [...document.querySelectorAll('input[data-id]:checked')].map((i) => i.dataset.id),
       hasCounter: !!document.getElementById('counter'),
       hasOldNote: !!document.querySelector('p.note, .note'),
@@ -281,7 +282,7 @@ function assert(cond, label) {
             getComputedStyle(fmt).borderRadius === getComputedStyle(row).borderRadius &&
             Math.abs(bw(fmt) - bw(row)) < 0.05 && bw(fmt) > 0.4 &&
             getComputedStyle(fmt).borderTopColor === getComputedStyle(row).borderTopColor),
-          samePanelTopStyle: tops.length === 3 && tops.every((top) => top.offsetHeight === tops[0].offsetHeight),
+          samePanelTopStyle: tops.length === 4 && tops.every((top) => top.offsetHeight === tops[0].offsetHeight),
           buttonHeights: [...new Set([...document.querySelectorAll('.btn, .shortcut-value')].map((b) => b.offsetHeight).filter(Boolean))].sort().join(','),
           fontSizes: [...new Set([...document.querySelectorAll('.shell *')].map((e) => parseFloat(getComputedStyle(e).fontSize)))],
           noUpdatePanel: !document.querySelector('.update-panel'),
@@ -392,12 +393,12 @@ function assert(cond, label) {
   );
 
   assert(
-    initial.geometry.panelCount === 3 &&
+    initial.geometry.panelCount === 4 &&
       initial.geometry.noUpdatePanel &&
       initial.geometry.samePanelRadius &&
       initial.geometry.samePanelBounds &&
       initial.geometry.panelRadius === '16px',
-    `اللوحات التلاتة بهندسة موحّدة ولوحة التحديث القديمة انحذفت (${JSON.stringify(initial.geometry)})`
+    `اللوحات الأربعة بهندسة موحّدة ولوحة التحديث القديمة انحذفت (${JSON.stringify(initial.geometry)})`
   );
   assert(
     initial.geometry.sameCardStyle && initial.geometry.fmtRadius === initial.geometry.rowRadius,
@@ -450,7 +451,7 @@ function assert(cond, label) {
   );
   assert(initial.geometry.buttonHeights === '28,36', `ارتفاعان بس للأزرار (${initial.geometry.buttonHeights})`);
   assert(Math.min(...initial.geometry.fontSizes) >= 12, `أصغر خط 12px (${initial.geometry.fontSizes.join(',')})`);
-  assert(contentHeight > 820 && contentHeight < 870, `الواجهة بعتت ارتفاع محتواها للنافذة (${contentHeight})`);
+  assert(contentHeight > 930 && contentHeight < 980, `الواجهة بعتت ارتفاع محتواها للنافذة (${contentHeight})`);
 
   const logo = await win.webContents.executeJavaScript(`new Promise((resolve) => {
     const img = new Image();
@@ -737,7 +738,7 @@ function assert(cond, label) {
 
   /* ------------------------- ترتيب صيغ الدولاب ومعاينة العين (سحب وإفلات) ------------------------- */
   const orderUi = await win.webContents.executeJavaScript(`(async () => {
-    const ids = () => [...document.querySelectorAll('.fmt')].map((el) => el.dataset.id);
+    const ids = () => [...document.querySelectorAll('#grid .fmt')].map((el) => el.dataset.id);
     const wheelIds = () => [...document.querySelectorAll('.full-slice')].map((el) => el.dataset.id);
     const hasMoves = !!document.querySelector('[data-move]');
     const initial = ids();
@@ -904,13 +905,34 @@ function assert(cond, label) {
       src.dispatchEvent(new DragEvent('dragend', { bubbles: true, cancelable: true, dataTransfer: dt }));
     }
     dnd('.fmt[data-id="mp3"]', '.fmt[data-id="pdf"]');
-    return [...document.querySelectorAll('.fmt')].map((el) => el.dataset.id);
+    return [...document.querySelectorAll('#grid .fmt')].map((el) => el.dataset.id);
   })()`);
   await sleep(250);
   assert(Array.isArray(reordered) && reordered[0] === 'mp3', `السحب حفظ الترتيب فوراً عبر IPC (${reordered && reordered.slice(0, 4).join(',')})`);
 
+  const savePlace = await win.webContents.executeJavaScript(`(() => {
+    const box = document.getElementById('saveMode');
+    const rows = [...box.querySelectorAll('.fmt')];
+    const look = (el) => ['backgroundColor', 'borderTopColor', 'borderRadius', 'height'].map((k) => getComputedStyle(el)[k]).join();
+    const picked = () => rows.map((r) => r.querySelector('input').checked).join();
+    const off = [...document.querySelectorAll('#grid .fmt')].find((r) => !r.querySelector('input').checked);
+    const on = [...document.querySelectorAll('#grid .fmt')].find((r) => r.querySelector('input').checked);
+    for (const r of [...rows, off, on]) r.style.transition = 'none';
+    const before = picked();
+    const sameLook = look(rows[0]) === look(on) && look(rows[1]) === look(off);
+    rows[1].click();
+    const tops = rows.map((r) => r.getBoundingClientRect());
+    return { names: rows.map((r) => r.querySelector('.fmt-name').textContent), before, after: picked(), sameLook,
+      oneRow: tops[0].top === tops[1].top && tops[0].left > tops[1].left,
+      fits: rows.every((r) => r.scrollWidth <= r.clientWidth && r.querySelector('.fmt-name').getClientRects().length === 1),
+      under: box.closest('.panel').previousElementSibling.contains(document.getElementById('grid')) };
+  })()`);
+  assert(savePlace.names.join() === 'نفس مكان الملف الأصلي,اسألني كل مرة' && savePlace.under && savePlace.oneRow && savePlace.fits && savePlace.sameLook, `مكان الحفظ: خيارين جنب بعض بشكل صفوف الصيغ (${JSON.stringify(savePlace)})`);
+  assert(savePlace.before === 'true,false' && savePlace.after === 'false,true', `الافتراضي جنب الأصلي، وواحد منهم بس (${savePlace.before} ← ${savePlace.after})`);
+
   await win.webContents.executeJavaScript(`document.getElementById('save').click(); true`);
   await sleep(300);
+  assert(saved && saved.saveMode === 'ask', `مكان الحفظ وصل مع ✓ (${saved && saved.saveMode})`);
   assert(saved && saved.formats && saved.formats.length === 9 && saved.formats.indexOf('rar') < 0, `الحفظ وصل: ${JSON.stringify(saved)}`);
   assert(saved && saved.formats.indexOf('pdf') >= 0 && saved.formats.indexOf('wav') >= 0, 'باقي الصيغ محفوظة');
   assert(

@@ -2,7 +2,7 @@
 
 /* الـ Dynamic Island للتنزيل والتحويل الطويل: بطاقة لكل عملية، شفافة للنقرات وما بتاخد تركيز أبداً،
    حتى ما تحجب أي نقرة عن النوافذ اللي تحتها. الأزرار (إلغاء، فتح الملف…) هي المكان الوحيد القابل للنقر:
-   لما الماوس يصير فوق زر منطلب من main يوقف الشفافية. */
+   main بتبعت مكان المؤشر، ونحنا منقول إذا تحته زر فبتوقف الشفافية. */
 
 const MAX_CARDS = 4; // نفس الرقم بـ src/hud.js
 const stage = document.getElementById('stage');
@@ -10,21 +10,22 @@ const template = document.getElementById('card');
 const more = document.getElementById('hudMore');
 const cards = new Map(); // key → عنصر البطاقة
 
-let hovered = null;
-function hover(button) {
-  if (hovered === button) return;
-  hovered = button;
-  window.hud.overButton(!!button);
-}
-/** زر اختفى تحت الماوس: mouseleave ما بتيجي */
-function dropHover() {
-  if (hovered && (!hovered.isConnected || hovered.closest('[hidden]'))) hover(null);
-}
+window.hud.onCursor(({ x, y }) => {
+  const under = document.elementFromPoint(x, y);
+  window.hud.overButton(!!(under && under.closest('button')));
+});
 
+/** ويندوز بيبلع «ضغط الزر» أحياناً لأن النافذة ما بتاخد تركيز، وبيوصل «رفع الزر» لحاله وبلا click. فمنعتمد على الرفع */
 function clickable(button, onClick) {
-  button.addEventListener('mouseenter', () => hover(button));
-  button.addEventListener('mouseleave', () => hover(null));
-  button.addEventListener('click', onClick);
+  let released = -Infinity;
+  button.addEventListener('mouseup', (e) => {
+    if (e.button !== 0) return;
+    released = e.timeStamp;
+    onClick();
+  });
+  button.addEventListener('click', (e) => {
+    if (e.timeStamp - released > 500) onClick(); // نفس النقرة ما بتنحسب مرتين
+  });
 }
 
 function createCard(key) {
@@ -32,7 +33,6 @@ function createCard(key) {
   const cancel = el.querySelector('.hud-cancel');
   clickable(cancel, () => {
     cancel.hidden = true;
-    dropHover();
     window.hud.cancel(key);
   });
   stage.insertBefore(el, more);
@@ -105,7 +105,6 @@ function render(view) {
   for (const state of shown) renderCard(cards.get(state.key) || createCard(state.key), state);
   more.hidden = list.length <= MAX_CARDS;
   more.textContent = more.hidden ? '' : `و${list.length - MAX_CARDS} غيرهم بالدور`;
-  dropHover();
 }
 
 window.hud.onState(render);

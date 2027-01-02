@@ -446,13 +446,13 @@ async function exists(file) {
     console.log(`     ${names.join(' · ')}`);
   });
 
-  await check('اسم مجلد الفك مكرر → (2)', async () => {
+  await check('اسم مجلد الفك مكرر → (1)', async () => {
     const dest = path.join(OUT, 'فك-مرتين');
     const first = await convert([sampleZip], 'zip', { outDir: dest });
     const second = await convert([sampleZip], 'zip', { outDir: dest });
     expect(!second.errors.length, second.errors[0] && second.errors[0].message);
-    expect(!first.outputs[0].endsWith('(2)'), 'الأول لازم بدون رقم');
-    expect(path.basename(second.outputs[0]) === 'أرشيف تجربة (2)', `طلع: ${path.basename(second.outputs[0])}`);
+    expect(!first.outputs[0].endsWith(')'), 'الأول لازم بدون رقم');
+    expect(path.basename(second.outputs[0]) === 'أرشيف تجربة (1)', `طلع: ${path.basename(second.outputs[0])}`);
     expect((await fs.readFile(path.join(second.outputs[0], 'one.txt'), 'utf8')) === 'one', 'النسخة التانية غلط');
   });
 

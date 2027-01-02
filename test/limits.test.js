@@ -293,7 +293,7 @@ async function use(service, kind, count = 1, completed = count) {
     const main = fs.readFileSync(path.join(src, 'main.js'), 'utf8');
     const jobs = fs.readFileSync(path.join(src, 'downloadjobs.js'), 'utf8');
     for (const [text, end, fn, call, reserve] of [
-      [main, '\n}', 'async function runJob(', 'await engine.convert(', "limits.reserve('convert', files.length)"],
+      [main, '\n}', 'async function runJob(', 'await savePlace.convert(', "limits.reserve('convert', files.length)"],
       [jobs, '\n  }\n', '  async start(', 'await runVideoJob(', "this.limits().reserve('download', 1)"],
     ]) {
       const name = call.slice(6);
@@ -302,6 +302,7 @@ async function use(service, kind, count = 1, completed = count) {
       assert.ok(body.indexOf(reserve) > 0 && body.indexOf(reserve) < body.indexOf(call), fn);
       assert.ok(/reservation\.settle\((?:completed|result \? result\.files\.length : 0)\)/.test(body), fn);
     }
+    assert.strictEqual(main.split(/\bengine\.convert\(/).length, 2, 'المحرّك بينّادى من savePlace بس');
     for (const entry of fs.readdirSync(src, { recursive: true })) {
       const file = String(entry).replace(/\\/g, '/');
       if (!file.endsWith('.js') || ['main.js', 'downloadjobs.js', 'videojob.js', 'engine/index.js', 'engine/worker.js'].includes(file)) continue;

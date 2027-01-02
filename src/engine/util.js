@@ -11,11 +11,12 @@ function baseName(filePath) {
 /**
  * يولّد مسار إخراج غير موجود: name.png ثم name (2).png ثم name (3).png
  * reserve: مجموعة مسارات محجوزة داخل نفس العملية
+ * first: أول رقم للتكرار. الفيديوهات من (2)، والتحويل بيبلّش من (1)
  */
-function uniquePath(dir, base, ext, reserved) {
+function uniquePath(dir, base, ext, reserved, first = 2) {
   const safeExt = ext.startsWith('.') ? ext : '.' + ext;
   let candidate = path.join(dir, `${base}${safeExt}`);
-  let n = 2;
+  let n = first;
   const taken = (p) => (reserved && reserved.has(p)) || fs.existsSync(p);
   while (taken(candidate)) {
     candidate = path.join(dir, `${base} (${n})${safeExt}`);
@@ -27,9 +28,9 @@ function uniquePath(dir, base, ext, reserved) {
 }
 
 /** مسار مجلد إخراج غير موجود: name ثم name (2) ثم name (3) */
-function uniqueDir(dir, base, reserved) {
+function uniqueDir(dir, base, reserved, first = 2) {
   let candidate = path.join(dir, base);
-  let n = 2;
+  let n = first;
   const taken = (p) => (reserved && reserved.has(p)) || fs.existsSync(p);
   while (taken(candidate)) {
     candidate = path.join(dir, `${base} (${n})`);

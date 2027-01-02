@@ -8,7 +8,7 @@ const path = require('path');
 const fs = require('fs');
 const { execFile } = require('child_process');
 
-const { optionsFor, isArchiveExtraction, TARGETS, ORDER, kindOf, TARGET_EXT } = require('./engine/formats');
+const { optionsFor, isArchiveExtraction, TARGETS, ORDER, kindOf } = require('./engine/formats');
 const { createEngine } = require('./engine/host');
 const {
   normalizeWheelOrder,
@@ -28,6 +28,9 @@ const { isCore, openLink, sessionClass } = require('./sites');
 const { capturePage: captureSitePage } = require('./sites/capture');
 const { capturePage } = require('./pagecapture');
 const { pickVideos } = require('./picker');
+const { createOpener } = require('./opener');
+const { createSavePlace, normalizeSaveMode, withTargetExt } = require('./saveplace');
+const { showOnTop } = require('./showontop');
 const { HUD_WINDOW, computeHudBounds, clampPercent, hudHeight } = require('./hud');
 const { renderHtmlToPdf } = require('./print');
 const { FileProbe } = require('./fileprobe');
@@ -105,6 +108,7 @@ const hudCards = new Map();
 const hudTimers = new Map(); // key → { timer, ms }
 let hudDisplay = null;
 let hudOver = false;
+let hudCursorTimer = null;
 let hudBoundsKey = '';
 let updateCheckResult = null;
 let updateDownloaded = null;
@@ -245,6 +249,8 @@ const fileProbe = new FileProbe({
   onLog: (event, data) => diag(event, data || {}),
 });
 
+const openResult = createOpener({ shell, report: reportError, diag });
+
 /* ------------------------------- الإعدادات ------------------------------- */
 
 const prefsFile = () => path.join(app.getPath('userData'), 'prefs.json');
@@ -267,6 +273,8 @@ let prefs = {
   wheelOrder: null,
   formatsVersion: 0,
   downloadDir: '',
+  saveMode: 'same', // مكان الملفات المحوّلة: same = جنب الأصلي، ask = منسأل كل مرة
+  lastSaveDir: '',
   shortcuts: { ...DEFAULT_SHORTCUTS },
 };
 
@@ -280,6 +288,7 @@ function loadPrefs() {
   const removed = ['enhanceScale', 'cookiesBrowser'].filter((name) => name in prefs);
   for (const name of removed) delete prefs[name];
   prefs.shortcuts = normalizeShortcuts(prefs.shortcuts);
+  prefs.saveMode = normalizeSaveMode(prefs.saveMode);
   prefs.wheelOrder = normalizeWheelOrder(prefs.wheelOrder);
   migrateWheelFormats();
   if (removed.length) savePrefs();
@@ -809,7 +818,7 @@ function ensureOverlay() {
  * الـ Dynamic Island: نضمن دايماً إنه غير قابل للتركيز وشفاف للنقرات
  * (WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_LAYERED) حتى
  * ما يحجب أي نقرة أو يسحب التركيز من أي برنامج تاني أثناء تنزيل الفيديو.
- * الاستثناء الوحيد أزرار البطاقات، والماوس فوقها بس (hud:over-button).
+ * الاستثناء الوحيد أزرار البطاقات، والماوس فوقها بس (watchHudCursor).
  */
 function enforceHudClickThrough() {
   if (!hudWin || hudWin.isDestroyed()) return;
@@ -819,7 +828,7 @@ function enforceHudClickThrough() {
     /* تجاهل */
   }
   try {
-    hudWin.setIgnoreMouseEvents(true, { forward: true });
+    hudWin.setIgnoreMouseEvents(true);
   } catch (_) {
     /* تجاهل */
   }
@@ -827,14 +836,36 @@ function enforceHudClickThrough() {
 
 function scheduleHudAutoHide(ms = 6000, key = 'job') {
   clearTimeout((hudTimers.get(key) || {}).timer);
-  hudTimers.set(key, { ms, timer: setTimeout(() => hideHud(key), ms) });
+  hudTimers.set(key, { ms, timer: hudOver ? null : setTimeout(() => hideHud(key), ms) });
+}
+
+/**
+ * مكان المؤشر من ويندوز مباشرة، مش من أحداث الصفحة: النافذة الشفافة بتوصلها «الماوس طلع» غلط،
+ * فكانت تعلق قابلة للنقر بعد ما يبعد الماوس، أو شفافة وهو فوق الزر. الصفحة بتقول بس إذا تحته زر.
+ */
+function watchHudCursor() {
+  clearInterval(hudCursorTimer);
+  hudCursorTimer = setInterval(() => {
+    if (!hudWin || hudWin.isDestroyed() || !hudWin.isVisible()) {
+      clearInterval(hudCursorTimer);
+      return;
+    }
+    const at = screen.getCursorScreenPoint();
+    const box = hudWin.getBounds();
+    const x = at.x - box.x;
+    const y = at.y - box.y;
+    if (x >= 0 && y >= 0 && x < box.width && y < box.height) hudWin.webContents.send('hud:cursor', { x, y });
+    else setHudOver(false);
+  }, 50);
 }
 
 /** الماوس فوق أزرار الشريط: ما بنخفي شي من تحته */
 function setHudOver(over) {
   if (!hudWin || hudWin.isDestroyed()) return;
-  hudOver = !!over && hudCards.size > 0;
-  hudWin.setIgnoreMouseEvents(!hudOver, { forward: true });
+  const next = !!over && hudCards.size > 0;
+  if (next === hudOver) return;
+  hudOver = next;
+  hudWin.setIgnoreMouseEvents(!hudOver);
   for (const [key, entry] of hudTimers) {
     clearTimeout(entry.timer);
     if (!hudOver) entry.timer = setTimeout(() => hideHud(key), Math.min(entry.ms, 4000));
@@ -879,7 +910,7 @@ function ensureHud() {
   }
   hudWin.setAlwaysOnTop(true, 'screen-saver');
   hudWin.setMenu(null);
-  hudWin.setIgnoreMouseEvents(true, { forward: true });
+  hudWin.setIgnoreMouseEvents(true);
   hudWin.loadFile(path.join(__dirname, 'ui', 'hud', 'index.html'));
 
   hudWin.webContents.on('before-input-event', (event, input) => {
@@ -939,11 +970,12 @@ function showHud(state, point, key = 'job') {
     if (hudWin.isVisible()) return;
     try {
       hudWin.setFocusable(false);
-      hudWin.setIgnoreMouseEvents(true, { forward: true });
+      hudWin.setIgnoreMouseEvents(true);
       hudWin.setAlwaysOnTop(true, 'screen-saver');
       hudWin.showInactive();
-      hudWin.setIgnoreMouseEvents(true, { forward: true });
+      hudWin.setIgnoreMouseEvents(true);
       if (typeof hudWin.moveTop === 'function') hudWin.moveTop();
+      watchHudCursor();
     } catch (_) {
       /* تجاهل */
     }
@@ -1005,20 +1037,18 @@ async function hudAction(key, action) {
     return;
   }
   const [file] = files;
-  if (!file || !['file', 'folder'].includes(action)) return;
-  const exists = await fsp.access(file).then(() => true, () => false);
-  if (!exists) {
-    updateHud({ status: 'error', title: 'الملف مش موجود', detail: 'انحذف أو انتقل من مكانه', actions: [] }, key);
-    scheduleHudAutoHide(5000, key);
+  if (!file || !['file', 'folder'].includes(action)) {
+    reportError('hud-action', new Error(`No result for button "${action}"`), { key });
     return;
   }
-  if (action === 'folder') shell.showItemInFolder(file);
-  else {
-    const problem = await shell.openPath(file);
-    if (problem) reportError('hud-open', new Error(problem));
+  const problem = await openResult(action, file);
+  testLog('hud-action', { action, problem });
+  if (!problem) {
+    hideHud(key);
+    return;
   }
-  testLog('hud-action', { action });
-  hideHud(key);
+  updateHud({ status: 'error', title: action === 'file' ? 'فتح الملف' : 'فتح المجلد', sub: '', detail: problem, actions: [] }, key);
+  scheduleHudAutoHide(5000, key);
 }
 
 /** بيلغي تنزيل واحد: صاحب البطاقة (زر الإلغاء)، أو آخر واحد بلّش (Esc) */
@@ -1250,34 +1280,10 @@ function sendToOverlay(channel, payload) {
   if (overlayWin && !overlayWin.isDestroyed()) overlayWin.webContents.send(channel, payload);
 }
 
-/** يفتح المجلد أو يبرز الملف بالمستكشف */
-function revealPath(filePath) {
-  const target = normalizePath(filePath);
-  if (!target) return;
-  // إذا الناتج مجلد (فك أرشيف) منفتحه مباشرة، وإلا منبرز الملف — بدون فحص متزامن
-  fsp
-    .stat(target)
-    .then((st) => {
-      if (st.isDirectory()) {
-        Promise.resolve(shell.openPath(target)).catch((err) =>
-          reportError('app-reveal', err, { path: target, drive: driveLabel(target) })
-        );
-      } else {
-        shell.showItemInFolder(target);
-      }
-    })
-    .catch((err) => {
-      diag('reveal-fallback', {
-        path: target,
-        drive: driveLabel(target),
-        message: String((err && err.message) || err),
-      });
-      try {
-        shell.showItemInFolder(target);
-      } catch (_) {
-        /* تجاهل */
-      }
-    });
+/** الناتج محدد بالمستكشف، من بطاقة التحويل أو من الإشعار */
+async function revealPath(filePath) {
+  const problem = await openResult('folder', filePath);
+  if (problem) notifyTray('فتح المجلد', problem, 'warning');
 }
 
 /** بطاقة نتيجة التحويل، أو إشعار إذا المستخدم أخفى الطبقة خلال العمل */
@@ -1336,16 +1342,6 @@ function notifyIfBusy({ once = false } = {}) {
 /* الاختبارات الآلية ما بتقدر تتفاعل مع نافذة الحفظ — منلغيها بهالوضع */
 const SKIP_SAVE_DIALOG = process.env.CONVERTER_SKIP_SAVE_DIALOG === '1';
 
-/** نتأكد إنه اسم الملف بينتهي بامتداد الصيغة المطلوبة */
-function withTargetExt(filePath, ext) {
-  const clean = normalizePath(filePath);
-  if (!ext) return clean;
-  const current = path.extname(clean);
-  if (current.toLowerCase() === ext.toLowerCase()) return clean;
-  if (!current) return clean + ext;
-  return clean.slice(0, -current.length) + ext;
-}
-
 /**
  * نافذة حفظ بترجّع المسار النهائي أو null.
  * نافذة ويندوز بتسأل عن الاستبدال حسب الاسم المكتوب، بس نحنا منغيّر الامتداد بعدها —
@@ -1376,51 +1372,6 @@ async function askSavePath(options, ext, dialogOpts) {
     if (answer.response === 0) return outPath;
     defaultPath = outPath;
   }
-}
-
-/** الاسم الافتراضي للناتج (نفس الاسم اللي كان المحرّك يستعمله قبل كذا) */
-function defaultSaveBase(files, targetId) {
-  if ((targetId === 'zip' || targetId === 'rar') && files.length > 1) {
-    return path.basename(path.dirname(files[0])) || 'ملفات مضغوطة';
-  }
-  const base = path.basename(files[0], path.extname(files[0])) || 'ملف';
-  return base;
-}
-
-/** امتداد الناتج حسب الصيغة المطلوبة */
-function targetExtFor(files, targetId) {
-  return TARGET_EXT[targetId] || '';
-}
-
-/**
- * كم ملف رح يطلع من التحويل؟
- * نستعمله لنعرف: نافذة "حفظ باسم" (ناتج واحد) أو اختيار مجلد (أكتر من ناتج).
- */
-async function countPlannedOutputs(files, targetId) {
-  if (isArchiveExtraction(files, targetId)) return 2;
-  if (targetId === 'zip' || targetId === 'rar') return 1;
-
-  const kinds = new Set(files.map(kindOf));
-
-  if (files.length === 1) {
-    const kind = kindOf(files[0]);
-    if (kind === 'pdf' && (targetId === 'png' || targetId === 'jpg')) {
-      try {
-        const n = await engine.pdfPageCount(files[0]);
-        if (Number.isFinite(n) && n > 0) return n;
-      } catch (_) {
-        /* ما قدرنا نقرأ عدد الصفحات — منفترض إنه أكتر من صفحة */
-      }
-      return 2;
-    }
-    return 1;
-  }
-
-  // كذا صورة ← PDF واحد أو وورد واحد
-  if (kinds.size === 1 && kinds.has('image') && (targetId === 'pdf' || targetId === 'docx')) {
-    return 1;
-  }
-  return files.length;
 }
 
 /** نعرض نافذة النظام بدون ما تختفي ورا طبقة الدولاب — وما نربطها بنافذة مخفية أو أثناء التنزيل */
@@ -1468,63 +1419,43 @@ async function showNativeDialog(kind, options, opts = {}) {
   }
 }
 
-/**
- * نسأل المستخدم: وين وبأي اسم يحفظ الناتج؟
- * - ناتج واحد: نافذة حفظ (اسم + مجلد)
- * - أكتر من ناتج: اختيار مجلد الحفظ
- * - إلغاء: نرجع null ونوقف التحويل
- */
-async function askDestination(files, targetId) {
-  if (SKIP_SAVE_DIALOG) return {};
-
-  const ext = targetExtFor(files, targetId);
-  const label = (TARGETS[targetId] || {}).label || targetId;
-  const sourceDir = path.dirname(files[0]);
-  const extracting = isArchiveExtraction(files, targetId);
-  const count = await countPlannedOutputs(files, targetId);
-
-  if (count <= 1) {
-    const outPath = await askSavePath({
-      title: 'احفظ الملف باسم ومكان جديدين',
-      buttonLabel: 'حفظ',
-      defaultPath: path.join(sourceDir, defaultSaveBase(files, targetId) + ext),
-      filters: ext ? [{ name: label, extensions: [ext.slice(1)] }] : undefined,
-    }, ext);
-
-    if (!outPath) {
-      diag('save-cancel', { target: targetId, mode: 'file' });
-      testLog('save-cancel', { target: targetId, mode: 'file' });
-      return null;
-    }
-
-    diag('save-target', { target: targetId, mode: 'file', dir: path.dirname(outPath) });
-    testLog('save-target', { target: targetId, mode: 'file', dir: path.dirname(outPath) });
-    return { outPath };
-  }
-
-  const res = await showNativeDialog('open', {
-    title: extracting
-      ? files.length > 1
-        ? 'اختر مجلد الحفظ — كل أرشيف بينفك بمجلد لحاله'
-        : 'اختر مجلد الحفظ — بينفك بمجلد باسم الأرشيف'
-      : `اختر مجلد الحفظ — رح يطلع ${count} ملفات`,
-    buttonLabel: 'حفظ هنا',
-    defaultPath: sourceDir,
-    properties: ['openDirectory', 'createDirectory', 'promptToCreate'],
+/** نافذة مكان الحفظ. البرنامج شغّال بالخلفية، فإذا الدولاب مخفي بتفتح فوق باقي النوافذ عن طريق نافذة صغيرة شفافة */
+async function showSaveWindow(kind, options) {
+  if (overlayWin && !overlayWin.isDestroyed() && overlayWin.isVisible()) return showNativeDialog(kind, options);
+  const { workArea } = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+  const parent = new BrowserWindow({
+    x: Math.round(workArea.x + workArea.width / 2),
+    y: Math.round(workArea.y + workArea.height / 2),
+    width: 1,
+    height: 1,
+    frame: false,
+    transparent: true,
+    skipTaskbar: true,
+    show: false,
   });
-
-  if (res.canceled || !res.filePaths || !res.filePaths.length) {
-    diag('save-cancel', { target: targetId, mode: 'folder' });
-    testLog('save-cancel', { target: targetId, mode: 'folder' });
-    return null;
+  try {
+    showOnTop(parent);
+    return await showNativeDialog(kind, options, { parent });
+  } finally {
+    if (!parent.isDestroyed()) parent.destroy();
   }
-
-  const outDir = normalizePath(res.filePaths[0]);
-  if (!outDir) return null;
-  diag('save-target', { target: targetId, mode: 'folder', dir: outDir });
-  testLog('save-target', { target: targetId, mode: 'folder', dir: outDir });
-  return { outDir };
 }
+
+const savePlace = createSavePlace({
+  convert: (...args) => engine.convert(...args),
+  pdfPageCount: (file) => engine.pdfPageCount(file),
+  show: showSaveWindow,
+  prefs: () => prefs,
+  remember: (dir) => {
+    prefs.lastSaveDir = dir;
+    savePrefs();
+  },
+  fallbackDir: () => app.getPath('documents'),
+  log: (event, info) => {
+    diag(event, info);
+    testLog(event, info);
+  },
+});
 
 /** بعد هالمدة التحويل بينتقل للشريط العلوي والشاشة بترجع للمستخدم */
 const JOB_HUD_DELAY = 1000;
@@ -1610,8 +1541,8 @@ async function runJob(filesInput, targetId) {
       reportError('job-temp', err, { path: app.getPath('userData') });
     }
 
-    // أول شي: نسأل عن اسم الملف ومكان الحفظ
-    const dest = await askDestination(files, targetId);
+    // أول شي: مكان الحفظ حسب الإعدادات
+    const dest = await savePlace.choose(files, targetId);
     if (!dest) {
       currentJob = null;
       keepOpen = false;
@@ -1627,19 +1558,23 @@ async function runJob(filesInput, targetId) {
     let last = { done: 0, total: files.length, file: files[0] };
     let sentAt = 0;
     const point = screen.getCursorScreenPoint();
-    hudTimer = setTimeout(() => {
-      hudShown = true;
-      hideOverlay();
-      showHud(jobHudState(last, targetId, title), point);
-    }, JOB_HUD_DELAY);
+    const toHudSoon = (waiting) => {
+      clearTimeout(hudTimer);
+      if (waiting || hudShown) return;
+      hudTimer = setTimeout(() => {
+        hudShown = true;
+        hideOverlay();
+        showHud(jobHudState(last, targetId, title), point);
+      }, JOB_HUD_DELAY);
+    };
+    toHudSoon(false);
 
-    const result = await engine.convert(files, targetId, {
+    const result = await savePlace.convert(files, targetId, dest, {
       signal: abort.signal,
       quality: prefs.quality,
       pageSize: prefs.pageSize,
       pdfScale: prefs.pdfScale,
       ...(jobTemp ? { tempDir: jobTemp } : {}),
-      ...dest,
       onProgress: (p) => {
         const step = p.done !== last.done;
         last = p;
@@ -1649,8 +1584,14 @@ async function runJob(filesInput, targetId) {
         if (hudShown) updateHud(jobHudState(p, targetId, title));
         else sendToOverlay('job:progress', { ...p, target: targetId });
       },
-    });
+    }, toHudSoon);
     clearTimeout(hudTimer);
+    if (result.declined && !result.outputs.length) {
+      keepOpen = false;
+      if (hudShown) hideHud();
+      hideOverlay();
+      return;
+    }
     if (result.outputs.length) completed = files.length - result.errors.length;
 
     // ولا ملف طلع = فشل، حتى لو المحرّك ما رمى استثناء (الأخطاء بترجع بـ result.errors)
@@ -2692,14 +2633,14 @@ function showHelp() {
       `٢. وأنت ساحب، طبّق اختصار التحويل (${convertLabel}) — بيطلع دولاب الصيغ حوالين المؤشر (بسرعة).\n` +
       '٣. أفلت الملف فوق الصيغة اللي بدك إياها:\n' +
       '     PDF · DOC (وورد) · PNG · JPG · HEIC · DNG · ZIP · RAR (ضغط) · MP3 · WAV\n' +
-      '٤. بتطلعلك نافذة حفظ: غيّر اسم الملف واختار المجلد اللي بدك تحفظ فيه، وبعدها التحويل بيبدأ.\n' +
-      '     إذا الناتج أكتر من ملف (PDF ← صور مثلاً)، بتختار مجلد الحفظ بس.\n\n' +
+      '٤. الملف الجديد بينحفظ جنب الأصلي.\n' +
+      '     وإذا اخترت "اسألني كل مرة" من الإعدادات، بتختار الاسم والمكان قبل كل تحويل.\n\n' +
       '٥. بدك تشيل أو تضيف صيغ من الدولاب، أو تغيّر الاختصارات؟ من أيقونة البرنامج جنب الساعة اختار "الإعدادات".\n' +
       '     لازم تختار صيغة وحدة على الأقل.\n\n' +
       `لو تركت مفاتيح اختصار التحويل (${convertLabel}) قبل الإفلات، الدولاب بيسكّر — طبّقها مرة تانية وبيرجع.\n\n` +
       'الدولاب بيفتح بس إذا مسكت الملف بالماوس من المستكشف — إذا ضغطت على الفراغ أو على نافذة تانية ما بيفتح.\n\n' +
       'أمثلة: صورة ← PDF أو وورد أو PNG/JPG/HEIC/DNG، PDF ← صور أو وورد، وورد ← PDF، فيديو ← MP3/WAV، أي ملف/مجلد ← ZIP أو RAR.\n' +
-      'فك الضغط: إذا سحبت ملف ZIP أو RAR وضغطت ZIP أو RAR — أو أفلته بأي مكان بالدولاب — بينفك جوّا مجلد باسم الأرشيف جوّا مجلد الحفظ اللي بتختاره.\n' +
+      'فك الضغط: إذا سحبت ملف ZIP أو RAR وضغطت ZIP أو RAR — أو أفلته بأي مكان بالدولاب — بينفك جوّا مجلد باسم الأرشيف.\n' +
       'RAR: الضغط بملف .rar بيحتاج برنامج WinRAR منصّب على الجهاز. أما الفك فما بيحتاج WinRAR — ZIP و RAR بينفكّوا بدون برامج.\n' +
       'HEIC/DNG: القراءة أو التحويل لـ HEIC/DNG ممكن يحتاج أدوات خارجية (ImageMagick / heif-convert / LibRaw) حسب الجهاز.\n\n' +
       'بديل: Ctrl+Alt+C يحوّل الملفات المحددة في المستكشف، أو من أيقونة البرنامج جنب الساعة.\n' +
@@ -2779,6 +2720,7 @@ function registerIpc() {
     formats: normalizeWheelOrder(prefs.wheelOrder).map((id) => TARGETS[id]).filter(Boolean),
     defaultOrder: [...ORDER],
     enabled: wheelFormatIds(),
+    saveMode: prefs.saveMode,
     shortcuts: { ...prefs.shortcuts },
     defaults: { ...DEFAULT_SHORTCUTS },
   }));
@@ -2827,10 +2769,11 @@ function registerIpc() {
     prefs.wheelOrder = nextOrder;
     prefs.formatsVersion = FORMATS_VERSION;
     prefs.shortcuts = nextShortcuts;
+    if (isPayload && payload.saveMode) prefs.saveMode = normalizeSaveMode(payload.saveMode);
     savePrefs();
     applyShortcutSettings();
-    diag('settings-save', { formats: list, order: nextOrder, shortcuts: { ...prefs.shortcuts } });
-    testLog('settings-save', { formats: list, order: nextOrder, shortcuts: { ...prefs.shortcuts } });
+    diag('settings-save', { formats: list, order: nextOrder, saveMode: prefs.saveMode, shortcuts: { ...prefs.shortcuts } });
+    testLog('settings-save', { formats: list, order: nextOrder, saveMode: prefs.saveMode, shortcuts: { ...prefs.shortcuts } });
     return { ok: true, enabled: list, order: nextOrder, shortcuts: { ...prefs.shortcuts } };
   });
 
@@ -3221,12 +3164,9 @@ function registerIpc() {
 
   ipcMain.on('app:reveal', (_e, filePath) => revealPath(filePath));
 
-  ipcMain.on('app:open', (_e, filePath) => {
-    const target = normalizePath(filePath);
-    if (!target) return;
-    Promise.resolve(shell.openPath(target)).then((errText) => {
-      if (errText) reportError('app-open', new Error(String(errText)), { path: target, drive: driveLabel(target) });
-    }).catch((err) => reportError('app-open', err, { path: target, drive: driveLabel(target) }));
+  ipcMain.on('app:open', async (_e, filePath) => {
+    const problem = await openResult('file', filePath);
+    if (problem) notifyTray('فتح الملف', problem, 'warning');
   });
 }
 
@@ -3461,6 +3401,7 @@ if (!app.requestSingleInstanceLock()) {
     if (limits) limits.stop();
     if (engine) engine.stop();
     killChildren();
+    clearInterval(hudCursorTimer);
     for (const { timer } of hudTimers.values()) clearTimeout(timer);
     clearTimeout(hideTimer);
     try {

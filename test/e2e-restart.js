@@ -136,7 +136,7 @@ if (!process.versions.electron) {
 
   const settings = () => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes('/ui/settings/'));
   const js = (code) => settings().webContents.executeJavaScript(code);
-  const ready = () => until(async () => settings().isVisible() && await js(`document.querySelectorAll('.fmt').length === 10`));
+  const ready = () => until(async () => settings().isVisible() && await js(`document.querySelectorAll('#grid .fmt').length === 10`));
   const press = () => js(`document.getElementById('restart').click()`);
   const button = () => js(`(() => { const b = document.getElementById('restart'); return { disabled: b.disabled, spins: b.classList.contains('is-restarting') }; })()`);
   const toggle = () => js(`document.querySelector('input[data-id="jpg"]').click()`);

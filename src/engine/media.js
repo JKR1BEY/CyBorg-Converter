@@ -119,7 +119,7 @@ function cleanFfmpegError(stderr, code) {
   if (/Invalid data found|moov atom not found|could not find codec/i.test(stderr)) {
     return 'الملف تالف أو غير مدعوم';
   }
-  if (/No space left/i.test(stderr)) return 'ما في مساحة كافية على القرص';
+  if (/No space left/i.test(stderr)) return 'ما في مساحة كافية على القرص'; // index.js بيعرفها من النص
   return last || `فشل تحويل الصوت (رمز ${code})`;
 }
 

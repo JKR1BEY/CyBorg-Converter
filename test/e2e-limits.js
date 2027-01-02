@@ -261,7 +261,7 @@ app.whenReady().then(async () => {
   const png = await require('sharp')({ create: { width: 40, height: 40, channels: 3, background: '#468' } }).png().toBuffer();
   const files = [0, 1, 2, 3].map((i) => path.join(WORK, `${i}.png`));
   for (const f of files) fs.writeFileSync(f, png);
-  await until(() => js('settings', `document.querySelectorAll('.fmt').length === 10`));
+  await until(() => js('settings', `document.querySelectorAll('#grid .fmt').length === 10`));
   await sleep(700);
   const win = windowOf('settings');
   const fits = await js('settings', `(() => { const s = document.getElementById('scroll'); return s.scrollHeight <= s.clientHeight + 1; })()`);

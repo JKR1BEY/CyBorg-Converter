@@ -17,7 +17,7 @@ const CHAINS = [
   ['ui', 'settings'],
   ['lifecycle', 'clipboard', 'fonts', 'videojob', 'downloadjobs', 'corefive', 'netguard', 'ytdlpupdate'],
   ['download', 'sites'],
-  ['capture', 'picker'],
+  ['capture', 'picker', 'opener', 'saveplace'],
   ['autoupdate', 'updater', 'drives', 'save'],
 ];
 

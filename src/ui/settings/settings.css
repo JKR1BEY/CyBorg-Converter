@@ -306,6 +306,12 @@ h1 {
   box-shadow: 0 0 0 2px rgba(154, 92, 255, 0.4);
 }
 
+/* خيار واحد من اتنين، بدون سحب */
+.fmt.pick,
+.fmt.pick:active { cursor: pointer; }
+
+.pick .fmt-name { direction: inherit; }
+
 /* ------------------------------- الاختصارات ------------------------------ */
 
 .shortcut-list {

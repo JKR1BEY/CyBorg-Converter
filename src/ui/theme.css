@@ -217,7 +217,7 @@ body {
 
 /* ------------------------------ مربع الاختيار ------------------------------ */
 
-label > input[type="checkbox"] {
+label > input:is([type="checkbox"], [type="radio"]) {
   position: absolute;
   opacity: 0;
   pointer-events: none;

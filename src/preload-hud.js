@@ -12,6 +12,10 @@ contextBridge.exposeInMainWorld('hud', {
       if (typeof cb === 'function') cb(state);
     });
   },
+  /** مكان المؤشر جوّا النافذة، من العملية الرئيسية */
+  onCursor(cb) {
+    ipcRenderer.on('hud:cursor', (_e, point) => cb(point));
+  },
   cancel(key) {
     ipcRenderer.send('hud:cancel', key);
   },

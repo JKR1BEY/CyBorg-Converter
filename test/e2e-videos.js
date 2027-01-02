@@ -67,7 +67,7 @@ if (!process.versions.electron) {
   return;
 }
 
-const { app, BrowserWindow, globalShortcut, ipcMain, session, shell } = require('electron');
+const { app, BrowserWindow, globalShortcut, ipcMain, screen, session, shell } = require('electron');
 const { SCENARIO, SITE, VIDEOS, SHOTS } = process.env;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let failures = 0;
@@ -130,8 +130,15 @@ async function start(link, targetId = 'video1080', { wait = true } = {}) {
   await until(() => windowOf('radial').isVisible(), 5000);
   ipcMain.emit('overlay:pick', {}, targetId);
 }
-const mouse = (type, box, extra = {}) =>
-  windowOf('hud').webContents.sendInputEvent({ type, x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2), ...extra });
+/** المؤشر وهمي: البرنامج بيسأل ويندوز عن مكانه، مش أحداث الصفحة */
+let cursor = null;
+const mouse = (type, box, extra = {}) => {
+  const x = Math.round(box.x + box.width / 2);
+  const y = Math.round(box.y + box.height / 2);
+  const window = windowOf('hud').getBounds();
+  cursor = { x: window.x + x, y: window.y + y };
+  windowOf('hud').webContents.sendInputEvent({ type, x, y, ...extra });
+};
 
 const SCENARIOS = {
   async pick() {
@@ -262,6 +269,8 @@ const SCENARIOS = {
 };
 
 app.whenReady().then(async () => {
+  const realCursor = screen.getCursorScreenPoint.bind(screen);
+  screen.getCursorScreenPoint = () => cursor || realCursor();
   await until(() => windowOf('radial') && hotkeys.size);
   await sleep(500);
   await SCENARIOS[SCENARIO]();
