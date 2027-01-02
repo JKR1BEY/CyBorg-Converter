@@ -654,6 +654,8 @@ class DownloadSession {
     const target = normalizePath(outFile);
     const dir = path.dirname(target);
     let stagingDir = '';
+    // موجود من هلأ = المستخدم وافق على استبداله بنافذة الحفظ. وإذا انعمل خلال التنزيل ما منكتب فوقه
+    const keepExisting = !(await fsp.stat(target).then(() => true, () => false));
     try {
       await ensureDir(dir);
       await assertWritable(dir); // منكتشف المنع قبل التنزيل، مش بعد ما يخلص
@@ -669,7 +671,7 @@ class DownloadSession {
     try {
       const { file, missing } = await this.fetchMedia(item, targetId, stagingDir, onProgress);
       const ready = targetId === 'audio' ? file : await this.toMp4(file, onProgress);
-      const saved = await finalizeTempFile(ready, target).catch(async (err) => {
+      const saved = await finalizeTempFile(ready, target, { keepExisting }).catch(async (err) => {
         throw await saveError(err, target, dir);
       });
       if (item.stage === 'site') this.tools.worked();

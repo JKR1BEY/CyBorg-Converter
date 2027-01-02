@@ -330,8 +330,37 @@ async function replaceFile(from, to) {
   }
 }
 
-/** يكتب ملفاً كاملاً عبر ملف مؤقت بنفس مجلد الهدف ثم يستبدل الهدف بعد التحقق */
-async function writeFileAtomic(targetPath, data, options) {
+/**
+ * متل replaceFile، بس ما بتكتب فوق ملف موجود: بتاخد الاسم الفاضي التالي وبترجّعه.
+ * uniquePath بتختار الاسم قبل التحويل، وممكن ينعمل ملف فيه لحد ما يخلص. فمنحجز الاسم (wx) وقت النقل نفسه.
+ */
+async function moveToFreeName(from, to) {
+  const { dir, name, ext } = path.parse(to);
+  let target = to;
+  for (let n = 1; ; n += 1) {
+    try {
+      await (await fsp.open(target, 'wx')).close();
+      break;
+    } catch (err) {
+      const taken = err.code === 'EEXIST' || (await fsp.lstat(target).then(() => true, () => false)); // مجلد بنفس الاسم بيرجّع EISDIR أو EPERM
+      if (!taken || n > 9999) throw err;
+      target = path.join(dir, `${name} (${n})${ext}`);
+    }
+  }
+  try {
+    await replaceFile(from, target);
+  } catch (err) {
+    await fsp.unlink(target).catch(() => {});
+    throw err;
+  }
+  return target;
+}
+
+/**
+ * يكتب ملفاً كاملاً عبر ملف مؤقت بنفس مجلد الهدف ثم يستبدل الهدف بعد التحقق.
+ * keepExisting: إذا الاسم مأخوذ بياخد اسم تاني بدل الاستبدال. الراجع هو المسار الفعلي
+ */
+async function writeFileAtomic(targetPath, data, { keepExisting = false, ...options } = {}) {
   const target = normalizePath(targetPath);
   if (!target) throw new Error('مسار الحفظ فاضي');
   const dir = path.dirname(target);
@@ -341,11 +370,12 @@ async function writeFileAtomic(targetPath, data, options) {
     await fsp.writeFile(tmp, data, options);
     const expected = Buffer.isBuffer(data)
       ? data.length
-      : Buffer.byteLength(String(data), (options && options.encoding) || 'utf8');
+      : Buffer.byteLength(String(data), options.encoding || 'utf8');
     const st = await fsp.stat(tmp);
     if (!st.isFile() || st.size !== expected) {
       throw new Error(`التحقق من الكتابة فشل (${st.size} ≠ ${expected})`);
     }
+    if (keepExisting) return await moveToFreeName(tmp, target);
     await replaceFile(tmp, target);
     return target;
   } catch (err) {
@@ -380,16 +410,17 @@ function writeFileAtomicSync(targetPath, data) {
   }
 }
 
-/** يثبّت ملفاً مؤقتاً أنشأته أداة خارجية على نفس القرص إلى مساره النهائي */
-async function finalizeTempFile(tempPath, targetPath) {
+/** يثبّت ملفاً مؤقتاً أنشأته أداة خارجية على نفس القرص إلى مساره النهائي. keepExisting متل writeFileAtomic */
+async function finalizeTempFile(tempPath, targetPath, { keepExisting = false } = {}) {
   const from = normalizePath(tempPath);
-  const target = normalizePath(targetPath);
+  let target = normalizePath(targetPath);
   if (!from || !target) throw new Error('مسار الناتج فاضي');
   try {
     const st = await fsp.stat(from);
     if (!st.isFile() || st.size <= 0) throw new Error('الناتج فاضي أو غير موجود');
     await ensureDir(path.dirname(target));
-    await replaceFile(from, target);
+    if (keepExisting) target = await moveToFreeName(from, target);
+    else await replaceFile(from, target);
     const out = await fsp.stat(target);
     if (!out.isFile() || out.size !== st.size) {
       throw new Error('التحقق من الناتج فشل بعد النقل');

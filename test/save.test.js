@@ -149,6 +149,20 @@ const leftovers = (dir) => fs.readdirSync(dir).filter((n) => n.startsWith('.fctm
     }
   });
 
+  await test('ملف انعمل بنفس الاسم خلال التنزيل ما بينمسح، واللي وافق المستخدم على استبداله بينستبدل', async () => {
+    const dir = path.join(temp, 'race');
+    fs.mkdirSync(dir);
+    const out = path.join(dir, 'فيديو.mp4');
+    const onProgress = () => fs.existsSync(out) || fs.writeFileSync(out, 'mine');
+    const { file } = await session.download(items[0], { outFile: out, targetId: 'video', onProgress });
+    assert.strictEqual(fs.readFileSync(out, 'utf8'), 'mine');
+    assert.strictEqual(path.basename(file), 'فيديو (1).mp4');
+    assert(fs.statSync(file).size > 1000);
+    assert.strictEqual((await download(out)).file, out);
+    assert(fs.statSync(out).size > 1000);
+    assert.deepStrictEqual(fs.readdirSync(dir).sort(), ['فيديو (1).mp4', 'فيديو.mp4']);
+  });
+
   await test('ملف مفتوح ببرنامج تاني مش مشكلة صلاحية', async () => {
     const out = path.join(temp, 'locked.mp4');
     fs.writeFileSync(out, 'old');

@@ -28,6 +28,9 @@ const {
   logError,
 } = require('../paths');
 
+/** ملف ظهر بنفس اسم الناتج خلال التحويل ما بينكتب فوقه */
+const KEEP = { keepExisting: true };
+
 /**
  * يحوّل مجموعة ملفات إلى صيغة معيّنة.
  * افتراضياً بيحفظ الناتج بجانب الملف الأصلي، أو بالمسار/المجلد اللي بيحدده المستخدم
@@ -138,7 +141,7 @@ async function convert(filesInput, targetId, opts = {}) {
           try {
             await ensureDir(destRoot);
             const folder = uniqueDir(destRoot, baseName(file) || 'أرشيف', reserved, 1);
-            await fs.mkdir(folder, { recursive: true });
+            await fs.mkdir(folder); // بدون recursive: مجلد موجود بيوقّف، فما منمسح شي مش إلنا إذا الفك فشل
             report({ file, note: 'فك ضغط الأرشيف…' });
             try {
               await extractArchiveTo(file, folder, {
@@ -190,14 +193,13 @@ async function convert(filesInput, targetId, opts = {}) {
             onFile: (name, n, percent) => report({ file: first, percent, note: `ضغط ${n}: ${name}` }),
           });
         }
-        await finalizeTempFile(tmpOut, outPath);
+        outputs.push(await finalizeTempFile(tmpOut, outPath, KEEP));
       } catch (err) {
         await fs.unlink(tmpOut).catch(() => {});
         if (err && err.cancelled) throw err;
         logFileError(`convert-${targetId}`, err, outPath, { exitCode: err && err.exitCode });
         throw err;
       }
-      outputs.push(outPath);
       done = total;
       report({ note: 'تم' });
       return { outputs, errors };
@@ -221,8 +223,7 @@ async function convert(filesInput, targetId, opts = {}) {
         const dir = path.dirname(images[0]);
         const outPath = destFor(dir, baseName(images[0]), TARGET_EXT.pdf);
         throwIfCancelled(signal);
-        await writeFileAtomic(outPath, pdfBuffer);
-        outputs.push(outPath);
+        outputs.push(await writeFileAtomic(outPath, pdfBuffer, KEEP));
         done = total;
         report({ note: 'تم' });
         return { outputs, errors };
@@ -244,8 +245,7 @@ async function convert(filesInput, targetId, opts = {}) {
         const dir = path.dirname(images[0]);
         const outPath = destFor(dir, baseName(images[0]), TARGET_EXT.docx);
         throwIfCancelled(signal);
-        await writeFileAtomic(outPath, docxBuffer);
-        outputs.push(outPath);
+        outputs.push(await writeFileAtomic(outPath, docxBuffer, KEEP));
         done = total;
         report({ note: 'تم' });
         return { outputs, errors };
@@ -269,8 +269,7 @@ async function convert(filesInput, targetId, opts = {}) {
           else if (targetId === 'pdf') out = await imagesToPdf([await ensureDecodable(input, file, tempOpts)], { quality: opts.quality, pageSize: opts.pageSize || 'image' });
           else out = await encodeImage(input, targetId, { quality: opts.quality, inputPath: file, ...tempOpts });
           const outPath = destFor(path.dirname(file), baseName(file), TARGET_EXT[targetId]);
-          await writeFileAtomic(outPath, out);
-          outputs.push(outPath);
+          outputs.push(await writeFileAtomic(outPath, out, KEEP));
         } else if (kind === 'pdf') {
           const input = await fs.readFile(file);
           const onPage = (n, of) =>
@@ -289,8 +288,7 @@ async function convert(filesInput, targetId, opts = {}) {
               out = await imagesToDocx(imgs.map((p) => p.buffer));
             }
             const outPath = destFor(path.dirname(file), baseName(file), TARGET_EXT.docx);
-            await writeFileAtomic(outPath, out);
-            outputs.push(outPath);
+            outputs.push(await writeFileAtomic(outPath, out, KEEP));
           } else {
             report({ file, note: 'قراءة صفحات PDF…' });
             const pages = await pdfToImages(input, targetId, { scale: opts.pdfScale, signal, onPage });
@@ -299,16 +297,14 @@ async function convert(filesInput, targetId, opts = {}) {
             const targetBase = singleOut ? baseName(singleOut) : baseName(file);
             if (pages.length <= 1) {
               const outPath = destFor(path.dirname(file), baseName(file), TARGET_EXT[targetId]);
-              await writeFileAtomic(outPath, pages[0].buffer);
-              outputs.push(outPath);
+              outputs.push(await writeFileAtomic(outPath, pages[0].buffer, KEEP));
             } else {
               const written = [];
               try {
                 for (const p of pages) {
                   throwIfCancelled(signal);
                   const outPath = uniquePath(targetDir, `${targetBase}-صفحة${p.page}`, TARGET_EXT[targetId], reserved, 1);
-                  await writeFileAtomic(outPath, p.buffer);
-                  written.push(outPath);
+                  written.push(await writeFileAtomic(outPath, p.buffer, KEEP));
                 }
               } catch (err) {
                 // المكان امتلى بالنص: الملف كله بينعاد بمكان تاني، فما منترك نص صفحاته هون
@@ -330,8 +326,7 @@ async function convert(filesInput, targetId, opts = {}) {
             const out = await opts.htmlToPdf(html, tempOpts);
             throwIfCancelled(signal);
             const outPath = destFor(path.dirname(file), baseName(file), TARGET_EXT.pdf);
-            await writeFileAtomic(outPath, out);
-            outputs.push(outPath);
+            outputs.push(await writeFileAtomic(outPath, out, KEEP));
           } else {
             throw new Error('صيغة الملف غير مدعومة لهذا التحويل');
           }
@@ -345,12 +340,11 @@ async function convert(filesInput, targetId, opts = {}) {
               signal,
               onPercent: (percent) => report({ file, note, percent }),
             });
-            await finalizeTempFile(tmpOut, outPath);
+            outputs.push(await finalizeTempFile(tmpOut, outPath, KEEP));
           } catch (err) {
             await fs.unlink(tmpOut).catch(() => {});
             throw err;
           }
-          outputs.push(outPath);
         } else {
           throw new Error('صيغة الملف غير مدعومة — جرّب ZIP');
         }

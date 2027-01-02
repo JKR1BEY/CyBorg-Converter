@@ -22,6 +22,7 @@
     "test:opener": "node test/opener.test.js",
     "test:limits": "node test/limits.test.js",
     "test:zip": "node test/zip.test.js",
+    "test:convertsafety": "node test/convertsafety.test.js",
     "test:lifecycle": "node test/lifecycle.test.js",
     "test:diagscrub": "node test/diagscrub.test.js",
     "test:shortcuts": "node test/shortcuts.test.js",
