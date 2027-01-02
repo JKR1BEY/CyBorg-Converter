@@ -80,6 +80,11 @@
     "eslint": "^10.17.0",
     "globals": "^17.15.1"
   },
+  "overrides": {
+    "electron-updater": {
+      "semver": "^7.8.6"
+    }
+  },
   "build": {
     "appId": "com.muaz.fileconverter",
     "productName": "محوّل الملفات",
