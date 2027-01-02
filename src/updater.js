@@ -9,6 +9,7 @@ const fsp = fs.promises;
 const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
+const { systemTool } = require('./paths');
 
 const REPO = { owner: 'JKR1BEY', repo: 'CyBorg-Converter' };
 const DEFAULT_API_BASE = 'https://api.github.com';
@@ -715,7 +716,7 @@ async function applyUpdate({
   spawnInfoFile,
   spawnImpl = spawn,
   env = process.env,
-  powershell = 'powershell.exe',
+  powershell = systemTool('powershell.exe'),
   detachTimeoutMs = 8000,
   pollIntervalMs = 40,
   extraArgs = [],

@@ -11,6 +11,7 @@ const fsp = fs.promises;
 const path = require('path');
 const { extractZipTo } = require('./engine/extract');
 const { normalizePath, writeFileAtomicSync } = require('./paths');
+const { testEnv } = require('./testenv');
 const { UpdateError, compareVersions, downloadUpdate, fetchReleaseJson } = require('./updater');
 const { BUNDLED_EXE, cancelError, commonArgs, runTool } = require('./ytdlp');
 const { downloadArgs } = require('./download');
@@ -58,7 +59,7 @@ class YtdlpUpdater {
 
   /** النسخ الصالحة، الأحدث أول */
   versions() {
-    if (process.env.CONVERTER_YTDLP) return [{ version: 'custom', exe: normalizePath(process.env.CONVERTER_YTDLP) }];
+    if (testEnv.CONVERTER_YTDLP) return [{ version: 'custom', exe: normalizePath(testEnv.CONVERTER_YTDLP) }];
     const bundled = { version: BUNDLED.version, exe: BUNDLED_EXE };
     const own = this.state.installed.filter((v) => v !== bundled.version).map((version) => ({ version, exe: this.exeOf(version) }));
     const good = [bundled, ...own.filter(({ exe }) => fs.existsSync(exe))].filter(({ version }) => !this.state.bad.includes(version));
@@ -77,7 +78,7 @@ class YtdlpUpdater {
   check({ force = false } = {}) {
     if (this.running) return this.running;
     const age = this.now() - this.state.checkedAt;
-    if (process.env.CONVERTER_YTDLP || (age >= 0 && age < (force ? HOUR : 24 * HOUR))) return Promise.resolve({ ok: true, installed: false });
+    if (testEnv.CONVERTER_YTDLP || (age >= 0 && age < (force ? HOUR : 24 * HOUR))) return Promise.resolve({ ok: true, installed: false });
     this.running = this.update()
       .then((installed) => ({ ok: true, installed }))
       .catch((err) => {

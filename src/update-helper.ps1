@@ -384,7 +384,8 @@ function Invoke-ElevatedChild {
   $argString = ($argList | ForEach-Object { Quote-Arg ([string]$_) }) -join ' '
   try {
     Write-Log "Requesting elevation for portable replacement"
-    $p = Start-Process -FilePath 'powershell.exe' -ArgumentList $argString -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ErrorAction Stop
+    $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $p = Start-Process -FilePath $powershell -ArgumentList $argString -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ErrorAction Stop
     if ($p.ExitCode -eq 0) { return $true }
     $script:LastElevationError = "Elevated helper exited with code $($p.ExitCode)"
     return $false

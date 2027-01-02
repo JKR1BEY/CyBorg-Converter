@@ -19,6 +19,7 @@ const {
   logError,
   formatCommand,
   ensureDir,
+  systemTool,
 } = require('../paths');
 const { trackChild } = require('./children');
 const { cancelError, throwIfCancelled } = require('./cancel');
@@ -63,7 +64,7 @@ function candidatePaths() {
 function regQuery(key, value) {
   return new Promise((resolve) => {
     execFile(
-      'reg.exe',
+      systemTool('reg.exe'),
       ['query', key, '/v', value],
       { windowsHide: true, timeout: 4000 },
       (err, stdout) => {

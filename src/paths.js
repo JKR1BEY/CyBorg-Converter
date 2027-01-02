@@ -14,6 +14,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { execFile } = require('child_process');
+const { testEnv } = require('./testenv');
 
 /* ------------------------------- المسارات -------------------------------- */
 
@@ -92,6 +93,15 @@ function formatCommand(command, args) {
   return [command, ...(args || [])].map(quoteWindowsArg).join(' ');
 }
 
+/**
+ * أداة ويندوز بمسارها الكامل. الاسم لحاله بيندوّر عليه بمجلد العمل أولاً،
+ * فملف مزوّر اسمه powershell.exe جنب نسخة Portable كان رح يشتغل بدالها.
+ */
+function systemTool(name) {
+  const system32 = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32');
+  return path.join(system32, ...(name === 'powershell.exe' ? ['WindowsPowerShell', 'v1.0'] : []), name);
+}
+
 /* ----------------------------- المجلد المؤقت ------------------------------ */
 
 function tempBases() {
@@ -102,7 +112,7 @@ function tempBases() {
     const key = n.toLowerCase();
     if (!bases.some((b) => b.toLowerCase() === key)) bases.push(n);
   };
-  if (process.env.CONVERTER_TEMP_DIR) add(process.env.CONVERTER_TEMP_DIR);
+  if (testEnv.CONVERTER_TEMP_DIR) add(testEnv.CONVERTER_TEMP_DIR);
   if (process.env.LOCALAPPDATA) add(path.join(stripOuterQuotes(process.env.LOCALAPPDATA), 'FileConverter', 'Temp'));
   try {
     add(path.join(os.homedir(), 'AppData', 'Local', 'FileConverter', 'Temp'));
@@ -270,7 +280,7 @@ async function isWriteDenied(err, dirPath) {
 function controlledFolderAccess() {
   const key = 'HKLM\\SOFTWARE\\Microsoft\\Windows Defender\\Windows Defender Exploit Guard\\Controlled Folder Access';
   return new Promise((resolve) => {
-    execFile('reg.exe', ['query', key, '/v', 'EnableControlledFolderAccess'], { windowsHide: true, timeout: 5000 }, (err, stdout) =>
+    execFile(systemTool('reg.exe'), ['query', key, '/v', 'EnableControlledFolderAccess'], { windowsHide: true, timeout: 5000 }, (err, stdout) =>
       resolve(!err && /REG_DWORD\s+0x1\b/i.test(stdout))
     );
   });
@@ -434,6 +444,7 @@ async function finalizeTempFile(tempPath, targetPath, { keepExisting = false } =
 }
 
 module.exports = {
+  systemTool,
   ensureDir,
   assertWritable,
   isWriteDenied,

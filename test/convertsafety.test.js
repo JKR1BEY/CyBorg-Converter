@@ -161,6 +161,22 @@ async function raceWith(files, target, victim) {
     assert.deepStrictEqual(bad, []);
   });
 
+  await test('أدوات ويندوز بمسارها الكامل: برنامج مزوّر بنفس الاسم بمجلد العمل ما بيشتغل', async () => {
+    for (const tool of ['powershell.exe', 'reg.exe', 'taskkill.exe']) {
+      assert(path.isAbsolute(P.systemTool(tool)) && fs.existsSync(P.systemTool(tool)), tool);
+    }
+    const bare = [];
+    const scan = (dir) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const file = path.join(dir, entry.name);
+        if (entry.isDirectory()) scan(file);
+        else if (/\.(js|ps1)$/.test(file) && /(?:spawn|execFile|FilePath)(?:Impl)?\(?\s*['"](?:powershell|reg|taskkill|cmd)\b/.test(fs.readFileSync(file, 'utf8'))) bare.push(entry.name);
+      }
+    };
+    scan(path.join(__dirname, '..', 'src'));
+    assert.deepStrictEqual(bare, []);
+  });
+
   await test('ملف مفتوح ببرنامج تاني: رسالة واضحة بكل الأنواع', async () => {
     const dir = fresh();
     const file = write(path.join(dir, 'مقفول.png'), png);

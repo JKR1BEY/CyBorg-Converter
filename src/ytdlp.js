@@ -9,6 +9,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { execFile, spawn } = require('child_process');
+const { systemTool } = require('./paths');
 
 /** النسخة المرفقة مع البرنامج */
 const BUNDLED_EXE = path.join(__dirname, '..', 'assets', 'bin', 'yt-dlp', 'yt-dlp.exe');
@@ -100,7 +101,7 @@ function killProcessTree(child) {
     }
   };
   try {
-    const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+    const killer = spawn(systemTool('taskkill.exe'), ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
     killer.on('error', fallback);
     killer.on('exit', (code) => code !== 0 && fallback());
     killer.unref();

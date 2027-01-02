@@ -11,6 +11,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
 const { pathToFileURL } = require('url');
+const { systemTool } = require('./paths');
 
 const DEFAULT_FAMILY = 'Thmanyah Sans';
 const DEFAULT_FALLBACK = '"Segoe UI", "Tahoma", "Arial", sans-serif';
@@ -282,7 +283,7 @@ function registerFontsWindows(config, options = {}) {
     return Promise.resolve({ ok: false, skipped: true, reason: 'no-fonts' });
   }
   const spawnImpl = options.spawnImpl || spawn;
-  const powershell = options.powershell || 'powershell.exe';
+  const powershell = options.powershell || systemTool('powershell.exe');
   const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 8000;
   const script = buildWindowsFontRegisterScript(config);
   const encoded = Buffer.from(script, 'utf16le').toString('base64');

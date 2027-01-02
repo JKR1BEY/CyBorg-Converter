@@ -11,6 +11,7 @@
 const { spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
+const { systemTool } = require('./paths');
 
 const SCRIPT_PATH = path.join(__dirname, 'fileprobe.ps1');
 const READY_TIMEOUT = 12000;
@@ -50,7 +51,7 @@ class FileProbe {
     let child;
     try {
       child = spawn(
-        'powershell.exe',
+        systemTool('powershell.exe'),
         ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', SCRIPT_PATH],
         { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }
       );

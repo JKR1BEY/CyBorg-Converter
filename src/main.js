@@ -47,7 +47,9 @@ const {
   matchesModifiers,
   mouseButtonForHook,
 } = require('./shortcuts');
+const { testEnv } = require('./testenv');
 const {
+  systemTool,
   normalizePath,
   normalizePaths,
   driveLabel,
@@ -130,13 +132,13 @@ let noticeWin = null;
 let noticeState = { status: 'idle' };
 let updateSettleUntil = 0; // بعد التحديث مباشرة ممكن ينفتح البرنامج مرتين
 /* عنوان تحديثات بديل للاختبار المحلي فقط (مجلد فيه latest.yml والمثبّت) */
-const UPDATE_FEED = process.env.CONVERTER_UPDATE_FEED || '';
+const UPDATE_FEED = testEnv.CONVERTER_UPDATE_FEED || '';
 let appQuitting = false;
 let restarting = false;
 let quitPromptOpen = false; // سؤال قبل الخروج أو إعادة التشغيل
 
 /* سجل أحداث للاختبار الآلي فقط (CONVERTER_TEST_LOG) */
-const TEST_LOG = process.env.CONVERTER_TEST_LOG || null;
+const TEST_LOG = testEnv.CONVERTER_TEST_LOG || null;
 function testLog(event, data = {}) {
   if (!TEST_LOG) return;
   try {
@@ -250,7 +252,7 @@ function reportError(context, err, extra = {}) {
 }
 
 /* فحص "هل المسكة كانت على ملف؟" — للاختبارات فقط نقدر نلغي الفحص */
-const ALLOW_ANY_DRAG = process.env.CONVERTER_ALLOW_ANY_DRAG === '1';
+const ALLOW_ANY_DRAG = testEnv.CONVERTER_ALLOW_ANY_DRAG === '1';
 
 const fileProbe = new FileProbe({
   onLog: (event, data) => diag(event, data || {}),
@@ -1377,7 +1379,7 @@ function notifyIfBusy({ once = false } = {}) {
 /* -------------------- اسم الملف الجديد ومكان الحفظ --------------------- */
 
 /* الاختبارات الآلية ما بتقدر تتفاعل مع نافذة الحفظ — منلغيها بهالوضع */
-const SKIP_SAVE_DIALOG = process.env.CONVERTER_SKIP_SAVE_DIALOG === '1';
+const SKIP_SAVE_DIALOG = testEnv.CONVERTER_SKIP_SAVE_DIALOG === '1';
 
 /**
  * نافذة حفظ بترجّع المسار النهائي أو null.
@@ -1773,7 +1775,7 @@ function ytdlp() {
 const downloadTemp = () => path.join(app.getPath('userData'), 'download-temp');
 
 /* سيرفر الاختبارات على نفس الجهاز. النسخة المنشورة ما بتقبل أي عنوان محلي مهما كان */
-const TEST_HOSTS = app.isPackaged ? [] : (process.env.CONVERTER_ALLOW_LOCAL || '').split(',').filter(Boolean);
+const TEST_HOSTS = app.isPackaged ? [] : (testEnv.CONVERTER_ALLOW_LOCAL || '').split(',').filter(Boolean);
 
 const newGuard = () =>
   new NetGuard({ allow: TEST_HOSTS, resolveProxy: (url) => session.defaultSession.resolveProxy(url) });
@@ -2073,15 +2075,15 @@ function endPages() {
 
 function explorerSelection() {
   // خطاف اختبار فقط: محاكاة تحديد ملفات من المستكشف (يفيد اختبار محرّكات الأقراص غير C:)
-  if (process.env.CONVERTER_TEST_SELECTION) {
-    const files = normalizePaths(process.env.CONVERTER_TEST_SELECTION.split('|'));
+  if (testEnv.CONVERTER_TEST_SELECTION) {
+    const files = normalizePaths(testEnv.CONVERTER_TEST_SELECTION.split('|'));
     diag('explorer-selection', { source: 'test', files: files.length, drives: [...new Set(files.map(driveLabel))] });
     return Promise.resolve(files);
   }
 
   return new Promise((resolve) => {
     execFile(
-      'powershell.exe',
+      systemTool('powershell.exe'),
       ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', EXPLORER_SELECTION_SCRIPT],
       { timeout: 10000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 },
       (err, stdout, stderr) => {
@@ -2903,7 +2905,7 @@ function registerIpc() {
 
   /** النسخة المثبّتة على electron-updater؛ Portable و NoInstall ما بيدعمهم فبيضلوا على updater.js */
   const installedUpdaterFor = (mode) => {
-    if (mode !== 'installed' || process.env.CONVERTER_UPDATE_API_BASE) return null;
+    if (mode !== 'installed' || testEnv.CONVERTER_UPDATE_API_BASE) return null;
     if (!app.isPackaged && !UPDATE_FEED) return null;
     if (!installedUpdater) {
       const { autoUpdater, CancellationToken } = require('electron-updater');
@@ -2943,8 +2945,8 @@ function registerIpc() {
         : await checkForUpdates({
             currentVersion: app.getVersion(),
             mode,
-            apiBase: process.env.CONVERTER_UPDATE_API_BASE || undefined,
-            token: process.env.CONVERTER_UPDATE_TOKEN || undefined,
+            apiBase: testEnv.CONVERTER_UPDATE_API_BASE || undefined,
+            token: testEnv.CONVERTER_UPDATE_TOKEN || undefined,
             timeoutMs: 12000,
           });
       updateCheckResult = result;
@@ -3099,7 +3101,7 @@ function registerIpc() {
       if (updateNoticeVisible() || updateInstallState || updateWanted) return;
       showNotice({ status: result.mode === 'manual' ? 'manual' : 'available', version: result.latest });
     },
-    firstDelayMs: Number(process.env.CONVERTER_UPDATE_FIRST_DELAY) || undefined,
+    firstDelayMs: Number(testEnv.CONVERTER_UPDATE_FIRST_DELAY) || undefined,
   });
   if (app.isPackaged || UPDATE_FEED) updateScheduler.start();
   reportUpdateOutcome();
@@ -3493,20 +3495,20 @@ if (PREFLIGHT) {
       fileProbe.restart('unlock');
     });
 
-    if (process.env.CONVERTER_TEST_FILES) {
-      const testFiles = normalizePaths(process.env.CONVERTER_TEST_FILES.split('|'));
+    if (testEnv.CONVERTER_TEST_FILES) {
+      const testFiles = normalizePaths(testEnv.CONVERTER_TEST_FILES.split('|'));
       setTimeout(() => {
         showOverlay('menu', testFiles, screen.getCursorScreenPoint());
       }, 1200);
     }
 
-    if (process.env.CONVERTER_DOWNLOAD_URL) {
+    if (testEnv.CONVERTER_DOWNLOAD_URL) {
       setTimeout(() => {
-        openDownloadWheel(process.env.CONVERTER_DOWNLOAD_URL);
+        openDownloadWheel(testEnv.CONVERTER_DOWNLOAD_URL);
       }, 1200);
     }
 
-    if (process.env.CONVERTER_OPEN_SETTINGS === '1') {
+    if (testEnv.CONVERTER_OPEN_SETTINGS === '1') {
       setTimeout(() => openSettings(), 1200);
     }
 
