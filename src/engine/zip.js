@@ -55,8 +55,16 @@ function uniqueEntry(name, used) {
   return candidate;
 }
 
-/** كل الملفات والمجلدات تحت root، بالترتيب، بدون الملف الناتج نفسه */
-async function listDir(root, prefix, plan, ctx) {
+/** المسار الحقيقي ورا الروابط. بعض الأقراص الوهمية والشبكة ما بتعطيه */
+const realDir = async (dir) => (await fs.realpath(dir).catch(() => path.resolve(dir))).toLowerCase();
+
+/**
+ * كل الملفات والمجلدات تحت root، بالترتيب، بدون الملف الناتج نفسه.
+ * الروابط (junction و symlink) بتدخل بمحتواها. inside: المجلدات اللي فوق، حتى رابط لواحد منها ما يعمل حلقة
+ */
+async function listDir(root, prefix, plan, ctx, inside = []) {
+  const real = await realDir(root);
+  if (inside.includes(real)) return;
   const st = await fs.stat(root);
   plan.push({ dir: true, name: prefix, date: st.mtime });
   const entries = await fs.readdir(root, { withFileTypes: true });
@@ -64,10 +72,18 @@ async function listDir(root, prefix, plan, ctx) {
     throwIfCancelled(ctx.signal);
     const abs = path.join(root, entry.name);
     // إذا الحفظ جوّا نفس المجلد، الأرشيف ما لازم يضغط حاله
-    if (abs.toLowerCase() === ctx.skip) continue;
+    if (path.join(real, entry.name).toLowerCase() === ctx.skip) continue;
     const name = `${prefix}${entry.name}`;
-    if (entry.isDirectory()) await listDir(abs, `${name}/`, plan, ctx);
-    else if (entry.isFile()) await listFile(abs, name, plan);
+    let kind = entry;
+    if (!entry.isDirectory() && !entry.isFile()) {
+      kind = await fs.stat(abs).catch((err) => {
+        if (err.code === 'ENOENT' || err.code === 'ELOOP') return null; // رابط لشي انحذف
+        throw err;
+      });
+      if (!kind) continue;
+    }
+    if (kind.isDirectory()) await listDir(abs, `${name}/`, plan, ctx, [...inside, real]);
+    else if (kind.isFile()) await listFile(abs, name, plan);
   }
 }
 
@@ -152,10 +168,11 @@ async function zipPaths(paths, outPath, opts = {}) {
   const { signal } = opts;
   const onFile = opts.onFile || (() => {});
   const plan = [];
+  const skip = path.join(await realDir(path.dirname(outPath)), path.basename(outPath)).toLowerCase();
   for (const p of paths) {
     const st = await fs.stat(p);
     if (st.isDirectory()) {
-      await listDir(p, `${path.basename(p) || 'مجلد'}/`, plan, { signal, skip: path.resolve(outPath).toLowerCase() });
+      await listDir(p, `${path.basename(p) || 'مجلد'}/`, plan, { signal, skip });
     } else if (extOf(p) === 'rar') {
       plan.push({ rar: p, size: st.size });
     } else {
