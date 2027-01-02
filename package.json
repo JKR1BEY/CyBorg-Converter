@@ -1,7 +1,7 @@
 {
   "name": "tasweeq-converter",
   "productName": "محوّل الملفات",
-  "version": "0.3.24",
+  "version": "0.3.25",
   "description": "محوّل ملفات محلي لويندوز — صور و PDF ووورد وZIP/RAR وصوت",
   "main": "src/main.js",
   "author": "Muaz",
@@ -102,6 +102,8 @@
       "src/**/*",
       "assets/**/*",
       "package.json",
+      "THIRD_PARTY_LICENSES.txt",
+      "PRIVACY.md",
       "!test/**",
       "!scripts/**",
       "!dist/**",
