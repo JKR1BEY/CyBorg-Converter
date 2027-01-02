@@ -167,6 +167,7 @@ function downloadArgs(targetId, stagingDir) {
     '--retry-sleep', 'fragment:linear=1:3',
     // بدونها، انقطاع الإنترنت بيطلّع فيديو ناقص وكأنه نجح
     '--abort-on-unavailable-fragments',
+    '--keep-fragments', // لازمة لـ rewindParts
     ...selectionArgs(downloadTarget(targetId)),
     '--ffmpeg-location', getFfmpeg(),
     '--paths', `home:${stagingDir}`,
@@ -183,7 +184,7 @@ function downloadArgs(targetId, stagingDir) {
   ];
 }
 
-/** مشاكل إلها حل بمحاولة تانية بتكمّل من نفس الأجزاء النازلة */
+/** مشاكل إلها حل بمحاولة تانية بتستعمل الأجزاء النازلة */
 const SECOND_TRY = {
   // جزء محذوف من الموقع نفسه: منتخطاه ومنعد كم واحد
   fragments: ['--no-abort-on-unavailable-fragments', '--fragment-retries', '1', '--no-quiet'],
@@ -298,10 +299,27 @@ async function saveError(err, targetPath, dir) {
   return new DownloadError(code, { message: await saveErrorMessage(err, targetPath, dir), cause: err });
 }
 
-/** ملف لسا مقفول من عملية سكّرت هلق؟ maxRetries بتستنى شوي */
+// ملف لسا مقفول من عملية سكّرت هلق؟ maxRetries بتستنى شوي
+const REMOVE = { recursive: true, force: true, maxRetries: 8, retryDelay: 60 };
+const inDir = async (dir, pattern) => (await fsp.readdir(dir)).filter((name) => pattern.test(name));
+const removeAll = (dir, names) => Promise.all(names.map((name) => fsp.rm(path.join(dir, name), REMOVE)));
+
+/**
+ * قبل ما نكمّل فيديو مقسّم لأجزاء. ملف ‎.ytdl بيقول لأي جزء وصلنا، بس yt-dlp مع التنزيل المتوازي ممكن يكتب فيه
+ * رقم أكبر من الحقيقي، وبيتخطى الأجزاء اللي بينهم بصمت. بدون الملف المجمّع بيرجع يجمّع من أول جزء،
+ * والأجزاء النازلة محفوظة وما بتتنزّل مرة تانية.
+ */
+async function rewindParts(dir) {
+  const states = await inDir(dir, /\.ytdl$/);
+  await removeAll(dir, states.map((name) => name.replace(/ytdl$/, 'part')));
+}
+
+/** خلص التنزيل وبلّش الدمج: الأجزاء ما عاد إلها لزوم، وما منترك الفيديو مرتين على القرص */
+const dropParts = async (dir) => removeAll(dir, await inDir(dir, /\.part-Frag\d+$/));
+
 async function removeDir(dir) {
   try {
-    await fsp.rm(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 60 });
+    await fsp.rm(dir, REMOVE);
   } catch (err) {
     logError('download-cleanup', err, { path: dir });
   }
@@ -678,6 +696,7 @@ class DownloadSession {
       const onLine = (line) => {
         lastLine = Date.now();
         reader.onLine(line);
+        if (line.startsWith('FC_S:')) dropParts(stagingDir).catch(() => {});
       };
       // yt-dlp بيعيد المحاولة لحاله كم ثانية، ومنخبر المستخدم ليش النسبة واقفة
       this.guard.onFailure = () => Date.now() - lastLine > 2000 && report({ note: 'انقطع الاتصال، عم نجرّب من جديد…' });
@@ -693,6 +712,7 @@ class DownloadSession {
         } else if (!['offline', 'network', 'host', 'timeout'].includes(err.code) || resumes >= MAX_RESUMES) throw err;
         else if (err.code === 'offline' && !(await this.waitForInternet(report))) throw err;
         else resumes += 1;
+        await rewindParts(stagingDir);
       } finally {
         this.guard.onFailure = null;
       }

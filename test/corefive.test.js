@@ -1,7 +1,7 @@
 'use strict';
 
 /* المواقع الخمسة (YouTube و X و Instagram و TikTok و Facebook) لازم تضل متل ما هي بالضبط: نفس أوامر yt-dlp،
-   نفس المراحل عند كل فشل، نفس الجودات، ونفس أسماء الملفات. المرجع corefive.snapshot.json مأخوذ من كود 0.3.20.
+   نفس المراحل عند كل فشل، نفس الجودات، ونفس أسماء الملفات. المرجع corefive.snapshot.json مأخوذ من كود 0.3.20، ومعه ‎--keep-fragments.
    التشغيل: node test/corefive.test.js      (بدون إنترنت: yt-dlp مستبدل بمسجّل أوامر)
    SRC=<مجلد src تاني> لفحص نسخة تانية، و WRITE=1 لكتابة المرجع من جديد (بس من نسخة موثوقة). */
 
@@ -163,7 +163,7 @@ const FAILURES = {
     for (const key of Object.keys(want[group])) assert.deepStrictEqual(plain[group][key], want[group][key], key);
   }
   assert.deepStrictEqual(plain, want);
-  console.log(`✅ المواقع الخمسة متل 0.3.20 بالضبط: ${Object.keys(want.downloads).length} تنزيلة و ${Object.keys(want.failures).length} حالة فشل`);
+  console.log(`✅ المواقع الخمسة متل المرجع بالضبط: ${Object.keys(want.downloads).length} تنزيلة و ${Object.keys(want.failures).length} حالة فشل`);
 })()
   .catch((err) => {
     console.error('❌', err);

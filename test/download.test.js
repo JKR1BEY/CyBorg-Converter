@@ -315,6 +315,23 @@ const CASES = {
     await saves('/media/gap.m3u8', 'video', { missing: 1 });
     await fails('/media/broken.m3u8', 'incomplete');
   },
+  // yt-dlp ممكن يكتب إنه وصل أبعد من الحقيقة (بيصير تحت الضغط)، فمنعملها نحنا لتصير كل مرة
+  'المحاولة التانية ما بتتخطى أجزاء بصمت': () =>
+    withSession({}, async (session) => {
+      const { run } = session;
+      let failures = 0;
+      session.run = (args, options) =>
+        run.call(session, args, options).catch((err) => {
+          const state = fs.readdirSync(options.cwd).find((name) => name.endsWith('.ytdl'));
+          fs.writeFileSync(path.join(options.cwd, state), JSON.stringify({ downloader: { current_fragment: { index: 35 } } }));
+          failures += 1;
+          throw err;
+        });
+      const { items } = await session.find(`${site.url}/media/gap.m3u8?rewind`);
+      const { missing } = await session.download(items[0], { outFile: path.join(out, 'rewind', 'x.mp4'), targetId: 'video' });
+      assert.deepStrictEqual([failures, missing], [1, 1]);
+      assert.deepStrictEqual(fs.readdirSync(path.join(out, 'rewind')), ['x.mp4']);
+    }),
   'صفحة بلا فيديو، ورابط PDF': async () => {
     await fails('/empty', 'no-video');
     await fails('/doc.pdf', 'no-video');
