@@ -319,13 +319,20 @@ function readPrefs() {
     assert(settingsUi.scrollWidth <= settingsUi.innerWidth + 1, `بدون تمرير أفقي (${settingsUi.scrollWidth} ≤ ${settingsUi.innerWidth})`);
 
     // نافذة ثابتة الحجم: بلا زر تكبير وبلا dblclick maximize
+    // الجهاز المشغول بيأخّر ضبط ارتفاع النافذة بعد ما تظهر: منقيس بعد ما يثبت
+    for (let i = 0, last = '', same = 0; i < 50 && same < 5; i += 1) {
+      const size = await scdp.eval('`${outerWidth}x${outerHeight}`');
+      same = size === last ? same + 1 : 0;
+      last = size;
+      await sleep(100);
+    }
     const fixedBefore = await scdp.eval(`({ w: outerWidth, h: outerHeight, maxBtn: !!document.getElementById('winMax'), maxed: document.body.classList.contains('is-maximized') })`);
     await scdp.eval(`document.getElementById('titlebar').dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true })); true`);
     await sleep(350);
     const fixedAfter = await scdp.eval(`({ w: outerWidth, h: outerHeight, maxed: document.body.classList.contains('is-maximized') })`);
     assert(!fixedBefore.maxBtn, 'زر التكبير غير موجود (نافذة ثابتة)');
     assert(!fixedBefore.maxed && !fixedAfter.maxed, 'النافذة ما بتتكبّر');
-    assert(Math.abs(fixedAfter.w - fixedBefore.w) <= 2 && Math.abs(fixedAfter.h - fixedBefore.h) <= 2, `الحجم ثابت بعد dblclick (${fixedAfter.w}×${fixedAfter.h})`);
+    assert(Math.abs(fixedAfter.w - fixedBefore.w) <= 2 && Math.abs(fixedAfter.h - fixedBefore.h) <= 2, `الحجم ثابت بعد dblclick (${fixedBefore.w}×${fixedBefore.h} ← ${fixedAfter.w}×${fixedAfter.h})`);
     assert(
       settingsUi.wheelPreview && settingsUi.wheelPreview.hasEye && settingsUi.wheelPreview.eyeVisible &&
         settingsUi.wheelPreview.noMiniWheel && settingsUi.wheelPreview.modalHidden,
