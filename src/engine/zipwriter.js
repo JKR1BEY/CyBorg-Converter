@@ -219,9 +219,9 @@ class ZipWriter {
   }
 }
 
-/** قراءة ملف كأجزاء */
-function fileChunks(filePath) {
-  return fs.createReadStream(filePath, { highWaterMark: 1024 * 1024 });
+/** قراءة ملف كأجزاء. بينفتح مع أول قراءة: لو انفتح قبلها وفشل، الخطأ ما بيلاقي مين يستقبله وبتوقع العملية كلها */
+async function* fileChunks(filePath) {
+  yield* fs.createReadStream(filePath, { highWaterMark: 1024 * 1024 });
 }
 
 module.exports = { ZipWriter, fileChunks };

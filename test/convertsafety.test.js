@@ -194,6 +194,13 @@ async function raceWith(files, target, victim) {
     }
   });
 
+  await test('ملف ما بينفتح قبل ما تبدأ قراءته: بيرجع خطأ وما بيوقّع محرّك التحويل', async () => {
+    const { fileChunks } = require('../src/engine/zipwriter');
+    const chunks = fileChunks(path.join(fresh(), 'مش موجود.txt'));
+    await new Promise((resolve) => setTimeout(resolve, 100)); // كتابة ترويسة الملف بالأرشيف ممكن تاخد وقت
+    await assert.rejects(async () => { for await (const chunk of chunks) assert(chunk); }, { code: 'ENOENT' });
+  });
+
   await new Promise((resolve) => setTimeout(resolve, 200));
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
 })();
