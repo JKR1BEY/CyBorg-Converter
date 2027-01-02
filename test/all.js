@@ -13,7 +13,7 @@ const { spawn } = require('child_process');
 
 const CHAINS = [
   ['engine', 'docx', 'matrix', 'host'],
-  ['zip', 'convertsafety', 'diagscrub', 'shortcuts', 'wheelsettings', 'prefs', 'limits'],
+  ['zip', 'convertsafety', 'diagscrub', 'shortcuts', 'wheelsettings', 'toolformats', 'prefs', 'limits'],
   ['ui', 'settings'],
   ['lifecycle', 'clipboard', 'fonts', 'videojob', 'downloadjobs', 'corefive', 'netguard', 'ytdlpupdate'],
   ['download', 'sites'],

@@ -6,6 +6,7 @@
    التشغيل: node test/e2e-settings.js
 */
 
+if (process.env.CONVERTER_TOOL_FORMATS === undefined) process.env.CONVERTER_TOOL_FORMATS = 'heic,dng,rar'; // كل الصيغ ظاهرة، شو ما كان على الجهاز
 const { spawn, execFileSync } = require('child_process');
 const path = require('path');
 const fs = require('fs');

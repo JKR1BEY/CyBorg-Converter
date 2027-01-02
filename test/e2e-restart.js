@@ -5,6 +5,7 @@
    إعادة التشغيل حقيقية: العملية القديمة بتنتهي وElectron بيرجع يفتح هالملف. الأسئلة بس وهمية (ما في مين يكبس).
    التشغيل: npm run test:e2e:restart     (أو سيناريو واحد: node test/e2e-restart.js frozen) */
 
+if (process.env.CONVERTER_TOOL_FORMATS === undefined) process.env.CONVERTER_TOOL_FORMATS = 'heic,dng,rar'; // كل الصيغ ظاهرة، شو ما كان على الجهاز
 const fs = require('fs');
 const os = require('os');
 const path = require('path');

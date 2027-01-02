@@ -14,6 +14,8 @@ const {
   normalizeWheelOrder,
   normalizeWheelFormats,
   effectiveWheelFormats,
+  mergeWheelOrder,
+  mergeWheelFormats,
   wheelTargetsFor,
   filterMenuTargets,
 } = require('./wheelsettings');
@@ -48,6 +50,7 @@ const {
   mouseButtonForHook,
 } = require('./shortcuts');
 const { testEnv } = require('./testenv');
+const { createToolFormats } = require('./toolformats');
 const {
   systemTool,
   normalizePath,
@@ -325,19 +328,22 @@ function savePrefs() {
   }
 }
 
+/** صيغ أداتها مش موجودة على الجهاز (WinRAR و ImageMagick): ما منعرضها */
+const toolFormats = createToolFormats({ onChange: (available) => diag('tool-formats', { available }) });
+
 /** الصيغ المفعّلة حالياً بالدولاب — إذا الإعدادات فاضية/تالفة منرجع للكل */
 function wheelFormatIds() {
-  return effectiveWheelFormats(prefs.wheelFormats, prefs.wheelOrder);
+  return effectiveWheelFormats(prefs.wheelFormats, prefs.wheelOrder, toolFormats.hidden());
 }
 
 /** صيغ دولاب السحب (قبل ما نعرف نوع الملف) */
 function wheelTargets() {
-  return wheelTargetsFor(prefs.wheelFormats, prefs.wheelOrder);
+  return wheelTargetsFor(prefs.wheelFormats, prefs.wheelOrder, toolFormats.hidden());
 }
 
 /** صيغ المنيو لملفات معروفة: نحترم اختيار المستخدم وترتيبه، بس ما نتركه بلا خيارات */
 function menuTargets(files) {
-  return filterMenuTargets(optionsFor(files), prefs.wheelFormats, prefs.wheelOrder).map((o) =>
+  return filterMenuTargets(optionsFor(files), prefs.wheelFormats, prefs.wheelOrder, toolFormats.hidden()).map((o) =>
     isArchiveExtraction(files, o.id) ? { ...o, desc: 'فك ضغط الأرشيف إلى مجلد' } : o
   );
 }
@@ -630,6 +636,7 @@ function openSettings() {
     display = screen.getPrimaryDisplay();
   }
   const workArea = display.workArea || display.bounds;
+  toolFormats.refresh(); // بيخلص عادةً قبل ما تجهز الواجهة
   const width = Math.min(640, Math.max(560, workArea.width - 40));
   settingsWidth = width;
   const settingsHeight = Math.min(846, workArea.height - SETTINGS_MARGIN);
@@ -1226,6 +1233,7 @@ function showOverlay(mode, files, point, extra = {}) {
     lastBoundsKey = key;
   }
 
+  if (mode !== 'download') toolFormats.refreshIfOld(); // للمرة الجاية: الدولاب ما بينطر الفحص
   const items =
     mode === 'download'
       ? DOWNLOAD_TARGETS
@@ -2676,15 +2684,18 @@ function registerIpc() {
 
   /* ----------------------------- الإعدادات ----------------------------- */
 
-  ipcMain.handle('settings:get', () => ({
-    formats: normalizeWheelOrder(prefs.wheelOrder).map((id) => TARGETS[id]).filter(Boolean),
-    defaultOrder: [...ORDER],
-    enabled: wheelFormatIds(),
-    saveMode: prefs.saveMode,
-    shortcuts: { ...prefs.shortcuts },
-    defaults: { ...DEFAULT_SHORTCUTS },
-    draft: takeRestoredDraft(),
-  }));
+  ipcMain.handle('settings:get', async () => {
+    await Promise.race([toolFormats.refresh(), new Promise((resolve) => setTimeout(resolve, 500))]);
+    return {
+      formats: wheelTargetsFor(null, prefs.wheelOrder, toolFormats.hidden()),
+      defaultOrder: [...ORDER],
+      enabled: wheelFormatIds(),
+      saveMode: prefs.saveMode,
+      shortcuts: { ...prefs.shortcuts },
+      defaults: { ...DEFAULT_SHORTCUTS },
+      draft: takeRestoredDraft(),
+    };
+  });
 
   function takeRestoredDraft() {
     const draft = restoredDraft;
@@ -2695,14 +2706,15 @@ function registerIpc() {
   ipcMain.handle('settings:save', (_e, payload) => {
     const isPayload = payload && !Array.isArray(payload) && typeof payload === 'object';
     const rawIds = isPayload ? payload.formats : payload;
-    const nextOrder = normalizeWheelOrder(
-      isPayload && Array.isArray(payload.order) ? payload.order : prefs.wheelOrder
-    );
-    const list = normalizeWheelFormats(rawIds, nextOrder);
-    if (!list.length) {
+    // النافذة بتبعت اللي كانت عارضته بس
+    const shown = isPayload && Array.isArray(payload.order) ? payload.order : ORDER.filter((id) => !toolFormats.hidden().includes(id));
+    const nextOrder = mergeWheelOrder(isPayload ? payload.order : null, prefs.wheelOrder);
+    const picked = normalizeWheelFormats(rawIds, nextOrder);
+    if (!picked.length) {
       diag('settings-save-rejected', { reason: 'empty', ids: rawIds });
       return { ok: false, error: 'لازم تختار صيغة وحدة على الأقل للدولاب.' };
     }
+    const list = mergeWheelFormats(picked, shown, prefs.wheelFormats, nextOrder);
 
     let nextShortcuts = { ...prefs.shortcuts };
     if (isPayload && payload.shortcuts) {
@@ -2746,7 +2758,7 @@ function registerIpc() {
 
   // حفظ الترتيب فوراً عند السحب والإفلات (قبل ما يضغط المستخدم «حفظ الإعدادات»)
   ipcMain.handle('settings:reorder', (_e, order) => {
-    const nextOrder = normalizeWheelOrder(order);
+    const nextOrder = mergeWheelOrder(order, prefs.wheelOrder);
     if (!nextOrder.length) return { ok: false, error: 'ترتيب الصيغ غير صالح.' };
     prefs.wheelOrder = nextOrder;
     if (Array.isArray(prefs.wheelFormats)) {
@@ -3396,7 +3408,8 @@ if (PREFLIGHT) {
       .then(([staging, temps]) => {
         if (staging || temps) diag('leftovers-removed', { staging, temps });
       })
-      .catch((err) => reportError('leftovers', err));
+      .catch((err) => reportError('leftovers', err))
+      .then(() => toolFormats.refresh()); // بعد التنضيف: تجربة الأداة بتستعمل نفس المجلد المؤقت
     // بالخلفية وبدون أي إشعار: مرة باليوم، ومش وقت تنزيل شغّال
     ytdlpScheduler = new UpdateScheduler({
       check: () => (downloads && downloads.size ? { ok: false } : ytdlp().check()),

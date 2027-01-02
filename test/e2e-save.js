@@ -3,6 +3,7 @@
 /* مكان الحفظ وأزرار «فتح الملف» و«فتح المجلد» على البرنامج الحقيقي. نوافذ ويندوز والمستكشف وهميين، بدون ماوس ولا إنترنت.
    التشغيل: npm run test:e2e:save     (SHOTS=مجلد لحفظ لقطات، APP_ROOT=مجلد resources/app لنسخة مبنية) */
 
+if (process.env.CONVERTER_TOOL_FORMATS === undefined) process.env.CONVERTER_TOOL_FORMATS = 'heic,dng,rar'; // كل الصيغ ظاهرة، شو ما كان على الجهاز
 const fs = require('fs');
 const os = require('os');
 const path = require('path');

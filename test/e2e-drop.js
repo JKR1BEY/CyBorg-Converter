@@ -7,6 +7,7 @@
    مع النسخة المغلّفة:  APP_EXE=dist/FileConverter-Portable-0.3.0.exe node test/e2e-drop.js
 */
 
+if (process.env.CONVERTER_TOOL_FORMATS === undefined) process.env.CONVERTER_TOOL_FORMATS = 'heic,dng,rar'; // كل الصيغ ظاهرة، شو ما كان على الجهاز
 const { spawn, execFileSync } = require('child_process');
 const path = require('path');
 const fs = require('fs');

@@ -33,7 +33,7 @@ if (!process.versions.electron) {
     const res = spawnSync(require('electron'), [__filename], {
       env: {
         ...clean, ...env, SCENARIO: name, WORK: path.join(dir, `work-${name}`),
-        CONVERTER_USER_DATA: userData, CONVERTER_OPEN_SETTINGS: '1', CONVERTER_SKIP_SAVE_DIALOG: '1',
+        CONVERTER_USER_DATA: userData, CONVERTER_OPEN_SETTINGS: '1', CONVERTER_SKIP_SAVE_DIALOG: '1', CONVERTER_TOOL_FORMATS: 'heic,dng,rar',
         CONVERTER_TEST_LOG: path.join(dir, `${name}.log`),
       },
       encoding: 'utf8',

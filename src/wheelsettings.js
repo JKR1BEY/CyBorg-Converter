@@ -44,15 +44,30 @@ function normalizeWheelFormats(value, order) {
   return base.filter((id) => wanted.has(id));
 }
 
-/** الصيغ المفعّلة — إذا الإعدادات فاضية/تالفة منرجع للكل */
-function effectiveWheelFormats(value, order) {
-  const list = normalizeWheelFormats(value, order);
-  return list.length ? list : order ? normalizeWheelOrder(order) : [...ORDER];
+/** الصيغ المفعّلة — إذا الإعدادات فاضية/تالفة منرجع للكل. hidden: صيغ أداتها مش موجودة (toolformats.js) */
+function effectiveWheelFormats(value, order, hidden = []) {
+  const shown = (ids) => ids.filter((id) => !hidden.includes(id));
+  const list = shown(normalizeWheelFormats(value, order));
+  return list.length ? list : shown(normalizeWheelFormats(null, order));
+}
+
+/** ترتيب جديد للصيغ الظاهرة بس: المخفية بتضل مكانها بالترتيب المحفوظ */
+function mergeWheelOrder(shown, saved) {
+  const known = new Set(normalizeWheelOrder(saved));
+  const next = [...new Set(Array.isArray(shown) ? shown : [])].filter((id) => known.has(id));
+  const moving = new Set(next);
+  return [...known].map((id) => (moving.has(id) ? next.shift() : id));
+}
+
+/** اختيار جديد من الصيغ الظاهرة: المخفية بتضل متل ما اختارها المستخدم قبل */
+function mergeWheelFormats(picked, shown, saved, order) {
+  const kept = normalizeWheelFormats(saved, order).filter((id) => !shown.includes(id));
+  return normalizeWheelFormats([...picked, ...kept], order);
 }
 
 /** صيغ دولاب السحب (قبل ما نعرف نوع الملف) */
-function wheelTargetsFor(value, order) {
-  return effectiveWheelFormats(value, order)
+function wheelTargetsFor(value, order, hidden) {
+  return effectiveWheelFormats(value, order, hidden)
     .map((id) => TARGETS[id])
     .filter(Boolean);
 }
@@ -77,16 +92,19 @@ function sortByWheelOrder(items, order) {
  * بس إذا كل الصيغ المتاحة للملف مقفلة منرجّع الصيغ المسموحة كلها
  * عشان ما يضل الدولاب بلا أي خيار.
  */
-function filterMenuTargets(items, value, order) {
-  const enabled = new Set(effectiveWheelFormats(value, order));
-  const filtered = items.filter((item) => enabled.has(item.id));
-  return sortByWheelOrder(filtered.length ? filtered : items, order);
+function filterMenuTargets(items, value, order, hidden = []) {
+  const enabled = new Set(effectiveWheelFormats(value, order, hidden));
+  const shown = items.filter((item) => !hidden.includes(item.id));
+  const filtered = shown.filter((item) => enabled.has(item.id));
+  return sortByWheelOrder(filtered.length ? filtered : shown, order);
 }
 
 module.exports = {
   normalizeWheelOrder,
   normalizeWheelFormats,
   effectiveWheelFormats,
+  mergeWheelOrder,
+  mergeWheelFormats,
   wheelTargetsFor,
   sortByWheelOrder,
   filterMenuTargets,
