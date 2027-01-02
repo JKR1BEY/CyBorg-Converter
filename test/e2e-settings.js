@@ -400,7 +400,8 @@ function readPrefs() {
       `الترتيب انحفظ فوراً بـ prefs بدون زر حفظ (${prefsDuringDrag && prefsDuringDrag.wheelOrder && prefsDuringDrag.wheelOrder.slice(0,5).join(',')})`
     );
 
-    await scdp.eval(`document.getElementById('save').click(); true`);
+    // الضغطة بعد الرد: النافذة بتسكّر فوراً، وإلا ممكن الرد ما يوصل أبداً
+    await scdp.eval(`setTimeout(() => document.getElementById('save').click(), 50); true`);
     const closed = await waitFor(async () => {
       const list = await targets().catch(() => []);
       return list.some((t) => t.url && t.url.endsWith('/ui/settings/index.html')) ? null : true;
