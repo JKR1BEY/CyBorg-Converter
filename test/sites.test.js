@@ -14,11 +14,12 @@ const { getFfmpeg, mediaInfo } = require('../src/engine/media');
 const { NetGuard } = require('../src/netguard');
 const { mainItems } = require('../src/sites/choose');
 const { findEpisode, parseFeed, plain, seconds } = require('../src/sites/feed');
-const { isCore, openLink, sessionClass } = require('../src/sites');
+const { isCore, openLink, sessionClass, instagram } = require('../src/sites');
 const { cleanLink } = require('../src/sites/links');
 const { SiteSession } = require('../src/sites/session');
 const { findPodcast, parseLink } = require('../src/sites/spotify');
 const { sourceHasAudio, verifyFile } = require('../src/sites/verify');
+const { DownloadError } = require('../src/dlerrors');
 const { BUNDLED_EXE } = require('../src/ytdlp');
 const { makeFiles, serve } = require('./mediaserver');
 
@@ -53,6 +54,45 @@ async function linksTest() {
   assert.strictEqual(await openLink('https://bit.ly/1', { guard: { get: async () => { throw new Error('x'); } } }), 'https://bit.ly/1');
   assert.strictEqual(await openLink('https://vimeo.com/1', { guard: null }), 'https://vimeo.com/1', 'رابط عادي ما بيحتاج طلب زيادة');
   ok('تنظيف الروابط، وفتح المختصرة، والمواقع الأساسية ما بتنلمس');
+}
+
+function instagramTest() {
+  const { postLink, explain } = instagram;
+  const direct = 'https://www.instagram.com/p/Chunk8-jurw/';
+  for (const url of [
+    direct,
+    'https://www.instagram.com/p/Chunk8-jurw',
+    'https://instagram.com/p/Chunk8-jurw/?utm_source=ig_web_button_share_sheet&igsh=a%3D%3D',
+    'http://m.instagram.com/reel/Chunk8-jurw/?igsh=abc==',
+    'https://www.instagram.com/reels/Chunk8-jurw/',
+    'https://www.instagram.com/tv/Chunk8-jurw/#x',
+    'https://www.instagram.com/some.user_1/p/Chunk8-jurw/?img_index=2',
+    'https://www.instagram.com/some.user_1/reel/Chunk8-jurw/',
+    'https://www.instagram.com/accounts/login/?next=%2Fp%2FChunk8-jurw%2F%3Figsh%3D1',
+    'https://www.instagram.com/accounts/login/?next=https%3A%2F%2Fwww.instagram.com%2Freel%2FChunk8-jurw%2F',
+  ]) assert.strictEqual(postLink(url), direct, url);
+  for (const url of [
+    'https://www.instagram.com/some.user/saved/',
+    'https://www.instagram.com/some.user/saved/all-posts/',
+    'https://www.instagram.com/some.user/saved/my-list/17890000000000000/?hl=ar',
+    'https://www.instagram.com/explore/saved',
+    'https://www.instagram.com/accounts/login/?next=%2Fsome.user%2Fsaved%2Fall-posts%2F',
+  ]) {
+    assert.throws(() => postLink(url), (e) => e instanceof DownloadError && e.message === 'افتح الفيديو نفسه ثم أعد المحاولة', url);
+  }
+  // ما فيها رمز منشور، فبتضل متل ما هي
+  for (const url of [
+    'https://www.instagram.com/some.user/', 'https://www.instagram.com/saved.by.me/', 'https://www.instagram.com/reels/', 'https://www.instagram.com/reels/audio/123456789/',
+    'https://www.instagram.com/share/reel/BAabc123/', 'https://www.instagram.com/stories/some.user/123456/', 'https://www.youtube.com/p/Chunk8-jurw/',
+    'https://instagram.com.evil.org/p/Chunk8-jurw/', 'https://www.instagram.com/accounts/login/?next=https%3A%2F%2Fevil.org%2Fp%2FChunk8-jurw%2F', 'مش رابط',
+  ]) assert.strictEqual(postLink(url), url, url);
+  const login = new DownloadError('login', { detail: 'x' });
+  const said = explain(direct, login);
+  assert.deepStrictEqual([said.code, said.detail, said.message], ['login', 'x', 'هذا الفيديو من حساب خاص ولا يمكن تحميله']);
+  assert.strictEqual(explain('https://x.com/a/status/1', login), login, 'باقي المواقع رسالتها متل ما هي');
+  const blocked = new DownloadError('blocked');
+  assert.strictEqual(explain(direct, blocked), blocked);
+  ok('Instagram: كل أشكال المنشور، وصفحة المحفوظات، والحساب الخاص');
 }
 
 function chooseTest() {
@@ -238,6 +278,7 @@ async function verifyTest(files) {
 
 (async () => {
   await linksTest();
+  instagramTest();
   chooseTest();
   await spotifyTest();
   const files = await makeFiles(path.join(root, 'files'));

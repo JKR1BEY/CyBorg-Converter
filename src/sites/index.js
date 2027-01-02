@@ -6,9 +6,10 @@
  */
 
 const { DownloadSession } = require('../download');
+const instagram = require('./instagram');
 const { isCore, openLink } = require('./links');
 const { SiteSession } = require('./session');
 
 const sessionClass = (url) => (isCore(url) ? DownloadSession : SiteSession);
 
-module.exports = { isCore, openLink, sessionClass };
+module.exports = { isCore, openLink, sessionClass, instagram };

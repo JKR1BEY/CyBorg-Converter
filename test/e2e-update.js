@@ -1,7 +1,8 @@
 'use strict';
 
 /* التحديث على البرنامج الحقيقي: رسالة أول تشغيل بعده (زبط، انفتح مرتين سوا، فشل، والمثبّت لسا شغّال)،
-   فشل التنزيل من الإعدادات، والتحديث وفي فيديو عم يتنزّل، وكبسولة الإصدار (ما في تحديث، بدون إنترنت، في تحديث).
+   فشل التنزيل من الإعدادات، والتحديث وفي فيديو عم يتنزّل، كبسولة الإصدار (ما في تحديث، بدون إنترنت، في تحديث)،
+   التنزيل بالخلفية، والإعدادات اللي ما انحفظت.
    (التنزيل وتشغيل المثبّت نفسه بـ test/autoupdate.test.js)
    التشغيل: npm run test:e2e:update     (SHOTS=مجلد لحفظ لقطات) */
 
@@ -19,6 +20,8 @@ const RUNS = [
   ['offline', version, null, []],
   ['busy', version, null, []],
   ['pill', version, null, []],
+  ['background', version, null, []],
+  ['restored', version, null, ['--updated']],
 ];
 
 if (!process.versions.electron) {
@@ -30,6 +33,7 @@ if (!process.versions.electron) {
     fs.mkdirSync(path.join(userData, 'updates'), { recursive: true });
     fs.writeFileSync(path.join(userData, 'prefs.json'), JSON.stringify({ seenIntro: true, lastVersion }));
     if (mark) fs.writeFileSync(path.join(userData, 'updates', 'update-pending.json'), JSON.stringify({ ...mark, at: Date.now() - 40000 }));
+    if (name === 'restored') fs.writeFileSync(path.join(userData, 'updates', 'settings-open.json'), JSON.stringify({ at: Date.now(), draft: { enabled: ['pdf'] } }));
     console.log(`— ${name} —`);
     const res = spawnSync(require('electron'), [__filename, ...args], {
       env: { ...process.env, SCENARIO: name, CONVERTER_USER_DATA: userData },
@@ -101,7 +105,7 @@ if (SCENARIO === 'busy') {
   clipboard.readClipboardText = async () => 'https://www.youtube.com/watch?v=dQw4w9WgXcQ';
   process.env.CONVERTER_SKIP_SAVE_DIALOG = '1';
 }
-if (SCENARIO === 'busy' || SCENARIO === 'pill') {
+if (['busy', 'pill', 'background'].includes(SCENARIO)) {
   process.env.PORTABLE_EXECUTABLE_FILE = path.join(CONVERTER_USER_DATA, 'portable.exe'); // من المصدر ما في مثبّت، فمنمشي بمسار Portable
 }
 if (SCENARIO === 'twice') {
@@ -134,10 +138,11 @@ async function shot(file) {
 }
 async function updateFromSettings() {
   ipcMain.emit('notice:action', {}, 'settings');
-  await until(async () => (await pill('.dataset.phase')) === 'available');
+  await until(async () => ['available', 'error'].includes(await pill('.dataset.phase')));
   await pill('.click()');
 }
 const pill = (code) => windowOf('settings').webContents.executeJavaScript(`document.getElementById('updatePill')${code}`);
+const STATE_FILE = path.join(CONVERTER_USER_DATA, 'updates', 'settings-open.json');
 const pending = () => fs.existsSync(path.join(CONVERTER_USER_DATA, 'updates', 'update-pending.json'));
 const openAgain = () => app.emit('second-instance', {}, [], '');
 
@@ -173,12 +178,12 @@ const SCENARIOS = {
     await updateFromSettings();
     const text = await notice();
     assert(/انقطع الاتصال/.test(text) && /نسختك الحالية ضلت شغّالة/.test(text), `السبب بيبين والإعدادات مفتوحة: ${text}`);
-    assert(/تعذّر التحديث، أعد المحاولة/.test(await pill('.innerText')), 'والكبسولة بتعرض إعادة المحاولة');
+    assert(/^error .*اضغط لإعادة المحاولة/.test(`${await pill('.dataset.phase')} ${await pill('.title')}`) && downloads === 2, `والكبسولة بتعرض إعادة المحاولة (${downloads})`);
   },
   async busy() {
-    const { quit } = app;
+    const { exit } = app;
     let quits = 0;
-    app.quit = () => {
+    app.exit = () => {
       quits += 1;
     };
     shortcuts[await until(() => Object.keys(shortcuts).find((k) => k.endsWith('+V')))]();
@@ -186,20 +191,20 @@ const SCENARIOS = {
     ipcMain.emit('overlay:pick', {}, 'video1080');
     assert(await until(() => finishVideo), 'في فيديو عم يتنزّل');
     await updateFromSettings();
-    assert(await until(async () => (await pill('.dataset.phase')) === 'waiting'), `التحديث جاهز والكبسولة: ${(await pill('.innerText')).replace(/\s+/g, ' ')}`);
+    assert(await until(async () => (await pill('.dataset.phase')) === 'waiting'), `التحديث جاهز والكبسولة: ${await pill('.title')}`);
     await sleep(1500);
     assert(installs === 0 && quits === 0, 'ما تثبّت ولا سكّر البرنامج والفيديو شغّال');
     finishVideo();
     assert(await until(() => installs === 1 && quits === 1), 'أول ما خلص الفيديو تثبّت وسكّر لحاله');
-    app.quit = quit;
+    app.exit = exit;
   },
   async pill() {
-    const { quit } = app;
+    const { exit } = app;
     let quits = 0;
-    app.quit = () => {
+    app.exit = () => {
       quits += 1;
     };
-    const look = async () => `${await pill('.dataset.phase')} | ${(await pill('.innerText')).replace(/\s+/g, ' ')} | ${await pill('.title')}`;
+    const look = async () => `${await pill('.dataset.phase')} | ${await pill('.title')}`;
     const becomes = (phase) => until(async () => (await pill('.dataset.phase')) === phase && look());
     const press = () => pill('.click()');
 
@@ -215,22 +220,41 @@ const SCENARIOS = {
     await sleep(200);
     release();
     const latest = await becomes('latest');
-    assert(checks === before + 1 && during && /اضغط للبحث عن تحديثات$/.test(latest), `ما في تحديث: فحص واحد رغم الضغط المكرر (${latest})`);
+    assert(checks === before + 1 && during && /البرنامج محدّث/.test(latest), `ما في تحديث: فحص واحد رغم الضغط المكرر (${latest})`);
 
     answerCheck = async () => { throw new updater.UpdateError('NETWORK', 'net::ERR_INTERNET_DISCONNECTED'); };
     await press();
     const offline = await becomes('error');
-    assert(/تعذّر الفحص، أعد المحاولة/.test(offline) && /انقطع الاتصال/.test(offline), `بدون إنترنت: ${offline}`);
+    assert(/انقطع الاتصال/.test(offline), `بدون إنترنت: ${offline}`);
 
     answerCheck = async () => NEW_VERSION;
-    await press();
-    const found = await becomes('available');
-    assert(/تحديث إلى v99\.0\.0/.test(found) && downloads === 0, `رجع الإنترنت: الضغط أعاد الفحص ولقى تحديث (${found})`);
-
     await Promise.all([press(), press(), press()]);
-    assert(await until(() => installs === 1 && quits === 1), 'ضغطة وحدة: تنزيل ثم تثبيت ثم البرنامج بيسكّر ليرجع يفتح');
-    assert(downloads === 1 && (await pill('.dataset.phase')) === 'installing' && (await pill('.getAttribute("aria-disabled")')) === 'true', 'والضغط المكرر ما عمل تنزيل تاني');
-    app.quit = quit;
+    assert(await until(() => installs === 1 && quits === 1), 'رجع الإنترنت: ضغطة وحدة فحصت ونزّلت وثبّتت، والبرنامج بيسكّر ليرجع يفتح');
+    assert(downloads === 1, 'والضغط المكرر ما عمل تنزيل تاني');
+    app.exit = exit;
+  },
+  async background() {
+    const { exit } = app;
+    let quits = 0;
+    app.exit = () => {
+      quits += 1;
+    };
+    ipcMain.emit('notice:action', {}, 'settings');
+    assert(await until(async () => downloads === 1 && (await pill('.dataset.phase')) === 'available'), `نزل لحاله بالخلفية: ${await pill('.title')}`);
+    await sleep(500);
+    assert(installs === 0 && quits === 0 && !windowOf('notice'), 'وما تثبّت ولا طلّع شي بدون ضغطة');
+    await windowOf('settings').webContents.executeJavaScript(`document.querySelector('input[data-id="rar"]').click()`);
+    await pill('.click()');
+    assert(await until(() => installs === 1 && quits === 1) && downloads === 1, 'الضغطة ثبّتته بدون تنزيل تاني');
+    const state = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
+    assert(state.draft && Array.isArray(state.draft.enabled), 'والتغييرات اللي ما انحفظت محفوظة للتشغيل الجاي');
+    app.exit = exit;
+  },
+  async restored() {
+    const settings = await until(() => windowOf('settings') && windowOf('settings').isVisible() && windowOf('settings'));
+    const picked = () => settings.webContents.executeJavaScript(`[...document.querySelectorAll('input[data-id]')].filter((i) => i.checked).map((i) => i.dataset.id).join()`);
+    assert(await until(async () => (await picked()) === 'pdf'), 'الإعدادات رجعت انفتحت مع التغييرات اللي ما انحفظت');
+    assert(!fs.existsSync(STATE_FILE), 'ومرة وحدة بس');
   },
 };
 

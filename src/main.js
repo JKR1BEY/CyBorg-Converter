@@ -24,7 +24,7 @@ const {
 const { DownloadJobs } = require('./downloadjobs');
 const { NetGuard } = require('./netguard');
 const { YtdlpUpdater } = require('./ytdlpupdate');
-const { isCore, openLink, sessionClass } = require('./sites');
+const { isCore, openLink, sessionClass, instagram } = require('./sites');
 const { capturePage: captureSitePage } = require('./sites/capture');
 const { capturePage } = require('./pagecapture');
 const { pickVideos } = require('./picker');
@@ -65,7 +65,8 @@ const {
   resolveUpdateMode,
   REPO,
 } = require('./updater');
-const { InstalledUpdater, UpdateScheduler } = require('./autoupdate');
+const { InstalledUpdater, UpdateScheduler, latestTag } = require('./autoupdate');
+const { UpdatePrep, PREFLIGHT_DATA } = require('./updateprep');
 const { markUpdate, clearMark, updateOutcome } = require('./updatemark');
 const { createLimits, upgradeUrl } = require('./limits');
 const { countText, resetText, usageText, denialText } = require('./limits/messages');
@@ -79,11 +80,15 @@ const fontConfig = loadFontConfig({ appRoot: path.join(__dirname, '..') });
 
 // مجلد إعدادات واضح بالإنكليزي بدل اسم عربي فيه مسافات
 // (الاختبارات تقدر تحدد مجلد مؤقت عن طريق CONVERTER_USER_DATA)
+// --preflight: التحديث بيجرّب إقلاع النسخة الجديدة قبل ما يعتمدها، فما لازم تلمس بيانات النسخة الشغّالة
+const PREFLIGHT = process.argv.includes('--preflight');
 app.setPath(
   'userData',
-  process.env.CONVERTER_USER_DATA
-    ? normalizePath(process.env.CONVERTER_USER_DATA)
-    : path.join(app.getPath('appData'), 'FileConverter')
+  PREFLIGHT
+    ? path.join(app.getPath('temp'), PREFLIGHT_DATA)
+    : process.env.CONVERTER_USER_DATA
+      ? normalizePath(process.env.CONVERTER_USER_DATA)
+      : path.join(app.getPath('appData'), 'FileConverter')
 );
 
 let tray = null;
@@ -113,10 +118,12 @@ let hudBoundsKey = '';
 let updateCheckResult = null;
 let updateDownloaded = null;
 let updateAbort = null;
-let updateDownloadTask = null; // تنزيل واحد بس بنفس الوقت — الطلب التاني بينضم إله
+let updateReadyTask = null; // تنزيل وتجهيز، بالخلفية أو بعد الضغطة
+let updateWanted = false; // المستخدم ضغط، فالتقدّم والأخطاء بتبين بالإشعار كمان
 let updateInstallState = ''; // '' | waiting | installing
 let updatePercent = 0;
 let updateCheckTask = null;
+let updatePrep = null; // تجهيز النسخة الجديدة قبل الضغطة (المثبّتة بس)
 let installedUpdater = null; // electron-updater للنسخة المثبّتة
 let updateScheduler = null;
 let noticeWin = null;
@@ -336,6 +343,8 @@ function menuTargets(files) {
 let settingsWin = null;
 let settingsRecording = false;
 let settingsDirty = false; // تغييرات ما انحفظت
+let settingsDraft = null; // هي نفسها، حتى ترجع بعد التحديث
+let restoredDraft = null; // رجعت من قبل التحديث، وبتستلمها نافذة الإعدادات مرة وحدة
 let settingsWidth = 640; // ثابت: getBounds مع تكبير الشاشة بيرجّع عرض مقرّب بيكبر مع كل تعديل
 
 /** هل نافذة الإعدادات مفتوحة وظاهرة؟ (بنوقف الالتقاط العام وقتها) */
@@ -468,6 +477,34 @@ function publishUpdate(data) {
 }
 
 const updatesDir = () => path.join(app.getPath('userData'), 'updates');
+
+const settingsStateFile = () => path.join(updatesDir(), 'settings-open.json');
+const SETTINGS_STATE_MS = 30 * 60 * 1000;
+
+/** قبل ما يسكّر البرنامج للتحديث: الإعدادات المفتوحة بترجع تنفتح، ومعها اللي ما انحفظ */
+function keepSettingsOpen() {
+  if (!settingsWin || settingsWin.isDestroyed()) return;
+  try {
+    writeFileAtomicSync(settingsStateFile(), JSON.stringify({ at: Date.now(), draft: settingsDirty ? settingsDraft : null }));
+  } catch (err) {
+    reportError('settings-draft', err);
+  }
+}
+
+function reopenSettings() {
+  let state = null;
+  try {
+    state = JSON.parse(fs.readFileSync(settingsStateFile(), 'utf8'));
+    fs.rmSync(settingsStateFile(), { force: true });
+  } catch (_) {
+    return; // ما كانت مفتوحة
+  }
+  const age = Date.now() - Number(state.at);
+  if (!(age >= 0 && age < SETTINGS_STATE_MS)) return;
+  restoredDraft = state.draft && typeof state.draft === 'object' ? state.draft : null;
+  diag('settings-restored', { draft: !!restoredDraft });
+  openSettings();
+}
 
 function showUpdatedNotice() {
   showTimedNotice({ status: 'updated', version: app.getVersion() });
@@ -1790,10 +1827,10 @@ async function askVideosFolder(count) {
   return res.canceled || !res.filePaths.length ? null : rememberVideosDir(normalizePath(res.filePaths[0]));
 }
 
-/** جلسة لرابط واحد. المواقع الخمسة الأساسية بتاخد جلستها ورابطها بدون أي تغيير (sites/index.js) */
+/** جلسة لرابط واحد. المواقع الخمسة الأساسية بتاخد جلستها ورابطها بدون أي تغيير، إلا رابط منشور Instagram (sites/instagram.js) */
 async function openDownloadSession({ url, signal, onStage, capture }) {
   const guard = newGuard();
-  const link = isCore(url) ? url : await openLink(url, { guard, signal });
+  const link = instagram.postLink(isCore(url) ? url : await openLink(url, { guard, signal }));
   const Session = sessionClass(link);
   const opened = new Session({
     guard,
@@ -1967,7 +2004,7 @@ function unfinishedWork() {
   const job = String(currentJob || '');
   const lost = [];
   if (job) lost.push(`في ${job.startsWith('download:') ? 'تنزيل' : 'تحويل'} شغّال — رح يتوقف وما بينحفظ ناتجه`);
-  if (updateDownloadTask || updateInstallState) lost.push('في تحديث عم ينزل — رح يتوقف، وبتقدر ترجع تنزّله');
+  if ((updateWanted && updateReadyTask) || updateInstallState) lost.push('في تحديث عم ينزل — رح يتوقف، وبتقدر ترجع تنزّله');
   if (settingsDirty) lost.push('في تغييرات بالإعدادات ما انحفظت — رح تضيع');
   return lost;
 }
@@ -2723,7 +2760,14 @@ function registerIpc() {
     saveMode: prefs.saveMode,
     shortcuts: { ...prefs.shortcuts },
     defaults: { ...DEFAULT_SHORTCUTS },
+    draft: takeRestoredDraft(),
   }));
+
+  function takeRestoredDraft() {
+    const draft = restoredDraft;
+    restoredDraft = null;
+    return draft;
+  }
 
   ipcMain.handle('settings:save', (_e, payload) => {
     const isPayload = payload && !Array.isArray(payload) && typeof payload === 'object';
@@ -2795,8 +2839,9 @@ function registerIpc() {
     settingsRecording = !!recording && !!settingsWin && !settingsWin.isDestroyed();
   });
 
-  ipcMain.on('settings:dirty', (_e, dirty) => {
-    settingsDirty = !!dirty;
+  ipcMain.on('settings:dirty', (_e, draft) => {
+    settingsDirty = !!draft;
+    settingsDraft = draft && typeof draft === 'object' ? draft : null;
   });
 
   ipcMain.handle('app:restart', () => restartApp('settings'));
@@ -2876,6 +2921,19 @@ function registerIpc() {
     return installedUpdater;
   };
 
+  let updateCheckedAt = 0;
+  /** المثبّتة بس. Portable ملف واحد بيتبدّل، وما إله تجهيز */
+  const updatePrepFor = (mode) => {
+    if (mode !== 'installed' || !app.isPackaged) return null;
+    if (!updatePrep) updatePrep = new UpdatePrep({ exe: process.execPath, version: app.getVersion(), stateFile: path.join(updatesDir(), 'prepared.json'), log: diag });
+    return updatePrep;
+  };
+  // بقايا التحديث السابق، بعد ما يخلص الإقلاع
+  setTimeout(() => {
+    const prep = updatePrepFor(updateMode());
+    if (prep) prep.cleanup().catch((err) => reportError('update-cleanup', err));
+  }, 10000);
+
   async function runUpdateCheck() {
     const mode = updateMode();
     const installed = installedUpdaterFor(mode);
@@ -2890,7 +2948,8 @@ function registerIpc() {
             timeoutMs: 12000,
           });
       updateCheckResult = result;
-      updateDownloaded = null;
+      if (updateDownloaded && !(result.available && updateDownloaded.version === result.latest)) updateDownloaded = null;
+      updateCheckedAt = Date.now();
       diag('update-check', {
         current: result.current,
         latest: result.latest,
@@ -2901,8 +2960,7 @@ function registerIpc() {
       });
       return checkReply(result);
     } catch (err) {
-      updateCheckResult = null;
-      updateDownloaded = null;
+      if (!updateDownloaded) updateCheckResult = null; // الجاهز للتثبيت ما بيضيع لأنه النت انقطع
       diag('update-check-error', {
         message: String((err && err.message) || err).slice(0, 500),
         code: (err && err.code) || '',
@@ -2913,10 +2971,9 @@ function registerIpc() {
 
   /** فحص واحد بنفس الوقت، سواء طلبه المؤقّت أو الإعدادات أو الإشعار */
   function checkUpdate() {
-    // تنزيل شغّال: ما منصفّر حالته، والواجهة بترجع تتابعه
-    if ((updateDownloadTask || updateInstallState) && updateCheckResult) {
-      const running = updateInstallState ? { type: updateInstallState } : { type: 'progress', percent: updatePercent };
-      return Promise.resolve(checkReply(updateCheckResult, { running }));
+    // تنزيل أو تثبيت شغّال: ما منصفّر حالته، والواجهة بترجع تتابعه
+    if ((updateReadyTask || updateInstallState) && updateCheckResult) {
+      return Promise.resolve(checkReply(updateCheckResult, { running: updateProgress() }));
     }
     if (!updateCheckTask) {
       updateCheckTask = runUpdateCheck().finally(() => {
@@ -2926,7 +2983,18 @@ function registerIpc() {
     return updateCheckTask;
   }
 
-  ipcMain.handle('update:check', checkUpdate);
+  function updateProgress() {
+    if (updateInstallState) return { type: updateInstallState };
+    return updateWanted ? { type: 'progress', percent: updatePercent } : { type: 'preparing' };
+  }
+
+  /** فحص الإعدادات: إذا في إصدار جديد بيبلّش يجهز بالخلفية، فالضغطة بتكون سريعة */
+  ipcMain.handle('update:check', async () => {
+    const res = await checkUpdate();
+    if (!res.ok || !res.available || res.mode === 'manual' || res.running) return res;
+    if (!updateDownloaded) getUpdateReady();
+    return updateReadyTask ? { ...res, running: updateProgress() } : res;
+  });
 
   ipcMain.handle('notice:ready', () => noticeState);
 
@@ -2961,11 +3029,13 @@ function registerIpc() {
   });
 
   let updateRun = null;
-  /** ضغطة وحدة من الإشعار أو الإعدادات: تنزيل ثم تثبيت ثم إعادة تشغيل. الضغط المكرر بينضم لنفس العملية */
+  /** ضغطة وحدة من الإشعار أو الإعدادات: فحص ثم تنزيل ثم تثبيت ثم إعادة تشغيل. الضغط المكرر بينضم لنفس العملية */
   function runUpdate() {
     if (!updateRun) {
+      updateWanted = true;
       updateRun = downloadAndInstall().finally(() => {
         updateRun = null;
+        updateWanted = false;
       });
     }
     return updateRun;
@@ -2974,8 +3044,14 @@ function registerIpc() {
   async function downloadAndInstall() {
     if (updateInstallState) return;
     updatePercent = 0;
-    publishUpdate({ type: 'progress', percent: 0 });
-    if (!updateCheckResult || !updateCheckResult.available) {
+    if (updateNoticeVisible()) showNotice({ status: 'downloading', version: noticeState.version || '', percent: 0 }); // رد فوري على زر الإشعار
+    if (updateReadyTask) {
+      publishUpdate({ type: 'progress', percent: 0 });
+      if (updatePrep) updatePrep.hurry();
+      await updateReadyTask;
+    }
+    if (updateDownloaded) publishUpdate({ type: 'installing', version: updateDownloaded.version });
+    if (!updateDownloaded || (await hasNewer(updateDownloaded.version))) {
       const res = await checkUpdate();
       if (!res.ok) {
         publishUpdate({ type: 'error', message: res.error });
@@ -2986,24 +3062,48 @@ function registerIpc() {
         sendToSettings('update:status', { ...res, type: 'latest' });
         return;
       }
+      const ready = await getUpdateReady();
+      if (!ready.ok) {
+        publishUpdate({ type: 'error', message: ready.error });
+        return;
+      }
     }
-    const res = await startUpdateDownload();
-    if (res.ok) await installUpdate();
+    await installUpdate();
+  }
+
+  /** الجاهز لسا آخر إصدار؟ طلب واحد صغير، وإذا ما رد بسرعة منثبّت الجاهز */
+  async function hasNewer(version) {
+    if (Date.now() - updateCheckedAt < 60 * 1000) return false;
+    const installed = installedUpdaterFor(updateMode());
+    try {
+      const latest = UPDATE_FEED && installed ? (await installed.check({ timeoutMs: 1500 })).latest : await latestTag({ timeoutMs: 1500 });
+      return compareVersions(latest, version) > 0;
+    } catch (err) {
+      diag('update-check-error', { message: String((err && err.message) || err).slice(0, 300), code: (err && err.code) || '', quick: true });
+      return false;
+    }
   }
   ipcMain.handle('update:run', runUpdate);
 
   updateScheduler = new UpdateScheduler({
-    check: () => (updateInstallState || updateDownloadTask ? { ok: true, available: false } : checkUpdate()),
+    check: async () => {
+      if (updateInstallState || updateReadyTask) return { ok: true, available: false };
+      const res = await checkUpdate();
+      if (!res.ok || !res.available || res.mode === 'manual') return res;
+      // الإشعار بيطلع لما يصير كل شي جاهز، فالضغطة بتكون سريعة
+      const ready = await getUpdateReady();
+      return { ...res, retry: ready.retry };
+    },
     notify: (result) => {
-      sendToSettings('update:status', { ...result, type: 'available' });
-      // الإعدادات المفتوحة بتبيّن التحديث بكبسولتها، وما منغطي إشعار ظاهر
-      if (updateNoticeVisible() || updateInstallState || updateDownloadTask) return;
+      // ما منغطي إشعار ظاهر
+      if (updateNoticeVisible() || updateInstallState || updateWanted) return;
       showNotice({ status: result.mode === 'manual' ? 'manual' : 'available', version: result.latest });
     },
     firstDelayMs: Number(process.env.CONVERTER_UPDATE_FIRST_DELAY) || undefined,
   });
   if (app.isPackaged || UPDATE_FEED) updateScheduler.start();
   reportUpdateOutcome();
+  reopenSettings();
 
   function openUpdatePage() {
     const url = (updateCheckResult && updateCheckResult.releaseUrl) || '';
@@ -3012,27 +3112,49 @@ function registerIpc() {
   }
   ipcMain.on('update:open-page', openUpdatePage);
 
-  function startUpdateDownload() {
-    if (!updateDownloadTask) {
-      updateDownloadTask = runUpdateDownload().finally(() => {
-        updateDownloadTask = null;
+  /** تنزيل ثم تجهيز. مهمة وحدة بنفس الوقت: اللي بالخلفية بتكمّل هي نفسها إذا المستخدم ضغط */
+  function getUpdateReady() {
+    if (!updateReadyTask) {
+      updateReadyTask = runGetReady().finally(() => {
+        updateReadyTask = null;
+        if (!updateWanted && updateDownloaded) sendToSettings('update:status', { ...checkReply(updateCheckResult), type: 'available' });
       });
+      if (!updateWanted) sendToSettings('update:status', { type: 'preparing' });
     }
-    return updateDownloadTask;
+    return updateReadyTask;
   }
 
-  function updateRefused(error) {
-    publishUpdate({ type: 'error', message: error });
-    return { ok: false, error };
+  async function runGetReady() {
+    while (currentJob && !updateWanted) await wait(1000); // ما منبطّئ تحويل أو تنزيل شغّال
+    if (!updateDownloaded) {
+      const res = await runUpdateDownload();
+      if (!res.ok) {
+        if (!updateWanted) sendToSettings('update:status', { type: 'error', message: res.error });
+        return res;
+      }
+    }
+    await prepareDownloaded(updateDownloaded);
+    return { ok: true };
+  }
+
+  /** فشل التجهيز مش فشل التحديث: المثبّت بيعمل كل شي لحاله، بس أبطأ */
+  async function prepareDownloaded(update) {
+    const prep = updatePrepFor(updateMode());
+    if (!prep) return false;
+    try {
+      if (await prep.isReady(update)) return true;
+      if (updateWanted) {
+        prep.hurry();
+        publishUpdate({ type: 'installing', version: update.version });
+      }
+      return await prep.prepare(update);
+    } catch (err) {
+      reportError('update-prepare', err);
+      return false;
+    }
   }
 
   async function runUpdateDownload() {
-    if (!updateCheckResult || !updateCheckResult.available) {
-      return updateRefused('اعمل فحص للتحديثات أولاً.');
-    }
-    if (updateCheckResult.mode === 'manual') {
-      return updateRefused('نسخة NoInstall ما بتحدّث حالها — نزّل النسخة الجديدة من صفحة التنزيل.');
-    }
     const abort = new AbortController();
     updateAbort = abort;
     updateDownloaded = null;
@@ -3043,6 +3165,7 @@ function registerIpc() {
       signal: abort.signal,
       onProgress: (p) => {
         updatePercent = p.percent;
+        if (!updateWanted) return;
         publishUpdate({
           type: 'progress',
           percent: p.percent,
@@ -3082,26 +3205,14 @@ function registerIpc() {
         message: String((err && err.message) || err).slice(0, 500),
         code: (err && err.code) || '',
       });
-      const error = updateErrorMessage(err);
-      publishUpdate({ type: 'error', message: error });
-      return { ok: false, error };
+      // ملف خربان ما منضل ننزّله كل شوي
+      return { ok: false, error: updateErrorMessage(err), retry: ['NETWORK', 'TIMEOUT'].includes(err && err.code) };
     } finally {
       if (updateAbort === abort) updateAbort = null;
     }
   }
 
   async function installUpdate() {
-    if (updateInstallState) {
-      publishUpdate({ type: updateInstallState });
-      return;
-    }
-    if (!updateDownloaded || !updateDownloaded.filePath) {
-      publishUpdate({
-        type: 'error',
-        message: 'ما في تحديث جاهز للتثبيت — نزّل التحديث أولاً.',
-      });
-      return;
-    }
     const update = updateDownloaded; // فحص جديد ممكن يصفّر updateDownloaded خلال الانتظار
     const busy = () =>
       !!currentJob || !!(overlayWin && !overlayWin.isDestroyed() && overlayWin.isVisible());
@@ -3109,7 +3220,7 @@ function registerIpc() {
       updateInstallState = 'waiting';
       diag('update-install-wait', { job: currentJob });
       publishUpdate({ type: 'waiting' });
-      while (busy()) await wait(500);
+      while (busy()) await wait(200);
     }
     if (restarting) return;
     updateInstallState = 'installing';
@@ -3119,12 +3230,11 @@ function registerIpc() {
     const { version } = update;
     diag('update-install', { version, mode, file: update.filePath });
     publishUpdate({ type: 'installing', version });
-    await wait(1500); // حتى يلحق المستخدم يقرأ إنه البرنامج رح يسكّر ويرجع يفتح
     try {
-      markUpdate(updatesDir(), { from: app.getVersion(), to: version });
       await startInstaller(update, mode);
     } catch (err) {
       clearMark(updatesDir());
+      updateDownloaded = null; // المحاولة الجاية بتتحقق من الملف من جديد، وبتنزّله بس إذا خربان
       updateInstallState = '';
       if (currentJob === 'update') currentJob = null;
       refreshTrayMenu();
@@ -3133,20 +3243,30 @@ function registerIpc() {
       return;
     }
     diag('update-installer-started', { version, mode });
-    flushDiagSync(); // البرنامج بينتهي قبل ما تخلص الكتابة العادية للسجل
     testLog('update-installer-started', { version, mode });
-    setTimeout(() => app.exit(0), 1800); // إذا نافذة أو حوار مفتوح منع التسكير العادي
-    app.quit();
+    keepSettingsOpen();
+    endPages();
+    app.exit(0); // المثبّت عم يستنى البرنامج يسكّر
   }
 
   /** بيرجع بعد ما نتأكد إنه المثبّت (أو مساعد النسخة المحمولة) اشتغل فعلاً */
   async function startInstaller(update, mode) {
+    const mark = () => markUpdate(updatesDir(), { from: app.getVersion(), to: update.version });
     if (mode !== 'portable') {
       const installed = installedUpdaterFor(mode);
       if (!installed) throw new Error('Update is not supported when running from source');
-      await installed.install(update);
+      const prep = updatePrepFor(mode);
+      const [, ready] = await Promise.all([installed.verify(update), prep ? prep.isReady(update) : false]);
+      if (prep && !ready) {
+        // نسخة مجهّزة ناقصة أو انلمست: ما بتنستعمل أبداً
+        await prep.discard();
+        await prepareDownloaded(update);
+      }
+      mark();
+      await installed.start(update);
       return;
     }
+    mark();
     const res = await applyUpdate({
       version: update.version,
       assetPath: update.filePath,
@@ -3291,7 +3411,17 @@ function openedAgain() {
   }
 }
 
-if (!app.requestSingleInstanceLock()) {
+/** النسخة الجديدة بتقلع فعلاً: كل الملفات انحمّلت، ونافذة رسمت صفحة. ما بتبين على الشاشة وما بتلمس شي */
+function runPreflight() {
+  setTimeout(() => app.exit(1), 30000);
+  app.whenReady()
+    .then(() => new BrowserWindow({ show: false, webPreferences: { sandbox: true } }).loadFile(path.join(__dirname, 'ui', 'notice', 'index.html')))
+    .then(() => app.exit(0), () => app.exit(1));
+}
+
+if (PREFLIGHT) {
+  runPreflight();
+} else if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   // ويندوز ممكن يسلّم هالحدث بنص إنشاء نافذة، ووقتها كان ينعمل إشعارين وما يختفي ولا واحد. فمننطر لحد ما تجهز

@@ -10,8 +10,6 @@ const saveBtn = document.getElementById('save');
 const restartBtn = document.getElementById('restart');
 const appVersionEl = document.getElementById('appVersion');
 const updatePill = document.getElementById('updatePill');
-const updateStatusEl = document.getElementById('updateStatus');
-const updateTextEl = document.getElementById('updateText');
 const shortcutConvertBtn = document.getElementById('shortcutConvert');
 const shortcutDownloadBtn = document.getElementById('shortcutDownload');
 const convertChangeBtn = document.getElementById('convertChange');
@@ -90,11 +88,10 @@ let suppressClick = false;
 let saving = false;
 let saveMode = 'same'; // مكان الملفات المحوّلة
 let savedState = ''; // الصيغ والاختصارات ومكان الحفظ المحفوظين
-let sentDirty = false;
+let sentDraft = '';
 let restarting = ''; // '' | asked | going
-let updatePhase = 'checking'; // checking | latest | available | manual | downloading | waiting | installing | error
+let updatePhase = 'checking'; // checking | latest | preparing | available | manual | downloading | waiting | installing | error
 let checkInFlight = false;
-let latestVersion = '';
 let autoCheckTimer = null;
 let lastAutoCheckAt = 0;
 let updateTimeoutTimer = null;
@@ -173,38 +170,19 @@ function withTimeout(promise, ms, message) {
   });
 }
 
-/* كبسولة التحديث: [الإصدار] ● [الحالة]. الكبسولة كلها زر: فحص، أو تحديث، أو إعادة محاولة.
-   التنزيل والتثبيت بتديرهم العملية الرئيسية، فبيكمّلوا حتى لو تسكّرت الإعدادات. */
-const PHASE_TEXT = {
-  checking: () => 'جارٍ الفحص',
-  latest: () => 'محدّث',
-  available: () => `تحديث إلى ${ltr(`v${latestVersion}`)}`,
-  manual: () => `تنزيل ${ltr(`v${latestVersion}`)}`,
-  downloading: (percent) => `جارٍ التنزيل ${ltr(`${percent}%`, 'pill-percent')}`,
-  waiting: () => 'بانتظار انتهاء العملية',
-  installing: () => 'جارٍ التثبيت',
-  error: () => `${latestVersion ? 'تعذّر التحديث' : 'تعذّر الفحص'}، أعد المحاولة`, // بلا إصدار معروف = الفحص نفسه فشل
-};
-const CLICKABLE = new Set(['latest', 'available', 'manual', 'error']);
-const UPDATING = new Set(['downloading', 'waiting', 'installing']);
+/* كبسولة التحديث: الإصدار ونقطة ملوّنة، والشرح بالتلميح ولقارئ الشاشة بس. ضغطة وحدة بتعمل كل شي: فحص، تنزيل، تثبيت،
+   وإعادة تشغيل. كله بتديره العملية الرئيسية، فبيكمّل حتى لو تسكّرت الإعدادات. */
+const WORKING = new Set(['checking', 'preparing', 'downloading', 'waiting', 'installing']);
+const UPDATING = new Set(['downloading', 'waiting', 'installing']); // المستخدم ضغط، وما عاد في شي يضغطه
 
-function ltr(text, className = '') {
-  return `<bdi dir="ltr"${className ? ` class="${className}"` : ''}>${esc(text)}</bdi>`;
-}
-
-/** detail: الشرح الكامل لقارئ الشاشة، وهو نفسه التلميح إلا إذا انبعت title */
-function setPhase(phase, detail = '', { percent = 0, title = detail } = {}) {
-  const changed = phase !== updatePhase;
+function setPhase(phase, detail) {
   updatePhase = phase;
   updatePill.dataset.phase = phase;
-  updatePill.style.setProperty('--progress', phase === 'downloading' ? String(percent / 100) : '0');
-  updateTextEl.innerHTML = PHASE_TEXT[phase](percent);
   // aria-disabled بدل disabled: التركيز ما بيضيع والتلميح بيضل يظهر
-  updatePill.setAttribute('aria-disabled', CLICKABLE.has(phase) ? 'false' : 'true');
-  updatePill.setAttribute('aria-busy', phase === 'checking' || UPDATING.has(phase) ? 'true' : 'false');
-  updatePill.title = title;
-  // قارئ الشاشة: مع كل حالة جديدة، مش مع كل 1% من التنزيل
-  if (changed || phase !== 'downloading') updateStatusEl.textContent = detail || updateTextEl.textContent;
+  updatePill.setAttribute('aria-disabled', String(UPDATING.has(phase)));
+  updatePill.setAttribute('aria-busy', String(WORKING.has(phase)));
+  updatePill.title = detail;
+  updatePill.setAttribute('aria-label', `الإصدار ${appVersionEl.textContent}. ${detail}`);
   syncRestart();
 }
 
@@ -237,19 +215,17 @@ async function loadVersion() {
   } catch (_) {
     appVersionEl.textContent = '—';
   }
+  setPhase(updatePhase, updatePill.title);
 }
 
 function showCheckResult(res) {
-  latestVersion = (res.available && res.latest) || '';
   if (!res.available) {
-    setPhase('latest', `أنت على آخر إصدار (v${res.current || ''}).`, { title: 'اضغط للبحث عن تحديثات' });
-    return;
+    setPhase('latest', 'البرنامج محدّث. اضغط للبحث عن تحديثات.');
+  } else if (res.mode === 'manual') {
+    setPhase('manual', `الإصدار ${res.latest} متوفر. نسخة NoInstall ما بتحدّث حالها، فاضغط لفتح صفحة التنزيل.`);
+  } else {
+    setPhase('available', `الإصدار ${res.latest} متوفر. اضغط ليتثبّت ويرجع يفتح البرنامج.`);
   }
-  const manual = res.mode === 'manual';
-  const text = manual
-    ? `إصدار جديد متوفر: ${latestVersion} — نسخة NoInstall ما بتحدّث حالها، نزّل النسخة الجديدة من الصفحة.`
-    : `إصدار جديد متوفر: ${latestVersion} — ضغطة وحدة بتنزّله وبتثبّته وبتعيد تشغيل البرنامج.`;
-  setPhase(manual ? 'manual' : 'available', res.notes ? `${text}\n${res.notes}` : text);
 }
 
 async function checkUpdates() {
@@ -257,7 +233,7 @@ async function checkUpdates() {
   clearTimeout(autoCheckTimer);
   autoCheckTimer = null;
   checkInFlight = true;
-  setPhase('checking', 'جارٍ التحقق من آخر إصدار على GitHub…');
+  setPhase('checking', CHECKING);
   let res;
   try {
     res = await withTimeout(window.api.checkForUpdates(), CHECK_TIMEOUT_MS, 'انتهت مهلة فحص التحديثات');
@@ -268,31 +244,38 @@ async function checkUpdates() {
   lastAutoCheckAt = Date.now();
   if (updatePhase !== 'checking') return; // بلّش تحديث من الإشعار خلال الفحص
   if (!res || !res.ok) {
-    setPhase('error', (res && res.error) || 'تعذّر فحص التحديثات — تأكد من الإنترنت وجرّب مرة تانية.');
+    showUpdateError((res && res.error) || 'تعذّر فحص التحديثات. تأكد من الإنترنت.');
     return;
   }
-  showCheckResult(res);
   // الإعدادات انفتحت والتحديث شغّال: منعرض حالته الحالية
   if (res.running) showUpdateStatus(res.running);
+  else showCheckResult(res);
+}
+
+const CHECKING = 'جارٍ التحقق من آخر إصدار…';
+
+function showUpdateError(message) {
+  setPhase('error', `${message || 'تعذّر التحديث.'} اضغط لإعادة المحاولة.`);
 }
 
 function runUpdate() {
-  setPhase('downloading', 'جارٍ تنزيل التحديث…');
+  if (updatePhase !== 'available') setPhase('checking', CHECKING);
   // النتيجة والأخطاء بتوصل عبر onUpdateStatus
-  window.api.runUpdate().catch(() => setPhase('error', 'تعذّر التحديث — جرّب مرة تانية.'));
+  window.api.runUpdate().catch(() => showUpdateError());
 }
 
 function showUpdateStatus(s) {
   if (!s) return;
-  if (s.type === 'progress') {
-    const p = Math.max(0, Math.min(100, Math.round(s.percent || 0)));
-    setPhase('downloading', 'جارٍ تنزيل التحديث…', { percent: p });
+  if (s.type === 'preparing') {
+    setPhase('preparing', 'في إصدار جديد عم ننزّله بالخلفية. اضغط ليتثبّت أول ما يجهز.');
+  } else if (s.type === 'progress') {
+    setPhase('downloading', `جارٍ تنزيل التحديث… ${Math.max(0, Math.min(100, Math.round(s.percent || 0)))}%`);
   } else if (s.type === 'waiting') {
-    setPhase('waiting', 'التحديث جاهز — رح يتثبّت أول ما تخلص العملية الحالية.');
+    setPhase('waiting', 'التحديث جاهز، ورح يتثبّت أول ما تخلص العملية الحالية.');
   } else if (s.type === 'installing') {
-    setPhase('installing', 'جارٍ تثبيت التحديث… البرنامج رح يسكّر ويفتح لحاله.');
+    setPhase('installing', 'جارٍ تثبيت التحديث. البرنامج رح يسكّر ويرجع يفتح لحاله.');
   } else if (s.type === 'error') {
-    setPhase('error', s.message || 'تعذّر التحديث — جرّب مرة تانية.');
+    showUpdateError(s.message);
   } else if (s.type === 'latest' || s.type === 'available') {
     showCheckResult({ ...s, available: s.type === 'available' });
   }
@@ -301,14 +284,8 @@ function showUpdateStatus(s) {
 if (window.api.onUpdateStatus) window.api.onUpdateStatus(showUpdateStatus);
 
 updatePill.addEventListener('click', () => {
-  if (updatePhase === 'latest') checkUpdates();
-  else if (updatePhase === 'available') runUpdate();
-  else if (updatePhase === 'manual') window.api.openUpdatePage();
-  else if (updatePhase === 'error') {
-    // فشل الفحص نفسه: ما في إصدار معروف نحدّث له
-    if (latestVersion) runUpdate();
-    else checkUpdates();
-  }
+  if (updatePhase === 'manual') window.api.openUpdatePage();
+  else if (!UPDATING.has(updatePhase)) runUpdate();
 });
 
 /* فحص تلقائي هادئ عند فتح الإعدادات — غير حاجب، مع تأخير بسيط ومنع تكرار */
@@ -516,16 +493,26 @@ function normalizeShortcuts(value) {
   return { convert: pick('convert'), download: pick('download') };
 }
 
-/** العملية الرئيسية بتسأل قبل إعادة التشغيل إذا في تغييرات ما انحفظت (الترتيب بينحفظ لحاله) */
+/** العملية الرئيسية بتسأل قبل إعادة التشغيل إذا في تغييرات ما انحفظت، وبتحتفظ فيها وقت التحديث (الترتيب بينحفظ لحاله) */
 function currentState() {
   return JSON.stringify([[...enabled].sort(), shortcuts.convert, shortcuts.download, saveMode]);
 }
 
 function syncDirty() {
-  const dirty = currentState() !== savedState;
-  if (dirty === sentDirty || !window.api.setSettingsDirty) return;
-  sentDirty = dirty;
-  window.api.setSettingsDirty(dirty);
+  const state = currentState();
+  const draft = state === savedState ? null : { enabled: [...enabled], shortcuts: { ...shortcuts }, saveMode };
+  const sent = draft ? state : '';
+  if (sent === sentDraft || !window.api.setSettingsDraft) return;
+  sentDraft = sent;
+  window.api.setSettingsDraft(draft);
+}
+
+/** تغييرات ما انحفظت قبل التحديث: بترجع متل ما كانت، والحفظ أو الإلغاء على المستخدم */
+function restoreDraft(draft) {
+  const known = new Set(formats.map((f) => f.id));
+  if (Array.isArray(draft.enabled)) enabled = new Set(draft.enabled.filter((id) => known.has(id)));
+  shortcuts = normalizeShortcuts(draft.shortcuts);
+  if (['same', 'ask'].includes(draft.saveMode)) setSaveMode(draft.saveMode);
 }
 
 function refreshShortcutsUI() {
@@ -1034,6 +1021,7 @@ async function init(options = {}) {
     shortcuts = normalizeShortcuts(data && data.shortcuts);
     setSaveMode((data && data.saveMode) || 'same');
     savedState = currentState();
+    if (data && data.draft) restoreDraft(data.draft);
     recordingAction = null;
     heldModifiers.clear();
     syncShortcutRecording();

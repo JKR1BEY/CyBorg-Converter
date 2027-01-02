@@ -5,6 +5,11 @@ Var pid
 
 # الفحص الأصلي (يستنى البرنامج يسكّر وبعدها يوقّفه)، ومعه تأكيد إنه ملف البرنامج صار حر فعلاً
 !macro customCheckAppRunning
+  !ifndef BUILD_UNINSTALLER
+    ${if} $preparedVersion == "${VERSION}"
+      !insertmacro swapUpdate
+    ${endIf}
+  !endif
   !insertmacro IS_POWERSHELL_AVAILABLE
   !insertmacro _CHECK_APP_RUNNING
   !ifndef BUILD_UNINSTALLER
@@ -12,13 +17,117 @@ Var pid
   !endif
 !macroend
 
+# ما منترك نسخة مجهّزة أو سابقة ورا البرنامج بعد إلغاء تثبيته
+!macro customUnInstall
+  ${ifNot} ${isUpdated}
+    RMDir /r "$INSTDIR.fc-update"
+    RMDir /r "$INSTDIR.fc-previous"
+  ${endIf}
+!macroend
+
 !ifndef BUILD_UNINSTALLER
 
+Var prepareOnly
+Var stageDir
+Var previousDir
+Var preparedVersion # فاضي = ما في نسخة مجهّزة، والتثبيت بيمشي بالطريقة العادية
+
+# التحديث الصامت بيمشي بطريق سريع، وإذا ما زبط بيكمّل التثبيت العادي متل ما هو:
+#   --prepare-update  والبرنامج لسا شغّال: بيفك النسخة الجديدة بمجلد جنب مجلد البرنامج وبيطلع. ما بيلمس شي من النسخة الحالية
+#   بدونها            البرنامج عم يسكّر: بيبدّل المجلدين وبيفتح الجديدة. إذا ما في نسخة مجهّزة بيجهّزها هلأ
 !macro customInit
   ${if} ${Silent}
   ${andIf} ${isUpdated}
-    !insertmacro showUpdatingCard
+    ${StdUtils.TestParameter} $prepareOnly "prepare-update"
+    StrCpy $stageDir "$INSTDIR.fc-update"
+    StrCpy $previousDir "$INSTDIR.fc-previous"
+    ReadINIStr $preparedVersion "$stageDir\update-ready.ini" "update" "version"
+    ${if} $prepareOnly != "true"
+    ${andIf} $preparedVersion != "${VERSION}"
+      !insertmacro showUpdatingCard
+    ${endIf}
+    ${if} $preparedVersion != "${VERSION}"
+    ${andIf} $installMode == "CurrentUser"
+    ${andIf} $hasPerMachineInstallation != "1"
+    ${andIf} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+      !insertmacro prepareUpdate
+    ${endIf}
+    ${if} $prepareOnly == "true"
+      ${if} $preparedVersion == "${VERSION}"
+        SetErrorLevel 0
+      ${else}
+        SetErrorLevel 3
+      ${endIf}
+      Quit
+    ${endIf}
   ${endIf}
+!macroend
+
+# النسخة الجديدة كاملة بمجلد $stageDir. علامة «جاهزة» ($preparedVersion والملف) بتنكتب آخر شي، وبس إذا الحجم طلع كامل
+!macro prepareUpdate
+  StrCpy $preparedVersion ""
+  RMDir /r "$stageDir"
+  ClearErrors
+  CreateDirectory "$stageDir"
+  ${ifNot} ${errors}
+    InitPluginsDir
+    SetCompress off
+    File "/oname=$PLUGINSDIR\app-64.7z" "${APP_64}"
+    SetCompress auto
+    SetOutPath "$stageDir"
+    Nsis7z::Extract "$PLUGINSDIR\app-64.7z"
+    File "/oname=${UNINSTALL_FILENAME}" "${UNINSTALLER_OUT_FILE}"
+    SetOutPath $TEMP
+    Delete "$PLUGINSDIR\app-64.7z"
+    ${GetSize} "$stageDir" "/S=0K" $0 $1 $2
+    ${if} $0 >= ${APP_64_UNPACKED_SIZE}
+    ${andIf} ${FileExists} "$stageDir\${APP_EXECUTABLE_FILENAME}"
+      WriteINIStr "$stageDir\update-ready.ini" "update" "version" "${VERSION}"
+      ReadINIStr $preparedVersion "$stageDir\update-ready.ini" "update" "version"
+    ${endIf}
+  ${endIf}
+  ${if} $preparedVersion != "${VERSION}"
+    RMDir /r "$stageDir"
+  ${endIf}
+!macroend
+
+# تبديل الاسم بينجح كله أو ما بيصير منه شي، فما في لحظة فيها خليط من نسختين. النسخة السابقة بتضل بـ $previousDir، والجديدة بتمسحها بعد ما تشتغل
+!macro swapUpdate
+  SetOutPath $TEMP # مجلد العمل الحالي بيمنع تغيير اسم مجلد البرنامج
+  RMDir /r "$previousDir"
+  # ويندوز ما بيغيّر اسم المجلد لحد ما تسكّر كل عمليات البرنامج
+  StrCpy $R1 0
+  ${do}
+    ClearErrors
+    Rename "$INSTDIR" "$previousDir"
+    ${ifNot} ${errors}
+      ${exitDo}
+    ${endIf}
+    IntOp $R1 $R1 + 1
+    ${if} $R1 > 500
+      ${exitDo}
+    ${endIf}
+    Sleep 20
+  ${loop}
+  ${if} $R1 <= 500
+    ClearErrors
+    Rename "$stageDir" "$INSTDIR"
+    ${if} ${errors}
+      ClearErrors
+      Rename "$previousDir" "$INSTDIR"
+    ${else}
+      Delete "$INSTDIR\update-ready.ini"
+      ${StdUtils.ExecShellAsUser} $0 "$appExe" "open" "--updated"
+      !insertmacro registryAddInstallInfo
+      # المثبّت نفسه هو أساس التنزيل الجزئي للتحديث الجاي
+      Delete "$LOCALAPPDATA\${APP_INSTALLER_STORE_FILE}"
+      !insertmacro moveFile "$EXEPATH" "$LOCALAPPDATA\${APP_INSTALLER_STORE_FILE}"
+      SetErrorLevel 0
+      Quit
+    ${endIf}
+  ${endIf}
+  RMDir /r "$stageDir"
+  ClearErrors
 !macroend
 
 # البرنامج مسكّر خلال التثبيت، فهالبطاقة هي الشي الوحيد اللي بيبيّن إنه التحديث ماشي.

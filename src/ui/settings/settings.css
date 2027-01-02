@@ -63,42 +63,25 @@ h1 {
 
 /* ---------------------------- كبسولة التحديث ---------------------------- */
 
+/* رقم الإصدار ونقطة. العرض ثابت، واللون بس بيتغيّر مع الحالة */
 .update-pill {
-  position: relative;
+  box-sizing: border-box;
+  width: 96px;
   height: var(--h-md);
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: var(--s2);
-  padding: 0 var(--s4);
-  overflow: hidden;
+  padding: 0;
   border: 1px solid var(--line-control);
   border-radius: var(--r-full);
-  color: var(--text-2);
   background: #10131d;
   font-family: inherit;
   font-size: var(--fs-md);
-  font-weight: 500;
   white-space: nowrap;
   cursor: default;
-  transition: background var(--ease), border-color var(--ease), color var(--ease);
+  transition: background var(--ease), border-color var(--ease);
 }
-
-/* تقدّم التنزيل: تعبئة خلف النص */
-.update-pill::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(90deg, rgba(74, 116, 232, 0.55), rgba(126, 69, 224, 0.6));
-  transform: scaleX(var(--progress, 0));
-  transform-origin: left;
-  transition: transform 200ms linear;
-}
-
-.update-pill:not([data-phase="downloading"])::before { display: none; }
-
-.pill-version,
-.pill-dot,
-.pill-text { position: relative; }
 
 .pill-version {
   font-family: var(--mono);
@@ -111,51 +94,15 @@ h1 {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: #8b93ad;
+  background: var(--yellow); /* في تحديث، أو عم نفحص أو ننزّل أو نثبّت */
 }
 
-.pill-text { direction: rtl; }
-
-.pill-text bdi {
-  font-family: var(--mono);
-  font-weight: 700;
-}
-
-/* عرض ثابت من 0% لـ 100% */
-.pill-percent {
-  display: inline-block;
-  min-width: 4ch;
-  text-align: left;
-}
-
-.update-pill[data-phase="checking"] .pill-dot { animation: pulse 1.2s ease-in-out infinite; }
 .update-pill[data-phase="latest"] .pill-dot { background: var(--green); }
 .update-pill[data-phase="error"] .pill-dot { background: var(--red); }
-
-.update-pill:is([data-phase="available"], [data-phase="manual"], [data-phase="downloading"], [data-phase="waiting"], [data-phase="installing"]) .pill-dot {
-  background: var(--purple);
-}
-
-.update-pill:is([data-phase="available"], [data-phase="manual"]) .pill-dot {
-  background: #d3c2ff;
-  box-shadow: 0 0 8px 2px rgba(167, 139, 250, 0.9);
-}
-
-.update-pill:is([data-phase="waiting"], [data-phase="installing"]) .pill-dot { animation: pulse 1.2s ease-in-out infinite; }
+.update-pill[aria-busy="true"] .pill-dot { animation: pulse 1.2s ease-in-out infinite; }
 
 .update-pill[aria-disabled="false"] { cursor: pointer; }
-.update-pill:is([data-phase="available"], [data-phase="manual"], [data-phase="error"]) { color: #fff; }
-.update-pill[data-phase="latest"]:hover { color: #fff; background: #232842; border-color: var(--accent-line); }
-
-.update-pill:is([data-phase="available"], [data-phase="manual"]) {
-  border-color: rgba(167, 139, 250, 0.75);
-  background: #3a2a78;
-}
-
-.update-pill:is([data-phase="available"], [data-phase="manual"]):hover { background: #4c379b; border-color: #c4b5fd; }
-.update-pill[data-phase="error"] { border-color: rgba(248, 113, 113, 0.5); }
-.update-pill[data-phase="error"]:hover { background: rgba(248, 113, 113, 0.14); }
-.update-pill:is([data-phase="downloading"], [data-phase="waiting"], [data-phase="installing"]) { color: var(--text); border-color: var(--accent-line); }
+.update-pill[aria-disabled="false"]:hover { background: #232842; border-color: var(--accent-line); }
 .update-pill[aria-disabled="false"]:active { filter: brightness(0.9); }
 
 @keyframes pulse {

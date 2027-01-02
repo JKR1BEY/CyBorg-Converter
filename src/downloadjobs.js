@@ -12,6 +12,7 @@ const { DOWNLOAD_TARGETS, formatEta, hostOf } = require('./download');
 const { smoothProgress } = require('./dlprogress');
 const { formatDownloadDetail } = require('./hud');
 const { countText } = require('./limits/messages');
+const instagram = require('./sites/instagram');
 const { Slots } = require('./slots');
 const { runVideoJob } = require('./videojob');
 
@@ -111,7 +112,10 @@ class DownloadJobs {
             return page;
           },
         });
-        const found = await job.session.find(job.session.link || job.url);
+        const link = job.session.link || job.url;
+        const found = await job.session.find(link).catch((err) => {
+          throw instagram.explain(link, err);
+        });
         this.describe(job, found);
         return found;
       } finally {

@@ -42,6 +42,7 @@ function assert(cond, label) {
   let saved = null;
   let closed = 0;
   let failNext = false;
+  let draft = null; // تغييرات رجعت من قبل التحديث
   let reordered = null;
   const windowActions = [];
   let checkCalls = 0;
@@ -67,6 +68,7 @@ function assert(cond, label) {
   ipcMain.handle('settings:get', () => ({
     formats,
     enabled: ['pdf', 'png', 'zip', 'mp3'],
+    draft,
   }));
   ipcMain.handle('settings:save', (_e, payload) => {
     if (failNext) return { ok: false, error: 'تعذّر الحفظ للتجربة' };
@@ -102,7 +104,11 @@ function assert(cond, label) {
   let answerRestart = null;
   ipcMain.handle('app:restart', () => new Promise((resolve) => { restartCalls += 1; answerRestart = resolve; }));
   const dirtyCalls = [];
-  ipcMain.on('settings:dirty', (_e, dirty) => { dirtyCalls.push(dirty); });
+  let sentDraft = null;
+  ipcMain.on('settings:dirty', (_e, value) => {
+    sentDraft = value;
+    dirtyCalls.push(!!value);
+  });
   ipcMain.on('settings:content-height', (_e, h) => { contentHeight = h; });
   let pageCalls = 0;
   ipcMain.on('update:open-page', () => { pageCalls += 1; });
@@ -506,29 +512,28 @@ function assert(cond, label) {
     const x = (el) => Math.round(el.getBoundingClientRect().left * 10) / 10;
     return {
       phase: pill.dataset.phase,
-      text: document.getElementById('updateText').textContent,
+      text: pill.textContent.trim(),
       clickable: pill.getAttribute('aria-disabled') === 'false',
       title: pill.title,
-      status: document.getElementById('updateStatus').textContent,
+      label: pill.getAttribute('aria-label'),
+      width: pill.getBoundingClientRect().width,
       dot: getComputedStyle(dot).backgroundColor,
-      glow: getComputedStyle(dot).boxShadow !== 'none',
       pulse: getComputedStyle(dot).animationName === 'pulse',
-      progress: pill.style.getPropertyValue('--progress'),
       place: [pill, dot, document.getElementById('appVersion'), document.getElementById('restart'), document.querySelector('h1')].map(x).join(','),
       fits: pill.scrollWidth <= pill.clientWidth + 1 && pill.getBoundingClientRect().right < document.querySelector('h1').getBoundingClientRect().left,
     };
   })()`);
   const clickPill = (w) => w.webContents.executeJavaScript(`document.getElementById('updatePill').click(); true`);
   const checksBefore = checkCalls;
+  const runsBefore = runCalls;
   const checking = await win.webContents.executeJavaScript(`(() => {
     const pill = document.getElementById('updatePill');
     pill.click();
-    pill.click();
-    return [pill.dataset.phase, pill.getAttribute('aria-disabled')].join();
+    return pill.dataset.phase;
   })()`);
   const { place } = await readPill(win);
   await sleep(250);
-  assert(checkCalls === checksBefore + 1 && checking === 'checking,true', `«محدّث»: الضغط بيفحص، والضغط المكرر ممنوع (${checking})`);
+  assert(runCalls === runsBefore + 1 && checking === 'checking', `«محدّث»: ضغطة وحدة بتبلّش كل شي (${checking})`);
   const hover = async (x, y) => {
     win.webContents.sendInputEvent({ type: 'mouseMove', x, y });
     await sleep(300);
@@ -548,7 +553,7 @@ function assert(cond, label) {
   })()`);
   const asked = await restartButton('btn.click(); btn.click();');
   await sleep(100);
-  assert(restartCalls === 1 && asked.disabled && !asked.spins && checkCalls === checksBefore + 1, `زر إعادة التشغيل مفصول عن الفحص، وبيتعطّل من أول ضغطة (${JSON.stringify(asked)})`);
+  assert(restartCalls === 1 && asked.disabled && !asked.spins && checkCalls === checksBefore && runCalls === runsBefore + 1, `زر إعادة التشغيل مفصول عن الفحص، وبيتعطّل من أول ضغطة (${JSON.stringify(asked)})`);
   answerRestart(false);
   await sleep(100);
   const refused = await restartButton();
@@ -563,23 +568,27 @@ function assert(cond, label) {
   assert(restartCalls === 2 && !(await restartButton()).disabled, 'إذا ما زبطت إعادة التشغيل الزر بيرجع يشتغل');
 
   const GREEN = 'rgb(74, 222, 128)';
+  const YELLOW = 'rgb(250, 204, 21)';
   const RED = 'rgb(248, 113, 113)';
+  const { width } = await readPill(win);
   const STATES = [
-    [{ type: 'latest', current: '0.3.0' }, 'latest', 'محدّث', true, (p) => p.dot === GREEN && p.title === 'اضغط للبحث عن تحديثات' && p.status === 'أنت على آخر إصدار (v0.3.0).'],
-    [{ type: 'available', latest: '0.3.10' }, 'available', 'تحديث إلى v0.3.10', true, (p) => p.glow],
-    [{ type: 'available', latest: '0.3.10', mode: 'manual' }, 'manual', 'تنزيل v0.3.10', true, (p) => p.glow],
-    [{ type: 'progress', percent: 54.4 }, 'downloading', 'جارٍ التنزيل 54%', false, (p) => p.progress === '0.54'],
-    [{ type: 'progress', percent: 100 }, 'downloading', 'جارٍ التنزيل 100%', false, (p) => p.progress === '1'],
-    [{ type: 'waiting' }, 'waiting', 'بانتظار انتهاء العملية', false, (p) => p.pulse],
-    [{ type: 'installing' }, 'installing', 'جارٍ التثبيت', false, (p) => p.pulse],
-    [{ type: 'error', message: 'فشل تجريبي' }, 'error', 'تعذّر التحديث، أعد المحاولة', true, (p) => p.dot === RED && p.title === 'فشل تجريبي'],
+    // [الرسالة، الحالة، اللون، نابضة، بتنضغط، الشرح]
+    [{ type: 'latest', current: '0.3.0' }, 'latest', GREEN, false, true, /البرنامج محدّث/],
+    [{ type: 'preparing' }, 'preparing', YELLOW, true, true, /بالخلفية/],
+    [{ type: 'available', latest: '0.3.10' }, 'available', YELLOW, false, true, /0\.3\.10 متوفر/],
+    [{ type: 'available', latest: '0.3.10', mode: 'manual' }, 'manual', YELLOW, false, true, /صفحة التنزيل/],
+    [{ type: 'progress', percent: 54.4 }, 'downloading', YELLOW, true, false, /54%/],
+    [{ type: 'waiting' }, 'waiting', YELLOW, true, false, /العملية الحالية/],
+    [{ type: 'installing' }, 'installing', YELLOW, true, false, /جارٍ تثبيت/],
+    [{ type: 'error', message: 'فشل تجريبي.' }, 'error', RED, false, true, /^فشل تجريبي\. اضغط لإعادة المحاولة\.$/],
   ];
-  for (const [message, phase, text, clickable, extra] of STATES) {
+  for (const [message, phase, dot, pulse, clickable, detail] of STATES) {
     win.webContents.send('update:status', message);
     await sleep(200);
     const p = await readPill(win);
     assert(
-      p.phase === phase && p.text === text && p.clickable === clickable && p.place === place && p.fits && extra(p),
+      p.phase === phase && p.text === 'v0.3.0' && p.dot === dot && p.pulse === pulse && p.clickable === clickable &&
+        detail.test(p.title) && p.label === `الإصدار v0.3.0. ${p.title}` && p.width === width && p.place === place && p.fits,
       `حالة الكبسولة ${phase}: ${JSON.stringify(p)}`
     );
     if (phase === 'installing') assert((await restartButton()).disabled, 'إعادة التشغيل معطّلة والتحديث عم يتثبّت');
@@ -596,7 +605,7 @@ function assert(cond, label) {
   };
   const format = (id) => `document.querySelector('input[data-id="${id}"]').click();`;
   const edits = [await change(format('jpg')), await change(format('jpg')), await change("document.getElementById('resetOrder').click();"), await change("document.getElementById('selectAll').click(); document.getElementById('clearAll').click();"), await change(['pdf', 'png', 'zip', 'mp3'].map(format).join(''))];
-  assert(edits.join('|') === 'true|false||true|false', `التغيير بينبعت مرة، والرجوع عنه بيلغيه، والترتيب مش منه (${edits.join('|')})`);
+  assert(edits.join('|') === 'true|false||true,true|true,true,true,false', `كل تغيير بينبعت، والرجوع عنه بيلغيه، والترتيب مش منه (${edits.join('|')})`);
   dirtyCalls.length = 0;
 
   /* --------------------------- تسجيل الاختصارات --------------------------- */
@@ -969,25 +978,23 @@ function assert(cond, label) {
   mockCheck = { ok: true, current: '0.3.0', latest: '0.3.10', available: true, notes: 'ملاحظات الإصدار الجديد' };
   const win2 = await openSettingsPage();
   const autoUi = await readPill(win2);
+  const runsBeforeOpen = runCalls;
   assert(checkCalls === checksBeforeOpen + 1, `الفحص التلقائي اشتغل لحاله عند فتح الإعدادات (${checksBeforeOpen} → ${checkCalls})`);
+  assert(autoUi.phase === 'available' && /0\.3\.10/.test(autoUi.label), `إصدار جديد (${JSON.stringify(autoUi)})`);
+  await clickPill(win2);
+  win2.webContents.send('update:status', { type: 'progress', percent: 0 });
+  await sleep(120);
+  await clickPill(win2);
+  await sleep(120);
   assert(
-    autoUi.phase === 'available' && /ملاحظات الإصدار الجديد/.test(autoUi.title) && /0\.3\.10/.test(autoUi.status),
-    `إصدار جديد مع ملاحظاته كتلميح (${JSON.stringify(autoUi)})`
-  );
-  await win2.webContents.executeJavaScript(`(() => {
-    const pill = document.getElementById('updatePill');
-    pill.click(); pill.click(); pill.click();
-  })()`);
-  await sleep(200);
-  assert(
-    runCalls === 1 && checkCalls === checksBeforeOpen + 1 && (await readPill(win2)).phase === 'downloading',
-    `ضغطة وحدة بتبدّل للتنزيل، والضغط المكرر ممنوع (${runCalls})`
+    runCalls === runsBeforeOpen + 1 && checkCalls === checksBeforeOpen + 1 && (await readPill(win2)).phase === 'downloading',
+    `ضغطة وحدة بتبلّش التحديث، والضغط خلاله ما بيعمل شي (${runCalls})`
   );
   win2.webContents.send('update:status', { type: 'error', message: 'فشل تجريبي' });
   await sleep(120);
   await clickPill(win2);
   await sleep(120);
-  assert(runCalls === 2, 'الضغط بعد الفشل بيعيد التحديث');
+  assert(runCalls === runsBeforeOpen + 2, 'الضغط بعد الفشل بيعيد التحديث');
   win2.destroy();
 
   // نسخة NoInstall: الكبسولة بتفتح صفحة التنزيل
@@ -995,25 +1002,41 @@ function assert(cond, label) {
   const win3 = await openSettingsPage();
   await clickPill(win3);
   await sleep(150);
-  assert(pageCalls === 1 && runCalls === 2, 'NoInstall بتفتح الصفحة بس');
+  assert(pageCalls === 1 && runCalls === runsBeforeOpen + 2, 'NoInstall بتفتح الصفحة بس');
   win3.destroy();
 
-  // إعادة فتح الإعدادات والتنزيل شغّال: بتعرض نسبته بدون ما تبلّش تنزيل تاني
+  // إعادة فتح الإعدادات والتنزيل شغّال: بتعرض حالته بدون ما تبلّش تنزيل تاني
   mockCheck = { ...mockCheck, mode: 'installed', running: { type: 'progress', percent: 31 } };
   const win4 = await openSettingsPage();
   const joined = await readPill(win4);
-  assert(joined.text === 'جارٍ التنزيل 31%' && runCalls === 2, `إعادة الفتح خلال التنزيل (${JSON.stringify(joined)})`);
+  assert(joined.phase === 'downloading' && /31%/.test(joined.title) && runCalls === runsBeforeOpen + 2, `إعادة الفتح خلال التنزيل (${JSON.stringify(joined)})`);
   win4.destroy();
 
-  // فشل الفحص نفسه: الضغط بيعيد الفحص
+  // فشل الفحص نفسه: الضغط بيعيد المحاولة
   mockCheck = { ok: false, error: 'ما في إنترنت' };
   const win5 = await openSettingsPage();
   const offline = await readPill(win5);
-  const checksOffline = checkCalls;
   await clickPill(win5);
   await sleep(150);
-  assert(offline.phase === 'error' && offline.text === 'تعذّر الفحص، أعد المحاولة' && offline.title === 'ما في إنترنت' && checkCalls === checksOffline + 1 && runCalls === 2, 'فشل الفحص وإعادته من الكبسولة');
+  assert(offline.phase === 'error' && /ما في إنترنت/.test(offline.title) && runCalls === runsBeforeOpen + 3, 'فشل الفحص وإعادته من الكبسولة');
   win5.destroy();
+
+  // بعد التحديث: التغييرات اللي ما انحفظت بترجع، وبتضل غير محفوظة
+  mockCheck = { ok: true, current: '0.3.0', latest: '0.3.0', available: false };
+  draft = { enabled: ['pdf', 'wav', 'مش-صيغة'], shortcuts: { convert: 'Alt+K', download: 'Alt+V' }, saveMode: 'ask' };
+  const savedBefore = saved;
+  const restored = await openSettingsPage();
+  const shown = await restored.webContents.executeJavaScript(`({
+    checked: [...document.querySelectorAll('input[data-id]')].filter((i) => i.checked).map((i) => i.dataset.id).sort().join(),
+    convert: document.getElementById('shortcutConvert').textContent,
+  })`);
+  assert(
+    shown.checked === 'pdf,wav' && /K/.test(shown.convert) && saved === savedBefore &&
+      JSON.stringify(sentDraft) === JSON.stringify({ enabled: ['pdf', 'wav'], shortcuts: draft.shortcuts, saveMode: 'ask' }),
+    `التغييرات غير المحفوظة رجعت بعد التحديث بدون ما تنحفظ (${JSON.stringify([shown, sentDraft])})`
+  );
+  draft = null;
+  restored.destroy();
 
   /* ------------------------------ الاستخدام اليومي ----------------------------- */
   mockCheck = { ok: true, current: '0.3.0', latest: '0.3.0', available: false };

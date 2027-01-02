@@ -6,8 +6,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { EventEmitter } = require('events');
-const { NsisUpdater } = require('electron-updater/out/NsisUpdater');
-const { InstalledUpdater, UpdateScheduler, plainNotes } = require('../src/autoupdate');
+const { InstalledUpdater, UpdateScheduler, latestTag, plainNotes } = require('../src/autoupdate');
+const { UpdatePrep, READY_FILE } = require('../src/updateprep');
 const { signatureMessage } = require('../src/updater');
 const { INSTALL_MS, markUpdate, clearMark, updateOutcome } = require('../src/updatemark');
 
@@ -42,21 +42,42 @@ function setup({ latest = '1.1.0', available = true, checkError, download, file 
   return { updater, installed };
 }
 
-/** المكتبة الحقيقية، بس بدون ما تشغّل المثبّت فعلاً: spawn بيرجّع شو صار بمحاولة التشغيل */
-function realUpdater(spawn) {
-  const app = { version: '1.0.0', name: 'x', isPackaged: true, appUpdateConfigPath: path.join(tmp, 'none.yml'), baseCachePath: tmp, whenReady: async () => {}, onQuit() {}, quit() {} };
-  const updater = new NsisUpdater({ provider: 'generic', url: 'http://127.0.0.1:1/' }, app);
+/** مثبّت منزّل، بس بدون ما يشتغل فعلاً: run بيرجّع شو صار بمحاولة التشغيل */
+function downloaded(run = async () => ({})) {
   const filePath = path.join(tmp, 'FileConverter-Setup-1.1.0.exe');
   fs.writeFileSync(filePath, body);
-  updater.downloadedUpdateHelper = { file: filePath, packageFile: null, downloadedFileInfo: {} };
   const runs = [];
-  updater.spawnLog = async (cmd, args) => {
-    runs.push([path.basename(cmd), ...args]);
-    return spawn(cmd);
-  };
-  const installed = new InstalledUpdater({ autoUpdater: updater, CancellationToken: FakeToken, currentVersion: '1.0.0', installSettleMs: 30 });
-  const update = { filePath, size: body.length, integrity: { algorithm: 'sha512', hex: Buffer.from(sha512, 'base64').toString('hex') } };
-  return { updater, installed, update, runs };
+  const { installed } = setup({
+    run: async (file, args, options) => {
+      runs.push([path.basename(file), ...args, options.detached]);
+      return run();
+    },
+  });
+  return { installed, runs, update: { version: '1.1.0', filePath, size: body.length, integrity: { algorithm: 'sha512', hex: Buffer.from(sha512, 'base64').toString('hex') } } };
+}
+
+/** مثبّت وهمي: بيكتب النسخة الجديدة بمجلد التجهيز، والتجربة بترجّع probe */
+function preparer({ probe = { exitCode: 0 }, version = '1.0.0' } = {}) {
+  const root = fs.mkdtempSync(path.join(tmp, 'prep-'));
+  const exe = path.join(root, 'app', 'app.exe');
+  const stage = path.join(root, 'app.fc-update');
+  const previous = path.join(root, 'app.fc-previous');
+  const calls = [];
+  const create = () => new UpdatePrep({
+    exe,
+    version,
+    stateFile: path.join(root, 'prepared.json'),
+    run: async (file, args) => {
+      calls.push(args.join(' '));
+      if (args.includes('--preflight')) return probe;
+      fs.mkdirSync(path.join(stage, 'resources'), { recursive: true });
+      fs.writeFileSync(path.join(stage, 'app.exe'), 'new exe');
+      fs.writeFileSync(path.join(stage, 'resources', 'main.js'), 'code');
+      fs.writeFileSync(path.join(stage, READY_FILE), 'version=1.1.0');
+      return { exitCode: 0 };
+    },
+  });
+  return { create, stage, previous, calls, update: { version: '1.1.0', filePath: 'setup.exe', integrity: { hex: 'abc' } } };
 }
 
 const codeOf = (promise) => promise.then(() => 'OK', (err) => err.code);
@@ -123,30 +144,69 @@ const tests = {
     assert.equal(fs.existsSync(path.join(tmp, 'current.blockmap')), false);
   },
   'التثبيت: صامت وبيرجع يفتح البرنامج': async () => {
-    const { updater, installed, update, runs } = realUpdater(async () => true);
-    const listeners = updater.listenerCount('error');
-    await installed.install(update);
-    assert.deepEqual(runs, [['FileConverter-Setup-1.1.0.exe', '--updated', '/S', '--force-run']]);
-    assert.equal(updater.listenerCount('error'), listeners);
+    const { installed, update, runs } = downloaded();
+    await installed.verify(update);
+    await installed.start(update);
+    assert.deepEqual(runs, [['FileConverter-Setup-1.1.0.exe', '/NCRC', '--updated', '/S', '--force-run', true]]);
   },
-  'المثبّت ما اشتغل: خطأ واضح وإعادة المحاولة بتزبط': async () => {
-    let blocked = true;
-    const { installed, update, runs } = realUpdater(async () => {
-      if (blocked) throw coded('spawn EPERM', 'EPERM');
-      return true;
-    });
-    assert.equal(await codeOf(installed.install(update)), 'INSTALLER');
-    blocked = false;
-    assert.equal(await codeOf(installed.install(update)), 'OK');
-    assert.equal(runs.length, 2);
+  'المثبّت ما اشتغل: خطأ واضح': async () => {
+    const { installed, update } = downloaded(async () => ({ error: 'spawn EPERM' }));
+    assert.equal(await codeOf(installed.start(update)), 'INSTALLER');
   },
-  'المثبّت انحذف أو تغيّر بعد التنزيل: ما منشغّله': async () => {
-    const { installed, update, runs } = realUpdater(async () => true);
+  'المثبّت انحذف أو تغيّر بعد التنزيل: مرفوض': async () => {
+    const { installed, update } = downloaded();
+    assert.equal(await codeOf(installed.verify(update)), 'OK');
     fs.writeFileSync(update.filePath, Buffer.alloc(body.length));
-    assert.equal(await codeOf(installed.install(update)), 'INTEGRITY');
+    assert.equal(await codeOf(installed.verify(update)), 'INTEGRITY');
     fs.rmSync(update.filePath);
-    assert.equal(await codeOf(installed.install(update)), 'INTEGRITY');
-    assert.equal(runs.length, 0);
+    assert.equal(await codeOf(installed.verify(update)), 'INTEGRITY');
+  },
+  'التجهيز: مرة وحدة، وبيضل جاهز بعد إعادة التشغيل': async () => {
+    const { create, update, calls } = preparer();
+    assert.equal(await create().isReady(update), false);
+    assert.equal(await create().prepare(update), true);
+    assert.deepEqual(calls, ['--updated /S --prepare-update', '--preflight']);
+    assert.equal(await create().isReady(update), true);
+    assert.equal(await create().isReady({ ...update, version: '1.2.0' }), false);
+    assert.equal(await create().isReady({ ...update, integrity: { hex: 'other' } }), false);
+  },
+  'نسخة مجهّزة ناقصها ملف أو زايد أو متغيّر ما بتنستعمل': async () => {
+    const changes = [
+      (dir) => fs.writeFileSync(path.join(dir, 'app.exe'), 'bad exe'), // نفس الحجم
+      (dir) => fs.writeFileSync(path.join(dir, 'extra.dll'), 'x'),
+      (dir) => fs.rmSync(path.join(dir, 'resources', 'main.js')),
+      (dir) => fs.rmSync(path.join(dir, READY_FILE)),
+    ];
+    for (const change of changes) {
+      const { create, update, stage } = preparer();
+      const prep = create();
+      await prep.prepare(update);
+      change(stage);
+      assert.equal(await prep.isReady(update), false);
+    }
+  },
+  'نسخة جديدة ما بتقلع: ما بتنعتمد وبتنمسح': async () => {
+    const { create, update, stage } = preparer({ probe: { exitCode: 1 } });
+    const prep = create();
+    assert.equal(await prep.prepare(update), false);
+    assert.equal(await prep.isReady(update), false);
+    assert.equal(fs.existsSync(stage), false);
+  },
+  'بعد التحديث: النسخة السابقة وبقايا التجهيز بينمسحوا': async () => {
+    const old = preparer();
+    await old.create().prepare(old.update);
+    fs.mkdirSync(old.previous);
+    await old.create().cleanup();
+    assert.deepEqual([fs.existsSync(old.previous), fs.existsSync(old.stage)], [false, true]); // لسا ما تثبّتت
+    const now = preparer({ version: '1.1.0' });
+    await now.create().prepare(now.update);
+    await now.create().cleanup();
+    assert.equal(fs.existsSync(now.stage), false);
+  },
+  'آخر إصدار من تحويلة GitHub': async () => {
+    const reply = (location) => async () => new Response(null, { status: 302, headers: { location } });
+    assert.equal(await latestTag({ timeoutMs: 100, fetchImpl: reply('https://github.com/a/b/releases/tag/v1.2.3') }), '1.2.3');
+    assert.equal(await codeOf(latestTag({ timeoutMs: 100, fetchImpl: reply('https://github.com/a/b/releases') })), 'BAD_RELEASE');
   },
   'أول تشغيل بعد التحديث بيعرف إذا زبط': () => {
     const status = (opts) => (updateOutcome(tmp, { now: 5000, ...opts }) || {}).status;
@@ -192,6 +252,12 @@ const tests = {
     now = 310;
     await s.tick();
     assert.equal(checks, 5);
+    result = { ok: true, available: false, retry: true }; // لقى تحديث وما قدر ينزّله
+    now = 320;
+    await s.tick();
+    now = 330;
+    await s.tick();
+    assert.equal(checks, 7);
     result = { ok: true, available: true, latest: '1.1.0' };
     now = 1200;
     await s.tick();

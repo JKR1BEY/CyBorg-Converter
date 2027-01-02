@@ -5,11 +5,11 @@
 const $ = (id) => document.getElementById(id);
 
 const VIEWS = {
-  available: { title: 'إصدار جديد متوفر', detail: 'بيتنزّل ويتثبّت لحاله. البرنامج بيسكّر حوالي دقيقة وبيرجع يفتح، وإعداداتك بتضل متل ما هي.', primary: ['تحديث', 'update'], secondary: ['لاحقاً', 'later'] },
+  available: { title: 'إصدار جديد متوفر', detail: 'بيتثبّت لحاله، والبرنامج بيسكّر وبيرجع يفتح. إعداداتك بتضل متل ما هي.', primary: ['تحديث', 'update'], secondary: ['لاحقاً', 'later'] },
   manual: { title: 'إصدار جديد متوفر', detail: 'نسخة NoInstall ما بتحدّث حالها — نزّل الجديدة من الصفحة.', primary: ['صفحة التنزيل', 'page'], secondary: ['لاحقاً', 'later'] },
   downloading: { title: 'جارٍ تنزيل التحديث', secondary: ['إخفاء', 'hide'] },
   waiting: { title: 'التحديث جاهز', detail: 'رح يتثبّت أول ما تخلص العملية الحالية.', secondary: ['إخفاء', 'hide'] },
-  installing: { title: 'جارٍ تثبيت التحديث', detail: 'البرنامج رح يسكّر ويرجع يفتح لحاله خلال دقيقة تقريباً.' },
+  installing: { title: 'جارٍ تثبيت التحديث', detail: 'البرنامج رح يسكّر ويرجع يفتح لحاله.' },
   updated: { title: 'تم التحديث', detail: 'البرنامج شغّال جنب الساعة، وإعداداتك متل ما هي.', primary: ['فتح الإعدادات', 'settings'], secondary: ['حسناً', 'hide'] },
   limit: { secondary: ['حسناً', 'hide'] }, // العنوان والشرح بيجوا من main
   error: { title: 'ما تم التحديث', primary: ['جرّب مرة تانية', 'update'], secondary: ['لاحقاً', 'later'] },

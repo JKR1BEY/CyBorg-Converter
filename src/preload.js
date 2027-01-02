@@ -73,8 +73,9 @@ contextBridge.exposeInMainWorld('api', {
   closeSettings() {
     ipcRenderer.send('settings:close');
   },
-  setSettingsDirty(dirty) {
-    ipcRenderer.send('settings:dirty', !!dirty);
+  /** @param {object|null} draft التغييرات اللي ما انحفظت، أو null */
+  setSettingsDraft(draft) {
+    ipcRenderer.send('settings:dirty', draft);
   },
   restartApp() {
     return ipcRenderer.invoke('app:restart');

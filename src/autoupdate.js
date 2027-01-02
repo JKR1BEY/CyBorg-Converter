@@ -8,7 +8,8 @@
 
 const fs = require('fs');
 const path = require('path');
-const { REPO, UpdateError, embeddedPublicKey, fileMatches, requireSignature } = require('./updater');
+const { REPO, UpdateError, embeddedPublicKey, requireSignature } = require('./updater');
+const { hashFiles, runFile } = require('./updateprep');
 
 const NETWORK = /net::|ENOTFOUND|EAI_AGAIN|ECONN|ETIMEDOUT|socket hang up/i;
 
@@ -42,9 +43,9 @@ class InstalledUpdater {
   /**
    * @param {{autoUpdater: object, CancellationToken: Function, currentVersion: string,
    *          log?: Function, publicKey?: string, fetchImpl?: Function, checkTimeoutMs?: number, stallTimeoutMs?: number,
-   *          installSettleMs?: number}} deps
+   *          run?: Function}} deps
    */
-  constructor({ autoUpdater, CancellationToken, currentVersion, log = () => {}, publicKey, fetchImpl, checkTimeoutMs = 12000, stallTimeoutMs = 60000, installSettleMs = 500 }) {
+  constructor({ autoUpdater, CancellationToken, currentVersion, log = () => {}, publicKey, fetchImpl, checkTimeoutMs = 12000, stallTimeoutMs = 60000, run = runFile }) {
     this.updater = autoUpdater;
     this.CancellationToken = CancellationToken;
     this.currentVersion = currentVersion;
@@ -52,7 +53,7 @@ class InstalledUpdater {
     this.fetchImpl = fetchImpl;
     this.checkTimeoutMs = checkTimeoutMs;
     this.stallTimeoutMs = stallTimeoutMs;
-    this.installSettleMs = installSettleMs;
+    this.runFile = run;
     // المستخدم هو اللي بيقرر، وما منثبّت شي ما تحققنا منه
     autoUpdater.autoDownload = false;
     autoUpdater.autoInstallOnAppQuit = false;
@@ -68,13 +69,13 @@ class InstalledUpdater {
     autoUpdater.on('error', () => {});
   }
 
-  async check() {
+  async check({ timeoutMs = this.checkTimeoutMs } = {}) {
     let timer;
     try {
       const res = await Promise.race([
         this.updater.checkForUpdates(),
         new Promise((_, reject) => {
-          timer = setTimeout(() => reject(new UpdateError('TIMEOUT', 'Update check timed out')), this.checkTimeoutMs);
+          timer = setTimeout(() => reject(new UpdateError('TIMEOUT', 'Update check timed out')), timeoutMs);
         }),
       ]);
       if (!res || !res.updateInfo) throw new UpdateError('BAD_RELEASE', 'Updater is not active');
@@ -169,30 +170,31 @@ class InstalledUpdater {
     }
   }
 
-  /**
-   * بيشغّل المثبّت بصمت وبيطلب منه يرجع يفتح البرنامج بعدها (--updated /S --force-run)، والتسكير على اللي بينادينا.
-   * نفس quitAndInstall(true, true)، بس هديك بتسكّر البرنامج حتى لو المثبّت ما اشتغل وبتتركه مسكّر.
-   */
-  async install({ filePath, size, integrity }) {
-    if (!(await fileMatches(filePath, { ...integrity, size }))) {
+  /** قبل التشغيل مباشرة بتنحسب البصمة مرة تانية مهما كان: ممكن مرق وقت طويل من التنزيل */
+  async verify({ filePath, size, integrity }) {
+    const [hash, stat] = await Promise.all([
+      hashFiles([{ path: filePath, size }], integrity.algorithm).then((m) => m.get(filePath), () => ''),
+      fs.promises.stat(filePath).catch(() => null),
+    ]);
+    if (!stat || (size && stat.size !== size) || hash !== integrity.hex) {
       throw new UpdateError('INTEGRITY', `Installer is missing or changed after the download: ${filePath}`);
     }
-    let failure = null;
-    const onError = (err) => {
-      failure = failure || err;
-    };
-    this.updater.on('error', onError);
-    try {
-      const started = this.updater.install(true, true);
-      // فشل التشغيل بيوصل كحدث بعد ما ترجع install
-      if (started) await new Promise((resolve) => setTimeout(resolve, this.installSettleMs));
-      if (started && !failure) return;
-      this.updater.quitAndInstallCalled = false; // بدونها electron-updater بيتجاهل إعادة المحاولة
-      throw new UpdateError('INSTALLER', `Could not start the installer: ${(failure && failure.message) || 'refused'}`, failure);
-    } finally {
-      this.updater.removeListener('error', onError);
-    }
   }
+
+  /** بيشغّل المثبّت بصمت وبيطلب منه يرجع يفتح البرنامج بعدها، والتسكير على اللي بينادينا */
+  async start({ filePath }) {
+    // ‎/NCRC: المثبّت ما بيعيد فحص CRC لحاله، لأن verify توّها تأكدت من sha512 للملف كله
+    const res = await this.runFile(filePath, ['/NCRC', '--updated', '/S', '--force-run'], { detached: true });
+    if (res.error) throw new UpdateError('INSTALLER', `Could not start the installer: ${res.error}`);
+  }
+}
+
+/** رقم آخر إصدار من تحويلة صفحة releases/latest: طلب واحد صغير بدل تلاتة، للتأكد السريع وقت الضغطة */
+async function latestTag({ timeoutMs, fetchImpl = fetch, url = `https://github.com/${REPO.owner}/${REPO.repo}/releases/latest` }) {
+  const res = await fetchImpl(url, { method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) });
+  const [, tag] = /\/releases\/tag\/v?(\d+\.\d+\.\d+[\w.-]*)$/.exec(res.headers.get('location') || '') || [];
+  if (!tag) throw new UpdateError('BAD_RELEASE', `No release tag (HTTP ${res.status})`);
+  return tag;
 }
 
 const HOUR = 60 * 60 * 1000;
@@ -224,7 +226,7 @@ class UpdateScheduler {
     this.running = true;
     try {
       const result = await this.check();
-      this.nextAt = this.now() + (result && result.ok ? this.intervalMs : this.retryMs);
+      this.nextAt = this.now() + (result && result.ok && !result.retry ? this.intervalMs : this.retryMs);
       if (result && result.ok && result.available && !this.isSnoozed(result.latest)) this.notify(result);
     } catch (_) {
       this.nextAt = this.now() + this.retryMs;
@@ -243,4 +245,4 @@ class UpdateScheduler {
   }
 }
 
-module.exports = { InstalledUpdater, UpdateScheduler, mapError, plainNotes };
+module.exports = { InstalledUpdater, UpdateScheduler, latestTag, mapError, plainNotes };
